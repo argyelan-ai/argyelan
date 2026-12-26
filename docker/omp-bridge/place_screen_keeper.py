@@ -474,7 +474,9 @@ class Keeper:
     async def _pointer(self, session: str, params: dict) -> None:
         kind = params.get("type")
         x, y = params.get("x"), params.get("y")
-        if kind not in ("mousePressed", "mouseMoved", "mouseReleased") or not all(
+        # Not the release: it comes right after the press at the same place, and
+        # a watcher that gets only the newest pointer would lose the click.
+        if kind not in ("mousePressed", "mouseMoved") or not all(
                 isinstance(v, (int, float)) and not isinstance(v, bool) for v in (x, y)):
             return
         try:

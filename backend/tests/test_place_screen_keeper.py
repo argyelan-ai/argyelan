@@ -194,10 +194,13 @@ async def test_the_pointer_comes_from_the_agents_real_input(browser):
     told = []
     keeper.watchers.add(told.append)
     a = await _agent(keeper)
-    keeper.from_client(a.client, {"id": 3, "method": "Input.dispatchMouseEvent", "sessionId": a.client.root,
-                                  "params": {"type": "mousePressed", "x": 640, "y": 300}})
-    await a.answer(3)
-    await asyncio.sleep(0.05)
+    for n, kind in enumerate(("mouseMoved", "mousePressed", "mouseReleased")):  # one click, as puppeteer
+        keeper.from_client(a.client, {"id": 3 + n, "method": "Input.dispatchMouseEvent", "sessionId": a.client.root,
+                                      "params": {"type": kind, "x": 640, "y": 300}})
+        await a.answer(3 + n)
+        await asyncio.sleep(0.02)
+    assert [m["click"] for m in told if m["type"] == "pointer"] == [False, True], "the newest one is the click"
+    told[:] = [m for m in told if m["type"] == "pointer" and m["click"]]
     (pointer,) = [m for m in told if m["type"] == "pointer"]
     # the page starts below the browser's bars: 800 - 713 = 87 pixels
     assert pointer == {"type": "pointer", "x": 0.5, "y": round((87 + 300) / 800, 4), "click": True}
