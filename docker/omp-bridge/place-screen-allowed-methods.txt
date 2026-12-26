@@ -1,0 +1,186 @@
+# The CDP methods an agent may send through the screen keeper's door
+# (ADR-122 §2). Everything else is refused with an error that names the
+# method; the keeper logs each refused name once, so a missing one is found
+# quickly. One method per line, "#" starts a comment.
+#
+# Found twice: in omp's own code (its browser tool and the puppeteer it
+# carries) and in a recording of real runs in a place (open, read, fill,
+# click, type, scroll, screenshot, upload, download, tabs, dialogs, a script
+# in the page). Kept out on purpose: whatever outlives the connection that
+# sent it (it would still act while a person has control), whatever reaches
+# past the browser (files, other processes, the window, the whole browser),
+# and every way to a second debugger.
+#
+# The keeper also checks parameters, whatever the method: a sessionId must
+# be the connection's own, a targetId a tab or the connection's own target (or
+# the browser's own, only to attach to it), a browserContextId one that holds a
+# tab; attachToTarget and setAutoAttach
+# only with flatten true; navigate, createTarget and continueRequest only to
+# http, https, about:blank, data: and blob:.
+
+# -- targets: tabs and the connection's own sessions --------------------------
+Target.setDiscoverTargets
+Target.getTargets
+Target.getTargetInfo
+Target.getBrowserContexts
+Target.setAutoAttach
+Target.attachToTarget
+Target.detachFromTarget
+# answered by the keeper: at most MAX_TABS tabs, the last one never alone
+Target.createTarget
+Target.closeTarget
+Target.activateTarget
+# Not: exposeDevToolsProtocol, sendMessageToTarget, attachToBrowserTarget,
+# openDevTools, getDevToolsTarget, setRemoteLocations, createBrowserContext,
+# disposeBrowserContext, autoAttachRelated.
+
+# -- the browser --------------------------------------------------------------
+Browser.getVersion
+# the path is always rewritten to /downloads
+Browser.setDownloadBehavior
+# answered by the keeper with {}, never passed on
+Browser.close
+# Not: grantPermissions, setPermission, resetPermissions (they outlive the
+# connection), setWindowBounds, setContentsSize, crash, executeBrowserCommand.
+
+# -- the page -----------------------------------------------------------------
+Page.enable
+Page.disable
+Page.getFrameTree
+Page.getLayoutMetrics
+Page.setLifecycleEventsEnabled
+Page.navigate
+Page.reload
+Page.stopLoading
+Page.getNavigationHistory
+Page.navigateToHistoryEntry
+Page.bringToFront
+Page.close
+Page.captureScreenshot
+Page.printToPDF
+Page.startScreencast
+Page.stopScreencast
+Page.screencastFrameAck
+Page.createIsolatedWorld
+Page.addScriptToEvaluateOnNewDocument
+Page.removeScriptToEvaluateOnNewDocument
+Page.handleJavaScriptDialog
+Page.setInterceptFileChooserDialog
+Page.setBypassCSP
+# deprecated; its path is rewritten to /downloads like the browser's
+Page.setDownloadBehavior
+# Not: setWebLifecycleState (a frozen tab stays frozen after the
+# connection), handleFileChooser, crash, setFontFamilies, generateTestReport.
+
+# -- scripts in the page ------------------------------------------------------
+Runtime.enable
+Runtime.disable
+Runtime.evaluate
+Runtime.callFunctionOn
+Runtime.awaitPromise
+Runtime.getProperties
+Runtime.releaseObject
+Runtime.releaseObjectGroup
+Runtime.addBinding
+Runtime.removeBinding
+Runtime.runIfWaitingForDebugger
+Runtime.discardConsoleEntries
+Runtime.getExceptionDetails
+
+# -- the document -------------------------------------------------------------
+DOM.enable
+DOM.disable
+DOM.getDocument
+DOM.describeNode
+DOM.resolveNode
+DOM.requestNode
+DOM.querySelector
+DOM.querySelectorAll
+DOM.getBoxModel
+DOM.getContentQuads
+DOM.scrollIntoViewIfNeeded
+DOM.getFrameOwner
+DOM.focus
+DOM.getAttributes
+DOM.getOuterHTML
+DOM.pushNodesByBackendIdsToFrontend
+# the files go as checked copies (ADR-122 §2)
+DOM.setFileInputFiles
+
+# -- input --------------------------------------------------------------------
+Input.dispatchMouseEvent
+Input.dispatchKeyEvent
+Input.dispatchTouchEvent
+Input.insertText
+# the files go as checked copies, like DOM.setFileInputFiles
+Input.dispatchDragEvent
+Input.setInterceptDrags
+Input.cancelDragging
+# Not: setIgnoreInputEvents (the browser would ignore the person's input).
+
+# -- the network of the page --------------------------------------------------
+Network.enable
+Network.disable
+Network.setUserAgentOverride
+Network.setExtraHTTPHeaders
+Network.getResponseBody
+Network.getRequestPostData
+Network.getCookies
+Network.setCookies
+Network.deleteCookies
+# http and https only
+Network.loadNetworkResource
+# Not: emulateNetworkConditions, overrideNetworkState (the page stays
+# "offline" after the connection), setCacheDisabled, setBypassServiceWorker,
+# getAllCookies, clearBrowserCookies, clearBrowserCache, replayXHR.
+
+Fetch.enable
+Fetch.disable
+Fetch.continueRequest
+Fetch.fulfillRequest
+Fetch.failRequest
+Fetch.continueWithAuth
+Fetch.continueResponse
+Fetch.getResponseBody
+
+# -- emulation, each one ends with its session --------------------------------
+Emulation.setDeviceMetricsOverride
+Emulation.clearDeviceMetricsOverride
+Emulation.setUserAgentOverride
+Emulation.setEmulatedMedia
+Emulation.setTouchEmulationEnabled
+Emulation.setTimezoneOverride
+Emulation.setLocaleOverride
+Emulation.setScriptExecutionDisabled
+# Not: setGeolocationOverride, setCPUThrottlingRate, setIdleOverride,
+# setFocusEmulationEnabled, setEmulatedVisionDeficiency, addScreen,
+# removeScreen, setDefaultBackgroundColorOverride.
+
+# -- reading the page ---------------------------------------------------------
+Accessibility.enable
+Accessibility.disable
+Accessibility.getFullAXTree
+Accessibility.getPartialAXTree
+Accessibility.queryAXTree
+Accessibility.getChildAXNodes
+Accessibility.getRootAXNode
+Log.enable
+Log.disable
+Log.clear
+Audits.enable
+Audits.disable
+Performance.enable
+Performance.disable
+Performance.getMetrics
+# omp asks whether a tab crashed
+Inspector.enable
+Inspector.disable
+# the stream of a PDF
+IO.read
+IO.close
+
+# Not at all: Extensions, PWA, Storage, SystemInfo, Tracing, ServiceWorker,
+# Security, Debugger, Profiler, HeapProfiler, Memory, Overlay, Tethering,
+# BluetoothEmulation, DeviceAccess, WebAuthn, Autofill, FedCm, Cast,
+# CacheStorage, IndexedDB, DOMStorage, FileSystem, BackgroundService,
+# HeadlessExperimental, Schema.

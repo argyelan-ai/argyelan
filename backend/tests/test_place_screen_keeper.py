@@ -634,12 +634,16 @@ _FAKE_XVFB = r"""
 import os, socket, sys, time
 path = os.path.join(os.environ["FAKE_X11_DIR"], "X" + sys.argv[1].lstrip(":"))
 s = socket.socket(socket.AF_UNIX); s.bind(path); os.chmod(path, 0o777); s.listen(4)
+os.chmod(os.path.dirname(path), 0o1777)  # as the real one does (measured: drwxrwxrwt after its start)
 time.sleep(60)
 """
 
 
-@pytest.fixture(params=[(0o700, None), (0o755, "display_open"), (0o1777, "display_open")],
-                ids=["own_folder", "folder_others_can_enter", "shared_tmp_folder"])
+# A folder of `screen` that others could enter is closed again by its owner
+# (the real Xvfb opens it on every start); only a folder that is not its own
+# is refused.
+@pytest.fixture(params=[(0o700, None), (0o755, None), (0o1777, None)],
+                ids=["own_folder", "own_folder_others_can_enter", "own_folder_the_display_opened"])
 def x11(request, tmp_path_factory):
     mode, reason = request.param
     folder = tempfile.mkdtemp(prefix="px", dir="/tmp")
@@ -864,3 +868,631 @@ async def test_a_big_message_is_unmasked_at_once_and_too_big_is_refused():
     reader.feed_data(struct.pack(">BBQ", 0x82, 0x80 | 127, keeper_mod.MAX_CLIENT_MESSAGE + 1) + mask)
     reader.feed_eof()
     assert await keeper_mod.ws_read(reader, None) is None
+
+
+# ── an allow-list, not a block-list (ADR-122 §2) ────────────────────────
+#
+# A fresh reader went around the block-list twice: Target.exposeDevToolsProtocol
+# gave a page script the whole browser, also after the cut, and
+# Target.attachToTarget with flatten false plus Target.sendMessageToTarget
+# carried calls the keeper never looked at. Only what omp's browser tool
+# really uses passes.
+
+#: What real runs in a place sent (recording of 2026-12-26: open, read, fill,
+#: click, type, scroll, screenshot, upload, download, two tabs, a dialog, a
+#: script in the page). OMP.claimTarget and WebMCP.enable are omp's own
+#: names that Chromium does not know either; they are refused there too.
+RECORDED = {
+    "Accessibility.getFullAXTree", "Audits.enable", "Browser.getVersion", "Browser.setDownloadBehavior",
+    "DOM.describeNode", "DOM.resolveNode", "DOM.setFileInputFiles", "Input.dispatchKeyEvent",
+    "Input.dispatchMouseEvent", "Log.enable", "Network.enable", "Network.setUserAgentOverride",
+    "Page.addScriptToEvaluateOnNewDocument", "Page.captureScreenshot", "Page.createIsolatedWorld", "Page.enable",
+    "Page.getFrameTree", "Page.handleJavaScriptDialog", "Page.navigate", "Page.setLifecycleEventsEnabled",
+    "Page.startScreencast", "Page.stopScreencast", "Performance.enable", "Runtime.addBinding",
+    "Runtime.callFunctionOn", "Runtime.enable", "Runtime.evaluate", "Runtime.getProperties", "Runtime.releaseObject",
+    "Runtime.runIfWaitingForDebugger", "Target.attachToTarget", "Target.createTarget", "Target.detachFromTarget",
+    "Target.getBrowserContexts", "Target.setAutoAttach", "Target.setDiscoverTargets",
+}
+
+#: What omp's browser tool sends itself (its source, version 18.14.2), when
+#: it drives a browser at an address.
+OMP_DIRECT = {
+    "Browser.getVersion", "Browser.setDownloadBehavior", "DOM.setFileInputFiles", "Emulation.setUserAgentOverride",
+    "Fetch.disable", "Network.enable", "Network.setUserAgentOverride", "Page.enable", "Page.handleJavaScriptDialog",
+    "Page.setInterceptFileChooserDialog", "Page.startScreencast", "Page.stopScreencast", "Page.screencastFrameAck",
+    "Page.stopLoading", "Runtime.callFunctionOn", "Runtime.enable", "Runtime.disable", "Target.activateTarget",
+    "Target.attachToTarget", "Target.closeTarget", "Target.createTarget", "Target.detachFromTarget",
+    "Target.getBrowserContexts", "Target.getTargetInfo", "Target.getTargets", "Target.setAutoAttach",
+    "Target.setDiscoverTargets",
+}
+
+
+def test_the_list_holds_what_omp_really_uses():
+    allowed = keeper_mod.load_allowed(BRIDGE / "place-screen-allowed-methods.txt")
+    assert RECORDED <= allowed, sorted(RECORDED - allowed)
+    assert OMP_DIRECT <= allowed, sorted(OMP_DIRECT - allowed)
+    assert all(m.count(".") == 1 and m.split(".")[0][:1].isupper() for m in allowed)
+    assert keeper_mod.Keeper().allowed == allowed  # the keeper uses the file next to it
+    text = " ".join((BRIDGE / "Dockerfile").read_text().split())
+    assert f"place-screen-allowed-methods.txt {keeper_mod.ALLOW_FILE}" in text
+
+
+def test_without_its_list_the_keeper_lets_nothing_through(tmp_path):
+    assert keeper_mod.load_allowed(tmp_path / "missing.txt") == frozenset()
+
+
+@pytest.fixture(params=[
+    ("Target.exposeDevToolsProtocol", {"targetId": "TAB", "bindingName": "cdp"}),
+    ("Target.sendMessageToTarget", {"sessionId": "OWN", "message": '{"id":1,"method":"DOM.setFileInputFiles"}'}),
+    ("Target.attachToBrowserTarget", {}),
+    ("Target.openDevTools", {"targetId": "TAB"}),
+    ("Target.createBrowserContext", {}),
+    ("Browser.grantPermissions", {"permissions": ["geolocation"]}),
+    ("Browser.setPermission", {"permission": {"name": "notifications"}, "setting": "granted"}),
+    ("Page.setWebLifecycleState", {"state": "frozen"}),
+    ("Network.emulateNetworkConditions", {"offline": True, "latency": 0, "downloadThroughput": -1,
+                                          "uploadThroughput": -1}),
+    ("Input.setIgnoreInputEvents", {"ignore": True}),
+    ("Security.setIgnoreCertificateErrors", {"ignore": True}),
+    ("Storage.getCookies", {}),
+    ("SystemInfo.getProcessInfo", {}),
+    ("Tracing.start", {}),
+    ("ServiceWorker.enable", {}),
+    ("Extensions.loadUnpacked", {"path": "/workspace/ext"}),
+    ("PWA.install", {"manifestId": "x", "installUrlOrBundleUrl": "file:///workspace/x"}),
+    ("Page.handleFileChooser", {"action": "accept", "files": ["/run/place-screen/xauthority"]}),
+    ("Nothing.known", {}),
+], ids=lambda c: c[0])
+def not_on_the_list(request):
+    return request.param
+
+
+async def test_whatever_is_not_on_the_list_is_refused_by_name(browser, not_on_the_list):
+    keeper, fake = browser
+    method, params = not_on_the_list
+    a = await _agent(keeper)
+    (tab,) = [t for t, i in keeper.targets.items() if keeper_mod.is_tab(i)]
+    params = {k: (tab if v == "TAB" else a.client.root if v == "OWN" else v) for k, v in params.items()}
+    before = len(fake.seen)  # the keeper's own attachToBrowserTarget for this connection is older
+    for session in (None, a.client.root):
+        their_id = 80 if session is None else 81
+        keeper.from_client(a.client, {"id": their_id, "method": method, "params": params,
+                                      **({"sessionId": session} if session else {})})
+        answer = await a.answer(their_id)
+        assert method in answer["error"]["message"], answer
+    assert not any(m["method"] == method for m in fake.seen[before:])
+
+
+@pytest.fixture(params=[
+    ("Target.attachToTarget", {"targetId": "TAB", "flatten": False}),
+    ("Target.attachToTarget", {"targetId": "TAB"}),
+    ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False}),
+    ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": "true"}),
+], ids=["attach_flatten_false", "attach_without_flatten", "auto_attach_without_flatten", "flatten_as_text"])
+def not_flat(request):
+    return request.param
+
+
+async def test_sessions_only_in_the_open_where_the_keeper_sees_every_call(browser, not_flat):
+    """Without flatten the browser carries a session's calls inside
+    Target.sendMessageToTarget and its answers inside events: past the keeper."""
+    keeper, fake = browser
+    method, params = not_flat
+    a = await _agent(keeper)
+    (tab,) = [t for t, i in keeper.targets.items() if keeper_mod.is_tab(i)]
+    params = {k: (tab if v == "TAB" else v) for k, v in params.items()}
+    keeper.from_client(a.client, {"id": 82, "method": method, "params": params})
+    answer = await a.answer(82)
+    assert "flatten" in answer["error"]["message"] and method in answer["error"]["message"]
+    assert not any(m["method"] == method for m in fake.seen if m.get("sessionId") == a.client.root)
+    keeper.from_client(a.client, {"id": 83, "method": method, "params": {**params, "flatten": True}})
+    assert "result" in await a.answer(83)
+
+
+@pytest.fixture(params=[
+    ("Target.detachFromTarget", {"sessionId": "OTHER"}, "sessionId"),
+    ("Target.attachToTarget", {"targetId": "BROWSER", "flatten": True}, "targetId"),
+    ("Target.attachToTarget", {"targetId": "WORKER", "flatten": True}, "targetId"),
+    ("Target.activateTarget", {"targetId": "nothing"}, "targetId"),
+    ("Target.getTargetInfo", {"targetId": "BROWSER"}, "targetId"),
+    ("Target.closeTarget", {"targetId": "WORKER"}, "targetId"),
+    ("Target.createTarget", {"url": "about:blank", "browserContextId": "ELSEWHERE"}, "browserContextId"),
+], ids=lambda c: f"{c[0]}-{c[2]}-{next(iter(c[1].values()))}")
+def foreign_param(request):
+    return request.param
+
+
+async def test_ids_in_the_parameters_are_the_connections_own_or_a_tab(browser, foreign_param):
+    keeper, fake = browser
+    method, params, name = foreign_param
+    a, other = await _agent(keeper), await _agent(keeper)
+    keeper.targets["B0"] = {"targetId": "B0", "type": "browser", "url": ""}
+    keeper.targets["W0"] = {"targetId": "W0", "type": "service_worker", "url": "https://example.org/sw.js"}
+    swap = {"OTHER": other.client.root, "BROWSER": "B0", "WORKER": "W0"}
+    params = {k: swap.get(v, v) for k, v in params.items()}
+    before = len(fake.seen)
+    keeper.from_client(a.client, {"id": 84, "method": method, "params": params})
+    answer = await a.answer(84)
+    assert name in answer["error"]["message"] and method in answer["error"]["message"], answer
+    assert not any(m["method"] == method for m in fake.seen[before:])
+
+
+async def test_the_connections_own_targets_and_every_tab_still_pass(browser):
+    keeper, fake = browser
+    a = await _agent(keeper)
+    (tab,) = [t for t, i in keeper.targets.items() if keeper_mod.is_tab(i)]
+    keeper.from_client(a.client, {"id": 85, "method": "Target.attachToTarget",
+                                  "params": {"targetId": tab, "flatten": True}})
+    session = (await a.answer(85))["result"]["sessionId"]
+    # a frame of the tab, attached to automatically: the connection's own
+    fake._emit({"method": "Target.attachedToTarget", "sessionId": session,
+                "params": {"sessionId": "S-frame", "targetInfo": {"targetId": "F1", "type": "iframe", "url": "https://a.example/"},
+                           "waitingForDebugger": False}})
+    await asyncio.sleep(0.02)
+    for n, (method, params) in enumerate([
+            ("Target.getTargetInfo", {"targetId": "F1"}),
+            ("Target.activateTarget", {"targetId": tab}),
+            ("Target.detachFromTarget", {"sessionId": "S-frame"}),
+            ("Target.createTarget", {"url": "about:blank", "browserContextId": "CTX"})]):
+        if "browserContextId" in params:
+            keeper.targets[tab]["browserContextId"] = "CTX"
+        keeper.from_client(a.client, {"id": 86 + n, "method": method, "params": params})
+        assert "result" in await a.answer(86 + n), (method, a.got[-1])
+
+
+@pytest.fixture(params=["file:///etc/passwd", "FILE:///run/place-screen/xauthority", "chrome://settings",
+                        "javascript:alert(1)", "devtools://devtools/bundled/inspector.html",
+                        "view-source:https://example.org", "chrome-extension://abc/x.html", "about:settings",
+                        "ws://127.0.0.1:9222/devtools/browser/x", "filesystem:https://a.example/x"])
+def bad_url(request):
+    return request.param
+
+
+@pytest.fixture(params=["Page.navigate", "Target.createTarget", "Fetch.continueRequest"])
+def url_method(request):
+    return request.param
+
+
+async def test_pages_only_go_to_the_web(browser, bad_url, url_method):
+    keeper, fake = browser
+    a = await _agent(keeper)
+    params = {"url": bad_url} if url_method != "Fetch.continueRequest" else {"requestId": "r1", "url": bad_url}
+    keeper.from_client(a.client, {"id": 90, "method": url_method, "params": params,
+                                  **({"sessionId": a.client.root} if url_method != "Target.createTarget" else {})})
+    answer = await a.answer(90)
+    assert "url" in answer["error"]["message"] and url_method in answer["error"]["message"], answer
+    assert not any(m["method"] == url_method for m in fake.seen)
+
+
+@pytest.fixture(params=["https://example.org/a?b#c", "http://127.0.0.1:8080/lager.html", "about:blank",
+                        "data:text/html,<p>hi</p>", "blob:https://example.org/1234", ""])
+def web_url(request):
+    return request.param
+
+
+async def test_the_web_and_blank_pages_pass(browser, web_url, url_method):
+    url = web_url
+    keeper, fake = browser
+    a = await _agent(keeper)
+    params = {"url": url} if url_method != "Fetch.continueRequest" else {"requestId": "r1", **({"url": url} if url else {})}
+    if url == "" and url_method == "Page.navigate":
+        return  # Chromium itself refuses an empty address
+    keeper.from_client(a.client, {"id": 91, "method": url_method, "params": params,
+                                  **({"sessionId": a.client.root} if url_method != "Target.createTarget" else {})})
+    assert "result" in await a.answer(91), a.got[-1]
+
+
+async def test_a_new_tab_at_the_door_only_goes_to_the_web(door):
+    keeper, fake, d, port, _ = door
+    got = await _http(port, f"PUT /json/new?file:///run/place-screen/xauthority HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    assert got.startswith(b"HTTP/1.1 409") and b"url" in got
+    assert not any(m["method"] == "Target.createTarget" for m in fake.seen if m["params"].get("url", "").startswith("file"))
+
+
+async def test_each_refused_name_is_logged_once_without_its_contents(browser, caplog):
+    keeper, fake = browser
+    a = await _agent(keeper)
+    caplog.set_level("INFO", logger="place-screen-keeper")
+    for n in range(3):
+        keeper.from_client(a.client, {"id": 100 + n, "method": "Target.exposeDevToolsProtocol",
+                                      "params": {"targetId": "secret-value"}})
+        await a.answer(100 + n)
+    keeper.from_client(a.client, {"id": 110, "method": "Storage.getCookies", "params": {}})
+    await a.answer(110)
+    lines = [r.getMessage() for r in caplog.records if "not_allowed" in r.getMessage()]
+    assert len(lines) == 2, lines
+    assert "Target.exposeDevToolsProtocol" in lines[0] and "Storage.getCookies" in lines[1]
+    assert not any("secret-value" in r.getMessage() for r in caplog.records)
+
+
+# ── the cut ends what a connection left behind ──────────────────────────
+
+
+class SlowDetach(FakeBrowser):
+    """Holds its answers to Target.detachFromTarget until told."""
+
+    def __init__(self, keeper) -> None:
+        super().__init__(keeper)
+        self.held: list[dict] = []
+        self.hold = True
+
+    def receive(self, raw: bytes) -> None:
+        msg = json.loads(raw)
+        if msg["method"] == "Target.detachFromTarget" and self.hold:
+            self.seen.append(msg)
+            self.held.append(msg)
+            return
+        super().receive(raw)
+
+    def release(self) -> None:
+        self.hold = False
+        for msg in self.held:
+            self.seen.remove(msg)
+            self.receive(json.dumps(msg).encode())
+        self.held.clear()
+
+
+async def test_the_person_gets_in_only_after_every_session_is_detached():
+    """Interception, scripts for new documents, emulation: Chromium ends them
+    with the session (measured in a place). So the cut is not done until the
+    browser has detached each one; before that the agent could still catch
+    the person's requests."""
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = SlowDetach(keeper)
+    keeper.screen = "live"
+    tab = fake.open_tab("https://example.org/")
+    await asyncio.sleep(0.01)
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 1, "method": "Target.attachToTarget", "params": {"targetId": tab, "flatten": True}})
+    await a.answer(1)
+    sessions = set(a.client.sessions)
+    cut = asyncio.get_running_loop().create_task(keeper.cut())
+    await asyncio.sleep(0.1)
+    assert not cut.done(), "the cut must wait for the browser"
+    assert {m["params"]["sessionId"] for m in fake.held} == sessions
+    fake.release()
+    assert await asyncio.wait_for(cut, WAIT) == 1
+
+
+async def test_a_cut_does_not_hang_on_a_browser_that_does_not_answer(monkeypatch):
+    monkeypatch.setattr(keeper_mod, "DETACH_WAIT_S", 0.2)
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    SlowDetach(keeper)
+    keeper.screen = "live"
+    await _agent(keeper)
+    t0 = time.monotonic()
+    assert await keeper.cut() == 1
+    assert time.monotonic() - t0 < 2.0
+
+
+# ── a connection that does not read ─────────────────────────────────────
+
+
+async def test_a_connection_that_does_not_read_is_closed_before_the_keeper_grows(door, monkeypatch):
+    """Measured by the reader: 27 to 75 MB in 12 s, without end."""
+    keeper, fake, d, port, _ = door
+    monkeypatch.setattr(keeper_mod, "MAX_CLIENT_QUEUE", 1024 * 1024)
+    reader, writer = await _ws_connect(port, "/devtools/browser/x")
+    await asyncio.sleep(0.05)
+    (client,) = keeper.clients
+    big = "x" * (256 * 1024)
+    most = 0
+    for _ in range(400):  # 100 MiB if nothing stopped it
+        keeper.from_browser(json.dumps({"method": "Runtime.consoleAPICalled", "sessionId": client.root,
+                                        "params": {"v": big}}).encode())
+        most = max(most, client.queued)
+        await asyncio.sleep(0)
+        if client.closed:
+            break
+    assert client.closed and client not in keeper.clients
+    assert most <= keeper_mod.MAX_CLIENT_QUEUE + len(big) + 4096, most
+    writer.close()
+
+
+def test_the_browser_and_the_display_go_before_the_keeper(tmp_path):
+    """The memory killer takes the biggest score first: the browser and the
+    display raise theirs, the keeper stays small and at 0."""
+    score = tmp_path / "oom_score_adj"
+    score.write_text("0")
+    keeper_mod.child_limits(str(score))
+    assert int(score.read_text()) >= 300
+    assert 4 * 1024 * 1024 <= keeper_mod.MAX_CLIENT_QUEUE <= 64 * 1024 * 1024
+
+
+# ── a door somebody else holds ──────────────────────────────────────────
+
+
+async def test_a_taken_door_is_said_refuses_a_take_over_and_comes_back_when_free(monkeypatch):
+    """If the keeper ended, the port was free until the minute loop starts it
+    again: the agent may hold it then. The keeper says so, gives no take-over
+    (there is nothing of the agent to cut), and takes the port when it is free."""
+    monkeypatch.setattr(keeper_mod, "DOOR_RETRY_S", 0.05)
+    keeper = keeper_mod.Keeper()
+    port = _free_port()
+    squatter = socket.socket()
+    squatter.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    squatter.bind(("127.0.0.1", port))
+    squatter.listen()
+    folder = tempfile.mkdtemp(prefix="pk", dir="/tmp")
+    path = os.path.join(folder, "c.sock")
+
+    class Screen:
+        started = 0
+
+        async def ensure(self):
+            self.started += 1
+            keeper.set_screen("live")
+
+    screen = Screen()
+    d = keeper_mod.Door(keeper, screen.ensure, port=port)
+    await d.start()
+    control = keeper_mod.Control(keeper, screen, d, path)
+    await control.open()
+    try:
+        state = keeper.state()
+        assert (state["door"], state["screen"], state["reason"]) == ("taken", "failed", "door_taken"), state
+        reader, writer = await asyncio.open_unix_connection(path)
+        for line in (b'{"op":"door","open":false}\n', b'{"op":"door","open":true}\n', b'{"op":"start"}\n'):
+            writer.write(line)
+            got = json.loads(await reader.readline())
+            assert got.get("reason") == "door_taken", (line, got)
+        assert screen.started == 0
+        squatter.close()
+        deadline = time.monotonic() + WAIT
+        while keeper.state()["door"] != "open" and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        state = keeper.state()
+        assert (state["door"], state["screen"], state["reason"]) == ("open", "off", "no_page"), state
+        writer.close()
+    finally:
+        squatter.close()
+        control.server.close()
+        await d.cut()
+        if d.server is not None:
+            d.server.close()
+        os.unlink(path)
+        os.rmdir(folder)
+
+
+# ── a display lock the agent made ───────────────────────────────────────
+
+
+@pytest.fixture(params=["empty_folder", "folder_with_a_file"])
+def planted(request):
+    return request.param
+
+
+def _plant(lock_dir: str, n: int, kind: str) -> None:
+    """A lock the keeper cannot remove (in /tmp: the agent's file under the sticky bit)."""
+    for name in (f".X{n}-lock", f".tX{n}-lock"):
+        p = os.path.join(lock_dir, name)
+        os.mkdir(p)
+        if kind == "folder_with_a_file":
+            Path(p, "x").write_text("")  # either way unlink fails, as on the agent's file under the sticky bit
+
+
+async def test_a_lock_the_agent_planted_moves_the_display_and_never_hangs(x11, monkeypatch, planted):
+    folder, x11_dir, script, reason = x11
+    if reason is not None:
+        return
+    lock_dir = os.path.join(folder, "tmp")
+    os.mkdir(lock_dir)
+    _plant(lock_dir, 1, planted)
+    monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
+    keeper = keeper_mod.Keeper()
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir)
+    monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
+    try:
+        await asyncio.wait_for(screen._start_display(), WAIT)
+        assert screen.display == 2 and os.path.exists(os.path.join(x11_dir, "X2"))
+    finally:
+        if screen.xvfb is not None and screen.xvfb.returncode is None:
+            screen.xvfb.kill()
+            await screen.xvfb.wait()
+
+
+async def test_every_display_blocked_is_display_taken_not_starting_for_ever(x11, monkeypatch):
+    folder, x11_dir, script, reason = x11
+    if reason is not None:
+        return
+    lock_dir = os.path.join(folder, "tmp")
+    os.mkdir(lock_dir)
+    for n in range(keeper_mod.DISPLAY_NUMBER, keeper_mod.DISPLAY_NUMBER + keeper_mod.DISPLAY_TRIES):
+        _plant(lock_dir, n, "folder_with_a_file")
+    keeper = keeper_mod.Keeper()
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir)
+    await asyncio.wait_for(screen._start(), WAIT)
+    assert (keeper.state()["screen"], keeper.state()["reason"]) == ("failed", "display_taken")
+    assert screen.xvfb is None
+
+
+def test_the_helper_grabs_the_display_the_keeper_says():
+    assert helper_mod.display_of({"display": 7}) == ":7"
+    assert helper_mod.display_of({}) == ":1"
+    assert helper_mod.display_of({"display": "7; rm -rf /"}) == ":1"
+    said = helper_mod.interface_state({"type": "state", "screen": "live", "width": 1280, "height": 800,
+                                       "page": None, "display": 7}, True)
+    assert "display" not in said
+
+
+# ── nothing waiting acts after the cut ──────────────────────────────────
+
+
+@pytest.fixture(params=["new", "activate", "close"])
+def late_tab_call(request):
+    return request.param
+
+
+async def test_a_tab_call_that_waited_for_the_screen_does_nothing_after_a_cut(browser, late_tab_call):
+    keeper, fake = browser
+    gate = asyncio.Event()
+
+    async def ensure():
+        await gate.wait()
+
+    port = _free_port()
+    d = keeper_mod.Door(keeper, ensure, port=port)
+    await d.open()
+    (tab,) = [t for t, i in keeper.targets.items() if keeper_mod.is_tab(i)]
+    verb, path = {"new": ("PUT", "/json/new?https://example.org/"), "activate": ("GET", f"/json/activate/{tab}"),
+                  "close": ("GET", f"/json/close/{tab}")}[late_tab_call]
+    asked = asyncio.get_running_loop().create_task(
+        _http(port, f"{verb} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()))
+    await asyncio.sleep(0.1)
+    before = len(fake.seen)
+    await d.cut()
+    gate.set()
+    got = await asyncio.wait_for(asked, WAIT)
+    # the cut closed its line, or it hears why; either way nothing happens
+    assert got == b"" or (got.startswith(b"HTTP/1.1 503") and b"person_has_control" in got), got[:120]
+    await asyncio.sleep(0.1)
+    acted = [m["method"] for m in fake.seen[before:] if m["method"] != "Target.detachFromTarget"]
+    assert acted == [], acted
+    d.server.close()
+
+
+async def test_a_file_call_read_before_the_cut_never_reaches_the_browser_after_it(files, monkeypatch):
+    import threading
+
+    keeper, fake, paths = files
+    a = await _agent(keeper)
+    gate = threading.Event()
+    real = keeper._stage
+
+    def slow(p):
+        gate.wait(WAIT)
+        return real(p)
+
+    monkeypatch.setattr(keeper, "_stage", slow)
+    keeper.from_client(a.client, {"id": 120, "method": "DOM.setFileInputFiles",
+                                  "params": _file_call("DOM.setFileInputFiles", paths["work_file"])})
+    await asyncio.sleep(0.05)
+    await keeper.cut()
+    gate.set()
+    await asyncio.sleep(0.3)
+    assert not any(m["method"] == "DOM.setFileInputFiles" for m in fake.seen)
+
+
+async def test_a_new_tab_asked_on_the_socket_before_the_cut_is_not_made_after_it(browser):
+    """Read and accepted, its turn comes after the cut: it does nothing."""
+    keeper, fake = browser
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 121, "method": "Target.createTarget", "params": {"url": "https://example.org/"}})
+    await keeper.cut()  # before the call got its turn
+    await asyncio.sleep(0.2)
+    assert not any(m["method"] == "Target.createTarget" for m in fake.seen if m["params"].get("url") == "https://example.org/")
+
+
+@pytest.fixture(params=["page", "tab"])
+def popup_kind(request):
+    return request.param
+
+
+async def test_the_browsers_own_pages_are_not_shown_to_the_agent(browser, popup_kind):
+    """Chromium's omnibox popup is a page target in a tab target; the agent's
+    puppeteer took it for a tab, could not use it and lost minutes (real run,
+    two tabs). Hiding only the page left puppeteer waiting for it in its tab."""
+    keeper, fake = browser
+    a = await _agent(keeper)
+    popup = {"targetId": "P0", "type": popup_kind, "url": "chrome://omnibox-popup.top-chrome/", "attached": False}
+    fake._emit({"method": "Target.targetCreated", "sessionId": a.client.root, "params": {"targetInfo": popup}})
+    fake._emit({"method": "Target.attachedToTarget", "sessionId": a.client.root,
+                "params": {"sessionId": "S-popup", "targetInfo": popup, "waitingForDebugger": False}})
+    fake._emit({"method": "Target.detachedFromTarget", "sessionId": a.client.root,
+                "params": {"sessionId": "S-popup", "targetId": "P0"}})
+    await asyncio.sleep(0.05)
+    assert not any("P0" in json.dumps(m) for m in a.got), a.got
+    assert "S-popup" not in a.client.sessions
+    detached = [m for m in fake.seen if m["method"] == "Target.detachFromTarget"]
+    assert detached and detached[-1]["params"] == {"sessionId": "S-popup"} and detached[-1]["sessionId"] == a.client.root
+    real = fake.receive
+
+    def listing(raw: bytes) -> None:
+        msg = json.loads(raw)
+        if msg["method"] == "Target.getTargets":
+            fake._emit({"id": msg["id"], "sessionId": msg.get("sessionId"),
+                        "result": {"targetInfos": [popup, *fake.tabs.values()]}})
+            return
+        real(raw)
+
+    keeper.transport = listing
+    keeper.from_client(a.client, {"id": 130, "method": "Target.getTargets"})
+    infos = (await a.answer(130))["result"]["targetInfos"]
+    assert infos and all(i["targetId"] != "P0" for i in infos)
+
+
+async def test_a_session_on_the_browsers_own_target_is_one_more_flat_session(browser):
+    keeper, fake = browser
+    keeper.browser_target = "BRT"
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 131, "method": "Target.attachToTarget", "params": {"targetId": "BRT", "flatten": True}})
+    assert "result" in await a.answer(131)
+    keeper.from_client(a.client, {"id": 132, "method": "Target.closeTarget", "params": {"targetId": "BRT"}})
+    assert "targetId" in (await a.answer(132))["error"]["message"]
+
+
+async def test_the_display_comes_back_after_it_died(x11, monkeypatch):
+    """Measured in a place: the memory killer took Xvfb with the browser, the
+    real Xvfb had left its folder open to all, and the screen stayed
+    failed/display_open until the place restarted."""
+    folder, x11_dir, script, _ = x11
+    monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
+    keeper = keeper_mod.Keeper()
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir)
+    monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
+    try:
+        await asyncio.wait_for(screen._start_display(), WAIT)
+        screen.xvfb.kill()
+        await screen.xvfb.wait()
+        await asyncio.wait_for(screen._start_display(), WAIT)
+        assert screen.xvfb.returncode is None
+        assert stat.S_IMODE(os.stat(x11_dir).st_mode) == 0o700
+    finally:
+        if screen.xvfb is not None and screen.xvfb.returncode is None:
+            screen.xvfb.kill()
+            await screen.xvfb.wait()
+
+
+async def test_a_display_folder_that_is_not_a_folder_is_never_used(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "x"
+    link.symlink_to(real)
+    keeper = keeper_mod.Keeper()
+    screen = keeper_mod.Screen(keeper, run_dir=str(tmp_path), xvfb="/bin/false", x11_dir=str(link))
+    with pytest.raises(keeper_mod.CdpError) as got:
+        await screen._start_display()
+    assert str(got.value) == "display_open"
+
+
+async def test_a_connection_that_floods_calls_waits_and_the_keeper_stays_small(door, monkeypatch):
+    """Measured in a place: one connection sent 1.3 million calls in 7 s; the
+    keeper took them all, the browser queued them, and the memory killer took
+    the browser and the display. Calls the browser has not answered are now
+    limited per connection: the keeper reads no more from it until answers come."""
+    keeper, fake, d, port, _ = door
+    monkeypatch.setattr(keeper_mod, "MAX_IN_FLIGHT", 32)
+    held: list[dict] = []
+    real = keeper.transport
+
+    def slow(raw: bytes) -> None:
+        msg = json.loads(raw)
+        if msg.get("method") == "Browser.getVersion":
+            held.append(msg)  # the browser is busy: no answer yet
+            return
+        real(raw)
+
+    keeper.transport = slow
+    reader, writer = await _ws_connect(port, "/devtools/browser/x")
+    await asyncio.sleep(0.05)
+    for i in range(2000):
+        writer.write(_masked(json.dumps({"id": 1000 + i, "method": "Browser.getVersion"}).encode()))
+    await writer.drain()
+    await asyncio.sleep(0.3)
+    assert 0 < len(held) <= 32, len(held)
+    assert len(keeper._pending) <= 32 + 8
+    for msg in held[:]:
+        fake._emit({"id": msg["id"], "sessionId": msg.get("sessionId"), "result": {"product": "x"}})
+    await asyncio.sleep(0.3)
+    assert 32 < len(held) <= 64, len(held)  # it reads on as answers come
+    writer.close()

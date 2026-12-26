@@ -74,6 +74,14 @@ class Out:
         self.message(b"J", json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode())
 
 
+def display_of(keeper: dict) -> str:
+    """The display the keeper started (it moves on when :1 is blocked)."""
+    n = keeper.get("display")
+    if isinstance(n, int) and not isinstance(n, bool) and 0 < n < 1000:
+        return f":{n}"
+    return DISPLAY
+
+
 def interface_state(keeper: dict, picture: bool) -> dict:
     """The keeper's state in the words of interface B."""
     screen = keeper.get("screen")
@@ -106,13 +114,13 @@ def split_jpegs(buffer: bytearray) -> list[bytes]:
         del buffer[:end + 2]
 
 
-def ffmpeg_command(width: int, height: int) -> list[str]:
+def ffmpeg_command(width: int, height: int, display: str = DISPLAY) -> list[str]:
     """:data:`FPS` pictures a second. What did not change is dropped here
     (:meth:`Helper.pump`), not by ffmpeg: its ``mpdecimate`` holds a picture
     until the next one differs, so a still page never showed (measured)."""
     binary = os.environ.get("PLACE_SCREEN_FFMPEG") or shutil.which("ffmpeg") or "ffmpeg"
     return [binary, "-nostdin", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0",
-            "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", DISPLAY,
+            "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", display,
             "-c:v", "mjpeg", "-q:v", str(QUALITY),
             "-f", "image2pipe", "-"]
 
@@ -189,23 +197,23 @@ class Helper:
     def on_state(self, state: dict) -> None:
         live = state.get("screen") == "live"
         if live:
-            self.start_grab(int(state.get("width") or 0), int(state.get("height") or 0))
+            self.start_grab(int(state.get("width") or 0), int(state.get("height") or 0), display_of(state))
         else:
             self.stop_grab()
         self.out.json(interface_state(state, self.pictures > 0 and live))
 
     # -- the pictures ---------------------------------------------------------
 
-    def start_grab(self, width: int, height: int) -> None:
+    def start_grab(self, width: int, height: int, display: str = DISPLAY) -> None:
         with self.grab_lock:
             if self.grab is not None and self.grab.poll() is None:
                 return
             # Its own environment, not the one `docker exec -u screen` hands
             # over: that has the image's HOME, the agent's, which it can fill.
             env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pwd.getpwuid(os.getuid()).pw_dir,
-                   "DISPLAY": DISPLAY, "XAUTHORITY": XAUTH, "LANG": "C.UTF-8"}
+                   "DISPLAY": display, "XAUTHORITY": XAUTH, "LANG": "C.UTF-8"}
             try:
-                self.grab = subprocess.Popen(ffmpeg_command(width, height), stdin=subprocess.DEVNULL,
+                self.grab = subprocess.Popen(ffmpeg_command(width, height, display), stdin=subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
             except OSError:
                 self.out.json(interface_state({"screen": "failed", "reason": "grab_failed"}, False))

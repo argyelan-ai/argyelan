@@ -111,9 +111,34 @@ STAGING_KEEP_S = 3600.0
 #: The agent says ``Person has control`` to nobody: while a person holds the
 #: screen the door stays bound and answers this.
 PERSON_HAS_CONTROL = "person_has_control"
-#: Calls that read files of `screen`, install or start something: never.
-_REFUSED_PREFIXES = ("Extensions.", "PWA.")
-_REFUSED = frozenset({"Page.handleFileChooser"})
+DOOR_TAKEN = "door_taken"
+
+#: The methods an agent may send (one per line, ``#`` comments). Root's file
+#: in the image; the copy next to this program in the repository.
+ALLOW_FILE = "/usr/local/share/place-screen/allowed-methods.txt"
+_ALLOW_BESIDE = "place-screen-allowed-methods.txt"
+#: Bytes waiting for one agent connection; past it that connection is closed
+#: (one that does not read must not grow the keeper until the memory killer
+#: comes).
+MAX_CLIENT_QUEUE = 32 * 1024 * 1024
+#: Calls of one connection the browser has not answered yet. At the limit the
+#: keeper reads no more from that connection until answers come: a flood waits
+#: in the agent's own socket, not in the keeper or the browser (one connection
+#: sent 1.3 million calls in 7 s; the memory killer took the browser).
+MAX_IN_FLIGHT = 512
+#: How long a cut waits for the browser to detach each session.
+DETACH_WAIT_S = 5.0
+#: How often a door that somebody else holds is tried again.
+DOOR_RETRY_S = 2.0
+#: Display numbers tried, from DISPLAY_NUMBER on: Xvfb's lock lies in /tmp,
+#: where the agent can put a file the keeper may not remove.
+DISPLAY_TRIES = 32
+LOCK_DIR = "/tmp"
+#: The browser and the display go before the keeper when memory runs out.
+OOM_SCORE = 500
+_FLAT = frozenset({"Target.attachToTarget", "Target.setAutoAttach"})
+_TO_THE_WEB = frozenset({"Page.navigate", "Target.createTarget", "Fetch.continueRequest"})
+_WEB = ("http://", "https://", "data:", "blob:")
 _DOWNLOAD_METHODS = frozenset({"Browser.setDownloadBehavior", "Page.setDownloadBehavior"})
 _FILE_METHODS = frozenset({"DOM.setFileInputFiles", "Input.dispatchDragEvent"})
 _WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -123,6 +148,53 @@ _NOT_TABS = ("chrome://omnibox-popup", "chrome-untrusted://", "devtools://")
 
 def is_tab(info: dict) -> bool:
     return info.get("type") == "page" and not str(info.get("url", "")).startswith(_NOT_TABS)
+
+
+def browsers_own(info: Any) -> bool:
+    """A page of Chromium's own UI (the omnibox popup), or the tab around it:
+    not the agent's. Its puppeteer took one for a tab, could not use it and
+    lost minutes; hiding the page but not its tab left puppeteer waiting for
+    ever for the page inside."""
+    return (isinstance(info, dict) and info.get("type") in ("page", "tab")
+            and str(info.get("url", "")).startswith(_NOT_TABS))
+
+
+def load_allowed(path) -> frozenset:
+    """The allow-list; without it nothing passes."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        logger.error("allow_list_missing path=%s", path)
+        return frozenset()
+    names = (line.split("#", 1)[0].strip() for line in lines)
+    return frozenset(n for n in names if n)
+
+
+def _allow_file() -> str:
+    if os.path.exists(ALLOW_FILE):
+        return ALLOW_FILE
+    return os.path.join(os.path.dirname(os.path.realpath(__file__)), _ALLOW_BESIDE)
+
+
+def to_the_web(url: Any) -> bool:
+    """http, https, data:, blob: or a blank page; nothing of the machine or the browser."""
+    if not isinstance(url, str):
+        return False
+    low = url.lstrip("".join(map(chr, range(33)))).lower()
+    return low.startswith(_WEB) or low in ("", "about:blank") or low.startswith(("about:blank#", "about:blank?"))
+
+
+def child_limits(score_path: str = "/proc/self/oom_score_adj") -> None:
+    """In the display's and the browser's child, before exec: the memory
+    killer takes them first, and they end with the keeper."""
+    with contextlib.suppress(OSError):
+        with open(score_path, "w") as fh:
+            fh.write(str(OOM_SCORE))
+    with contextlib.suppress(Exception):
+        import ctypes
+
+        ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGTERM, 0, 0, 0)  # PR_SET_PDEATHSIG
 
 
 class CdpError(Exception):
@@ -223,6 +295,15 @@ class Client:
         self.root: str | None = None
         self.sessions: set[str] = set()
         self.closed = False
+        self.queued = 0  # bytes not yet written to it
+        self.in_flight = 0  # calls passed to the browser, not answered yet
+        self.room = asyncio.Event()
+        self.room.set()
+
+    def answered(self) -> None:
+        self.in_flight = max(0, self.in_flight - 1)
+        if self.in_flight < MAX_IN_FLIGHT:
+            self.room.set()
 
     def send(self, msg: dict) -> None:
         if not self.closed:
@@ -233,6 +314,7 @@ class Client:
             self.closed = True
             with contextlib.suppress(Exception):
                 self._close()
+        self.room.set()
 
 
 class Keeper:
@@ -240,8 +322,13 @@ class Keeper:
     ``transport`` sends one CDP message (bytes, no terminator) to Chromium;
     :meth:`from_browser` is fed every message Chromium sends."""
 
-    def __init__(self, *, max_tabs: int = MAX_TABS, width: int = WIDTH, height: int = HEIGHT) -> None:
+    def __init__(self, *, max_tabs: int = MAX_TABS, width: int = WIDTH, height: int = HEIGHT,
+                 allowed: frozenset | None = None) -> None:
         self.max_tabs, self.width, self.height = max_tabs, width, height
+        self.allowed = load_allowed(_allow_file()) if allowed is None else allowed
+        self._said: set[str] = set()  # refusals already in the log
+        self._session_target: dict[str, str] = {}
+        self.browser_target: str | None = None  # the browser's own target id
         self.transport: Callable[[bytes], None] | None = None
         self._next = 0
         self._pending: dict[int, tuple[Client | None, Any]] = {}
@@ -250,6 +337,8 @@ class Keeper:
         self.targets: dict[str, dict] = {}
         self.front: str | None = None  # the tab last opened, shown or changed
         self.door_open = True
+        self.door_taken = False
+        self.display: int | None = None
         self.screen = "off"
         self.reason: str | None = NO_PAGE
         self.product = ""
@@ -277,6 +366,7 @@ class Keeper:
             client.close()
         self.clients.clear()
         self._owner.clear()
+        self._session_target.clear()
         self.targets.clear()
         self.front = None
         self._layout.clear()
@@ -320,6 +410,8 @@ class Keeper:
         if entry is None:
             return
         client, ref = entry
+        if client is not None:
+            client.answered()
         if client is None:
             if not ref.done():
                 if "error" in msg:
@@ -327,10 +419,12 @@ class Keeper:
                 else:
                     ref.set_result(msg.get("result") or {})
             return
-        their_id, their_session, method = ref
+        their_id, their_session, method, target = ref
         result = msg.get("result")
         if isinstance(result, dict) and isinstance(result.get("sessionId"), str) and not client.closed:
-            self._own(client, result["sessionId"])  # attachToTarget, attachToBrowserTarget
+            self._own(client, result["sessionId"], target)  # attachToTarget
+        if method == "Target.getTargets" and isinstance(result, dict) and isinstance(result.get("targetInfos"), list):
+            result = {**result, "targetInfos": [i for i in result["targetInfos"] if not browsers_own(i)]}
         out = {"id": their_id}
         if "error" in msg:
             out["error"] = msg["error"]
@@ -340,13 +434,21 @@ class Keeper:
             out["sessionId"] = their_session
         client.send(out)
 
-    def _own(self, client: Client, session: str) -> None:
+    def _own(self, client: Client, session: str, target: Any = None) -> None:
         if client.closed:
             return
         client.sessions.add(session)
         self._owner[session] = client
+        if isinstance(target, str):
+            self._session_target[session] = target
+
+    def _own_targets(self, client: Client) -> set[str]:
+        """Targets this connection has a session on; never the browser's own."""
+        own = {self._session_target[s] for s in client.sessions if s in self._session_target}
+        return own - {self.browser_target}
 
     def _drop(self, session: str) -> None:
+        self._session_target.pop(session, None)
         client = self._owner.pop(session, None)
         if client is not None:
             client.sessions.discard(session)
@@ -361,9 +463,16 @@ class Keeper:
         client = self._owner.get(session)
         if client is None:
             return
+        if browsers_own(params.get("targetInfo")):
+            if method == "Target.attachedToTarget" and isinstance(params.get("sessionId"), str):
+                asyncio.get_running_loop().create_task(self._detach(params["sessionId"], session))
+            return
         if method == "Target.attachedToTarget" and isinstance(params.get("sessionId"), str):
-            self._own(client, params["sessionId"])
+            info = params.get("targetInfo") if isinstance(params.get("targetInfo"), dict) else {}
+            self._own(client, params["sessionId"], info.get("targetId"))
         elif method == "Target.detachedFromTarget" and isinstance(params.get("sessionId"), str):
+            if params["sessionId"] not in client.sessions:
+                return  # one it never had (the browser's own, detached at once)
             self._drop(params["sessionId"])
         if session == client.root:
             msg = {k: v for k, v in msg.items() if k != "sessionId"}
@@ -425,9 +534,8 @@ class Keeper:
                          **({"sessionId": session} if isinstance(session, str) else {})})
             return
         try:
-            params = self._checked(method, params)
+            params = self._checked(client, method, params)
         except CdpError as exc:
-            logger.warning("call_refused method=%s reason=%s", method, str(exc).split(":")[0])
             out = {"id": their_id, "error": {"code": exc.code, "message": str(exc)}}
             client.send({**out, **({"sessionId": session} if session else {})})
             return
@@ -440,7 +548,10 @@ class Keeper:
     def _pass(self, client: Client, their_id: int, session: str | None, method: str, params: dict) -> None:
         self._next += 1
         mid = self._next
-        self._pending[mid] = (client, (their_id, session, method))
+        self._pending[mid] = (client, (their_id, session, method, params.get("targetId")))
+        client.in_flight += 1
+        if client.in_flight >= MAX_IN_FLIGHT:
+            client.room.clear()
         out: dict = {"id": mid, "method": method, "params": params}
         target_session = session or client.root
         if target_session:
@@ -449,21 +560,51 @@ class Keeper:
             self._out(out)
         except CdpError as exc:
             self._pending.pop(mid, None)
+            client.answered()
             client.send({"id": their_id, "error": {"code": exc.code, "message": str(exc)}})
             return
         if method == "Input.dispatchMouseEvent" and session:
             asyncio.get_running_loop().create_task(self._pointer(session, params))
 
-    def _checked(self, method: str, params: dict) -> dict:
-        """What may pass at all: the browser does what it is told as
-        `screen`, so no call may make it read or write as `screen` on the
-        agent's word (ADR-122 §2)."""
-        if method in _REFUSED or method.startswith(_REFUSED_PREFIXES):
-            raise CdpError(f"refused: {method} is not available here")
+    def _refuse(self, method: str, why: str, code: int = -32000) -> CdpError:
+        """The error names the method; each name and reason is logged once, never a parameter."""
+        key = f"{method} {why}"
+        if key not in self._said and len(self._said) < 4096:
+            self._said.add(key)
+            logger.warning("call_refused method=%s reason=%s", method, why)
+        if why == "not_allowed":
+            return CdpError(f"'{method}' wasn't found: not allowed in a place's browser", -32601)
+        return CdpError(f"refused: {method}: {why}", code)
+
+    def _checked(self, client: Client, method: str, params: dict) -> dict:
+        """Only what is on the allow-list, and only with ids of the
+        connection's own or a tab: the browser does what it is told as
+        `screen`, so no call may reach past the page, outlive the
+        connection, or open a way around the keeper (ADR-122 §2)."""
+        if method not in self.allowed:
+            raise self._refuse(method, "not_allowed")
+        if method in _FLAT and params.get("flatten") is not True:
+            raise self._refuse(method, "only with flatten true")
+        if "sessionId" in params and params["sessionId"] not in client.sessions:
+            raise self._refuse(method, "sessionId is not this connection's own")
+        if "targetId" in params:
+            info = self.targets.get(params["targetId"]) if isinstance(params["targetId"], str) else None
+            # the browser's own target: a session on it (puppeteer's browser.target().createCDPSession())
+            # is one more flat session through the keeper, nothing else may use its id
+            browser = (params["targetId"] == self.browser_target is not None
+                       and method in ("Target.attachToTarget", "Target.getTargetInfo"))
+            if not (browser or (info is not None and is_tab(info)) or params["targetId"] in self._own_targets(client)):
+                raise self._refuse(method, "targetId is neither a tab nor this connection's own")
+        if "browserContextId" in params:
+            contexts = {i.get("browserContextId") for i in self.targets.values() if is_tab(i)}
+            if params["browserContextId"] not in contexts - {None}:
+                raise self._refuse(method, "browserContextId holds no tab")
+        if method in _TO_THE_WEB and "url" in params and not to_the_web(params["url"]):
+            raise self._refuse(method, "url: only http, https, data:, blob: and about:blank")
         if method == "Network.loadNetworkResource":
             url = str(params.get("url", ""))
             if not url.lower().startswith(("http://", "https://")):
-                raise CdpError("refused: only http and https")
+                raise self._refuse(method, "url: only http and https")
         if method in _DOWNLOAD_METHODS:
             params = dict(params)
             if params.get("behavior") in ("allow", "allowAndName", "default"):
@@ -540,6 +681,7 @@ class Keeper:
                     if data.get("files"):
                         data["files"] = await asyncio.to_thread(self._stage, data["files"])
                     p["data"] = data
+                self._still_in(client)  # the copy took a while: a cut may have come
                 return await self.call(method, p, session=session or client.root)
             return give
         if method == "Browser.close":
@@ -548,15 +690,22 @@ class Keeper:
             return keep
         if method == "Target.createTarget":
             async def create() -> dict:
+                self._still_in(client)
                 if self.tab_count() >= self.max_tabs:
                     raise CdpError(f"tab_limit: at most {self.max_tabs} tabs, close one first")
                 return await self.call("Target.createTarget", params)
             return create
         if method == "Target.closeTarget":
             async def close() -> dict:
+                self._still_in(client)
                 return await self.close_tab(str(params.get("targetId", "")))
             return close
         return None
+
+    def _still_in(self, client: Client) -> None:
+        """Right before the browser acts on a call that waited: never after a cut."""
+        if client.closed or (client.kind == "agent" and not self.door_open):
+            raise CdpError(PERSON_HAS_CONTROL)
 
     async def _answer_here(self, client: Client, their_id: int, session: str | None, make) -> None:
         try:
@@ -577,6 +726,8 @@ class Keeper:
         return await self.call("Target.closeTarget", {"targetId": target})
 
     async def new_tab(self, url: str) -> dict:
+        if not to_the_web(url):
+            raise CdpError("refused: url: only http, https, data:, blob: and about:blank")
         if self.tab_count() >= self.max_tabs:
             raise CdpError(f"tab_limit: at most {self.max_tabs} tabs, close one first")
         made = await self.call("Target.createTarget", {"url": url or "about:blank"})
@@ -594,33 +745,39 @@ class Keeper:
         session = got["sessionId"]
         client.root = session
         self.clients.add(client)
-        self._own(client, session)
+        self._own(client, session, page)
 
-    def close_client(self, client: Client) -> None:
-        """A connection ended: its sessions are detached, nothing of it stays."""
+    def close_client(self, client: Client) -> list:
+        """A connection ended: its sessions are detached, nothing of it stays.
+        Chromium ends with a session what it set up there (interception,
+        scripts for new documents, emulation, screencast; measured in a place)."""
         client.close()
         self.clients.discard(client)
         sessions = list(client.sessions)
         for s in sessions:
             self._owner.pop(s, None)
+            self._session_target.pop(s, None)
         client.sessions.clear()
-        if self.transport is not None:
-            loop = asyncio.get_running_loop()
-            for s in reversed(sessions):  # children first, the root last
-                loop.create_task(self._detach(s))
+        if self.transport is None:
+            return []
+        loop = asyncio.get_running_loop()
+        return [loop.create_task(self._detach(s)) for s in reversed(sessions)]  # children first, the root last
 
-    async def _detach(self, session: str) -> None:
+    async def _detach(self, session: str, parent: str | None = None) -> None:
         with contextlib.suppress(Exception):
-            await self.call("Target.detachFromTarget", {"sessionId": session}, timeout=5.0)
+            await self.call("Target.detachFromTarget", {"sessionId": session}, session=parent, timeout=DETACH_WAIT_S)
 
     # -- the agent door -----------------------------------------------------
 
-    def cut(self) -> int:
-        """Every agent connection closed; the caller closes the listener."""
+    async def cut(self) -> int:
+        """Every agent connection closed, and done only when the browser has
+        detached each of its sessions: before that the agent could still
+        catch what the person sends."""
         self.door_open = False
         agents = [c for c in self.clients if c.kind == "agent"]
-        for client in agents:
-            self.close_client(client)
+        waits = [t for client in agents for t in self.close_client(client)]
+        if waits:
+            await asyncio.wait(waits, timeout=DETACH_WAIT_S + 1.0)
         self._changed()
         return len(agents)
 
@@ -666,7 +823,8 @@ class Keeper:
         live = self.screen == "live"
         return {"type": "state", "screen": self.screen, "reason": self.reason,
                 "width": self.width if live else None, "height": self.height if live else None,
-                "page": page, "door": "open" if self.door_open else "closed", "tabs": self.tab_count()}
+                "page": page, "door": "taken" if self.door_taken else "open" if self.door_open else "closed",
+                "tabs": self.tab_count(), "display": self.display if live else None}
 
     def tell(self, msg: dict) -> None:
         for watcher in list(self.watchers):
@@ -716,10 +874,11 @@ class Screen:
 
     def __init__(self, keeper: Keeper, *, run_dir: str = RUN_DIR, display: int = DISPLAY_NUMBER,
                  xvfb: str = XVFB, chromium: str = CHROMIUM, proxy: str = PROXY,
-                 x11_dir: str = X11_DIR) -> None:
+                 x11_dir: str = X11_DIR, lock_dir: str = LOCK_DIR) -> None:
         self.keeper, self.run_dir, self.display = keeper, run_dir, display
+        self.first_display = display
         self.xvfb_bin, self.chromium_bin, self.proxy = xvfb, chromium, proxy
-        self.x11_dir = x11_dir
+        self.x11_dir, self.lock_dir = x11_dir, lock_dir
         self.xvfb: asyncio.subprocess.Process | None = None
         self.browser: asyncio.subprocess.Process | None = None
         self._starting: asyncio.Task | None = None
@@ -776,28 +935,38 @@ class Screen:
         self._ends = [t for t in self._ends if time.monotonic() - t < RESTART_WINDOW_S]
         self.keeper.set_screen("live")
 
+    def _close_folder(self) -> None:
+        """The display folder is ours and only ours. The real Xvfb opens it to
+        all (1777) on every start; its owner closes it again, before a start
+        and once the socket is there. A folder that is not ours, or not a
+        folder, is never used: others could reach the socket."""
+        try:
+            folder = os.lstat(self.x11_dir)
+            if stat.S_ISDIR(folder.st_mode) and folder.st_uid == os.getuid() and folder.st_mode & 0o7077:
+                os.chmod(self.x11_dir, 0o700, follow_symlinks=False)
+                folder = os.lstat(self.x11_dir)
+        except OSError:
+            raise CdpError("display_open") from None
+        if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.getuid() or folder.st_mode & 0o7077:
+            raise CdpError("display_open")
+
     async def _start_display(self) -> None:
         if self.xvfb is not None and self.xvfb.returncode is None:
             return
-        try:
-            folder = os.lstat(self.x11_dir)
-        except FileNotFoundError:
-            raise CdpError("display_open") from None
-        if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.getuid() or folder.st_mode & 0o077:
-            raise CdpError("display_open")  # others could reach the socket: never start there
+        self._close_folder()
+        for n in range(self.first_display, self.first_display + DISPLAY_TRIES):
+            if self._free(n):
+                self.display = n
+                break
+        else:
+            raise CdpError("display_taken")
         sock = os.path.join(self.x11_dir, f"X{self.display}")
-        with contextlib.suppress(FileNotFoundError):
-            if os.lstat(sock).st_uid != os.getuid():
-                raise CdpError("display_taken")  # somebody else's server: never connect to it
-            os.unlink(sock)  # ours, from a run that ended
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(f"/tmp/.X{self.display}-lock")
         write_xauthority(self.xauth, secrets.token_bytes(16), self.display)
         self.xvfb = await asyncio.create_subprocess_exec(
             self.xvfb_bin, f":{self.display}", "-screen", "0", f"{self.keeper.width}x{self.keeper.height}x24",
             "-nolisten", "tcp", "-nolisten", "local", "-auth", self.xauth, "-nocursor",
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            env=self.env(), start_new_session=True)
+            env=self.env(), start_new_session=True, preexec_fn=child_limits)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if self.xvfb.returncode is not None:
@@ -807,12 +976,34 @@ class Screen:
                     os.chmod(sock, 0o600)  # only its owner connects, cookie or not
                     st = os.lstat(sock)
                     if stat.S_ISSOCK(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600:
+                        self._close_folder()
+                        self.keeper.display = self.display
                         return
                     raise CdpError("display_open")
             except FileNotFoundError:
                 pass
             await asyncio.sleep(0.05)
         raise CdpError("display_failed")
+
+    def _free(self, n: int) -> bool:
+        """Display ``n`` is ours to start: no socket of another, and its lock
+        files absent or ours (Xvfb waits 12 s and ends on a lock it cannot
+        remove; the agent can put one in /tmp that `screen` may not remove)."""
+        try:
+            sock = os.path.join(self.x11_dir, f"X{n}")
+            with contextlib.suppress(FileNotFoundError):
+                if os.lstat(sock).st_uid != os.getuid():
+                    return False  # somebody else's server: never connect to it
+                os.unlink(sock)  # ours, from a run that ended
+            for name in (f".X{n}-lock", f".tX{n}-lock"):
+                path = os.path.join(self.lock_dir, name)
+                with contextlib.suppress(FileNotFoundError):
+                    if os.lstat(path).st_uid != os.getuid():
+                        return False
+                    os.unlink(path)  # ours, from a display that ended
+        except OSError:
+            return False
+        return True
 
     async def _start_browser(self) -> None:
         loop = asyncio.get_running_loop()
@@ -823,6 +1014,7 @@ class Screen:
             a, b = os.dup(to_browser_r), os.dup(from_browser_w)
             os.dup2(a, 3)
             os.dup2(b, 4)
+            child_limits()
 
         profile = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "browser")
         log = open(os.path.join(self.run_dir, "browser.log"), "ab")
@@ -851,6 +1043,8 @@ class Screen:
         try:
             version = await self.keeper.call("Browser.getVersion", timeout=START_WAIT_S)
             self.keeper.product = str(version.get("product", ""))
+            me = await self.keeper.call("Target.getTargetInfo")
+            self.keeper.browser_target = (me.get("targetInfo") or {}).get("targetId")
             await self.keeper.call("Target.setDiscoverTargets", {"discover": True})
             got = await self.keeper.call("Target.getTargets")
             for info in got.get("targetInfos") or []:
@@ -913,6 +1107,34 @@ class Door:
         self.server: asyncio.AbstractServer | None = None
         self.writers: set[asyncio.StreamWriter] = set()
         self.browser_id = secrets.token_hex(16)
+        self._retry: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        """At the keeper's start. If somebody else holds the port (the agent,
+        while no keeper ran), say so and take it the moment it is free: until
+        then there is no door, no agent connection and no take-over."""
+        try:
+            await self.open()
+        except OSError:
+            logger.error("door_taken port=%s", self.port)
+            self.keeper.door_taken = True
+            self.keeper.set_screen("failed", DOOR_TAKEN)
+            self._retry = asyncio.get_running_loop().create_task(self._take_back())
+
+    async def _take_back(self) -> None:
+        while True:
+            await asyncio.sleep(DOOR_RETRY_S)
+            try:
+                await self.bind()
+            except OSError:
+                continue
+            logger.info("door_back port=%s", self.port)
+            self.keeper.door_taken = False
+            if self.keeper.screen == "failed" and self.keeper.reason == DOOR_TAKEN:
+                self.keeper.set_screen("off")
+            else:
+                self.keeper.set_screen(self.keeper.screen, self.keeper.reason)
+            return
 
     async def bind(self) -> None:
         """Bound once, at the keeper's start, and never let go: while a
@@ -929,7 +1151,7 @@ class Door:
         """Nobody new gets in (the listener stays bound and answers 503
         ``person_has_control``), then every agent connection is closed and
         its sessions detached."""
-        n = self.keeper.cut()
+        n = await self.keeper.cut()
         if self.writers:
             await asyncio.sleep(CLOSE_GRACE_S)  # each one's close frame first (1001, "going away")
         for w in list(self.writers):
@@ -989,6 +1211,9 @@ class Door:
             await self.ensure()
         except CdpError as exc:
             await self._http(writer, 503, "application/json", json.dumps({"error": str(exc)}).encode())
+            return
+        if not self.keeper.door_open:  # cut while it waited for the screen: it does nothing
+            await self._http(writer, 503, "application/json", json.dumps({"error": PERSON_HAS_CONTROL}).encode())
             return
         await self._json(writer, verb, path.path, path.query)
 
@@ -1062,8 +1287,23 @@ class Door:
         except CdpError as exc:
             await self._http(writer, 503, "application/json", json.dumps({"error": str(exc)}).encode())
             return
+        if not self.keeper.door_open:
+            await self._http(writer, 503, "application/json", json.dumps({"error": PERSON_HAS_CONTROL}).encode())
+            return
         out: asyncio.Queue = asyncio.Queue()
-        client = Client(self.keeper, out.put_nowait, lambda: out.put_nowait(None))
+
+        def send(msg: dict) -> None:
+            data = ws_frame(json.dumps(msg, separators=(",", ":")).encode())
+            client.queued += len(data)
+            if client.queued > MAX_CLIENT_QUEUE:  # it does not read: closed, before the keeper grows
+                logger.warning("client_not_reading queued=%d", client.queued)
+                self.keeper.close_client(client)
+                with contextlib.suppress(Exception):
+                    writer.transport.abort()
+                return
+            out.put_nowait(data)
+
+        client = Client(self.keeper, send, lambda: out.put_nowait(None))
         try:
             await self.keeper.open_client(client, page)
         except (CdpError, asyncio.TimeoutError) as exc:
@@ -1083,8 +1323,9 @@ class Door:
                         writer.write(ws_frame(struct.pack(">H", 1001), 8))
                         await writer.drain()
                     return
-                writer.write(ws_frame(json.dumps(msg, separators=(",", ":")).encode()))
+                writer.write(msg)
                 await writer.drain()
+                client.queued -= len(msg)
 
         sender = asyncio.get_running_loop().create_task(pump())
         try:
@@ -1097,6 +1338,8 @@ class Door:
                 except ValueError:
                     continue
                 self.keeper.from_client(client, msg)
+                if not client.room.is_set():
+                    await client.room.wait()  # it waits for the browser; the flood stays in its socket
         finally:
             self.keeper.close_client(client)
             with contextlib.suppress(Exception):
@@ -1137,7 +1380,10 @@ class Control:
                     op = req.get("op") if isinstance(req, dict) else None
                 except ValueError:
                     op = None
-                if op == "start":  # a person who takes over (later); never a watcher
+                if op in ("start", "door") and self.keeper.door_taken:
+                    # somebody else holds the agent's door: no take-over, nothing to give back
+                    reply = {"type": "error", "reason": DOOR_TAKEN}
+                elif op == "start":  # a person who takes over (later); never a watcher
                     with contextlib.suppress(CdpError):
                         await self.screen.ensure()
                     reply = self.keeper.state()
@@ -1158,8 +1404,8 @@ class Control:
                         try:
                             await self.door.open()
                             reply = {"type": "door", "door": "open"}
-                        except OSError:  # only if it was never bound (taken before the keeper)
-                            reply = {"type": "error", "reason": "door_taken"}
+                        except OSError:
+                            reply = {"type": "error", "reason": DOOR_TAKEN}
                     elif req.get("open") is False:
                         n = await self.door.cut()
                         reply = {"type": "door", "door": "closed", "cut": n}
@@ -1197,11 +1443,7 @@ async def serve(run_dir: str = RUN_DIR) -> int:
     screen = Screen(keeper, run_dir=run_dir)
     door = Door(keeper, screen.ensure)
     control = Control(keeper, screen, door, os.path.join(run_dir, CONTROL))
-    try:
-        await door.open()
-    except OSError:
-        keeper.set_screen("failed", "door_taken")  # stays reachable over the control socket
-        logger.error("door_taken port=%s", DOOR_PORT)
+    await door.start()  # a door somebody else holds is said, and taken when free
     await control.open()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
