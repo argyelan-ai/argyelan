@@ -7319,6 +7319,25 @@
       "empty": "Noch keine Dateien",
       "emptyHint": "Was der Agent unter „Dateien“ ablegt, erscheint hier.",
       "truncated": "Es sind zu viele Dateien, um alle zu zeigen."
+    },
+    "screen": {
+      "tab": "Bildschirm",
+      "watching": "Der Agent arbeitet, du schaust zu.",
+      "starting": "Der Bildschirm startet …",
+      "live": "Live-Bild",
+      "its": "Sein Computer",
+      "watch": "Computer ansehen",
+      "off": "Der Bildschirm ist aus. Er erscheint hier, sobald der Agent eine Seite öffnet.",
+      "failed": "Der Bildschirm konnte nicht angezeigt werden.",
+      "connecting": "Verbindung wird aufgebaut …",
+      "lost": "Verbindung getrennt. Es wird von selbst neu versucht.",
+      "closed": "Der Computer dieses Chats kann nicht angezeigt werden.",
+      "notSecure": "Nicht sicher",
+      "fullscreen": "Vollbild",
+      "closeFullscreen": "Vollbild schliessen",
+      "fullscreenTitle": "Bildschirm, Vollbild",
+      "screenAlt": "Bildschirm des Computers",
+      "addressLocked": "Verschlüsselte Verbindung"
     }
   },
   "errorPage": {

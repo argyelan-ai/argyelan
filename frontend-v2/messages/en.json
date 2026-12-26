@@ -7319,6 +7319,25 @@
       "empty": "No files yet",
       "emptyHint": "What the agent saves in Files shows up here.",
       "truncated": "There are too many files to show all of them."
+    },
+    "screen": {
+      "tab": "Screen",
+      "watching": "The agent is working, you are watching.",
+      "starting": "Starting the screen …",
+      "live": "Live",
+      "its": "Its computer",
+      "watch": "Watch the computer",
+      "off": "The screen is off. It appears here as soon as the agent opens a page.",
+      "failed": "The screen could not be shown.",
+      "connecting": "Connecting …",
+      "lost": "Connection lost. Trying again by itself.",
+      "closed": "This chat's computer cannot be shown.",
+      "notSecure": "Not secure",
+      "fullscreen": "Full screen",
+      "closeFullscreen": "Close full screen",
+      "fullscreenTitle": "Screen, full screen",
+      "screenAlt": "Screen of the computer",
+      "addressLocked": "Encrypted connection"
     }
   },
   "errorPage": {

@@ -52,6 +52,10 @@ vi.mock("@/lib/api", () => ({
 }));
 
 const user = vi.hoisted(() => ({ current: { id: "u1", role: "admin" } as null | { id: string; role: string } }));
+vi.mock("@/components/conversation/useScreen", () => ({
+  useScreen: () => ({ frame: null, state: null, pointer: null, connection: "closed" }),
+}));
+
 vi.mock("@/lib/store", () => {
   const state = {
     activeBoardId: "board-1",
@@ -65,6 +69,8 @@ vi.mock("@/lib/store", () => {
   };
 });
 
+import { ComputerWindow } from "@/components/conversation/ComputerWindow";
+import { closeComputer } from "@/lib/chatCore/computerWindow";
 import { ChatMoreMenu } from "../ChatMoreMenu";
 
 type Reply = { status?: number; body?: unknown };
@@ -139,6 +145,7 @@ function mount(entry: ChatListEntry, at: ChatPlace | null, turnEnd = 0) {
   const ui = (p: ChatPlace | null, t = turnEnd) => (
     <QueryClientProvider client={client}>
       <ChatMoreMenu entry={entry} chatId="c1" place={p} turnEnd={t} />
+      <ComputerWindow chatId="c1" place={p} turnEnd={t} running={false} isAdmin={user.current?.role === "admin"} />
     </QueryClientProvider>
   );
   const view = render(ui(at, turnEnd));
@@ -155,18 +162,21 @@ async function openMenu() {
 async function openFiles() {
   const menu = await openMenu();
   await userEvent.click(within(menu).getByRole("menuitem", { name: /^Files/ }));
-  const dialog = await screen.findByRole("dialog", { name: "Files" });
-  await waitFor(() => expect(screen.getByTestId("chat-row-page-back")).toHaveFocus());
+  const dialog = await screen.findByRole("dialog", { name: "Computer of this chat" });
+  expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
   return dialog;
 }
 
 async function openComputer() {
   const menu = await openMenu();
   await userEvent.click(within(menu).getByRole("menuitem", { name: /^Computer/ }));
-  return screen.findByRole("dialog", { name: "Computer of this chat" });
+  const dialog = await screen.findByRole("dialog", { name: "Computer of this chat" });
+  expect(within(dialog).getByRole("tab", { name: "Screen" })).toHaveAttribute("aria-selected", "true");
+  return dialog;
 }
 
 beforeEach(() => {
+  closeComputer();
   setPhone(false);
   user.current = { id: "u1", role: "admin" };
   window.localStorage.clear();
@@ -245,16 +255,18 @@ describe("header menu without a computer", () => {
     expect(seen).toEqual([]);
   });
 
-  it("a viewer who is no admin sees Files only for a chat with a computer", async () => {
+  it("a viewer who is no admin gets Files and Computer, and the Computer page hides its switches", async () => {
     user.current = { id: "u2", role: "operator" };
     answer = (path) => (path === listPath ? { body: { files: [], truncated: false } } : { body: {} });
     mount(further, place());
     const menu = await openMenu();
-    expect(within(menu).queryByRole("menuitem", { name: /^Computer/ })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: /^Computer/ })).toBeInTheDocument();
     const filesItem = within(menu).getByRole("menuitem", { name: /^Files/ });
     await userEvent.click(filesItem);
-    const dialog = await screen.findByRole("dialog", { name: "Files" });
-    expect(within(dialog).getByText(en.conversation.computerFiles.empty)).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Computer of this chat" });
+    await waitFor(() => expect(within(dialog).getByText(en.conversation.computerFiles.empty)).toBeInTheDocument());
+    await userEvent.click(within(dialog).getByRole("tab", { name: "Screen" }));
+    expect(within(dialog).getByText("On")).toBeInTheDocument();
     expect(within(dialog).queryByRole("switch")).toBeNull();
   });
 });
@@ -308,7 +320,7 @@ describe("header menu with a computer", () => {
     expect(within(menu).getByRole("menuitem", { name: /^Computer/ })).toHaveTextContent("Asleep");
   });
 
-  it("files page: newest first, nested folder, size and time, truncated line; back returns focus to the entry, Esc closes", async () => {
+  it("files window: newest first, nested folder, size and time, truncated line; Esc closes", async () => {
     const day = new Date();
     day.setHours(10, 5, 0, 0);
     const modified = day.toISOString();
@@ -323,6 +335,7 @@ describe("header menu with a computer", () => {
         : { body: {} };
     mount(further, place());
     const dialog = await openFiles();
+    await waitFor(() => expect(dialog.querySelectorAll("button[data-file]").length).toBe(2));
     const rows = Array.from(dialog.querySelectorAll<HTMLElement>("button[data-file]"));
     expect(rows.map((r) => r.getAttribute("data-file"))).toEqual(["notes.txt", "reports/q4 é#?.txt"]);
     expect(rows[0]).toHaveTextContent("notes.txt");
@@ -333,22 +346,16 @@ describe("header menu with a computer", () => {
     expect(rows[1]).toHaveTextContent("2.0 KB");
     expect(within(dialog).getByText(en.conversation.computerFiles.truncated)).toBeInTheDocument();
 
-    await userEvent.click(within(dialog).getByTestId("chat-row-page-back"));
-    const menu = await screen.findByTestId("chat-row-menu");
-    expect(within(menu).getByRole("menuitem", { name: /^Files/ })).toBeInTheDocument();
-    await waitFor(() => expect(menu.querySelector('[data-extra="files"]')).toHaveFocus());
     await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByTestId("chat-row-menu")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Computer of this chat" })).toBeNull());
   });
 
-  it("Escape on a page returns to the entries, a second Escape closes the menu", async () => {
+  it("Escape closes the Computer window and leaves the header menu button", async () => {
     mount(further, place());
     await openFiles();
     await userEvent.keyboard("{Escape}");
-    const menu = await screen.findByTestId("chat-row-menu");
-    await waitFor(() => expect(menu.querySelector('[data-extra="files"]')).toHaveFocus());
-    await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByTestId("chat-row-menu")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Computer of this chat" })).toBeNull());
+    expect(screen.getByTestId("chat-header-more")).toBeInTheDocument();
   });
 
   it("files page: empty folder says so; a refusal says why", async () => {
@@ -362,7 +369,7 @@ describe("header menu with a computer", () => {
     mount(further, place());
     await openMenu();
     await userEvent.click(screen.getByRole("menuitem", { name: /^Files/ }));
-    const failed = await screen.findByRole("dialog", { name: "Files" });
+    const failed = await screen.findByRole("dialog", { name: "Computer of this chat" });
     await waitFor(() => expect(within(failed).getByText(en.conversation.reason.no_computer)).toBeInTheDocument());
   });
 
@@ -421,14 +428,15 @@ describe("header menu with a computer", () => {
     expect(screen.queryByRole("dialog", { name: "diagram.svg" })).toBeNull();
   });
 
-  it("reads the list again when a turn ends while the Files page is open — and not by polling", async () => {
+  it("reads the list again when a turn ends while the Files window is open — and not by polling", async () => {
     const { rerender } = mount(further, place(), 0);
     await openFiles();
-    await waitFor(() => expect(listCalls()).toBe(1));
+    await waitFor(() => expect(listCalls()).toBeGreaterThanOrEqual(2));
+    const before = listCalls();
     await new Promise((r) => setTimeout(r, 60));
-    expect(listCalls()).toBe(1);
+    expect(listCalls()).toBe(before);
     rerender(place(), 1);
-    await waitFor(() => expect(listCalls()).toBe(2));
+    await waitFor(() => expect(listCalls()).toBe(before + 1));
   });
 });
 
