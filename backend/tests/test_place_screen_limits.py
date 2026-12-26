@@ -54,6 +54,44 @@ def test_the_profile_is_dockers_default_plus_the_four_calls_of_the_sandbox():
         assert not set(rule["names"]) & {"mount", "bpf", "ptrace", "pivot_root", "init_module", "kexec_load"}
 
 
+#: The address families a place may open a socket in, as Docker's default
+#: allows them below AF_NETLINK (16): unix, inet, inet6 and a few old ones.
+_FAMILIES_BELOW_NETLINK = {0, 1, 2, 7, 8, 9, 10, 13, 14, 15}
+
+
+def _socket_rules(profile: dict) -> list[dict]:
+    return [r for r in profile["syscalls"] if "socket" in r["names"] and r["action"] == "SCMP_ACT_ALLOW"]
+
+
+def test_netlink_only_for_routes_and_no_family_above_it():
+    """User namespaces (the sandbox's price) give a program CAP_NET_ADMIN in
+    a namespace of its own, and with it nf_tables: kernel surface the place
+    does not need. A netlink socket only for NETLINK_ROUTE (protocol 0);
+    nothing above AF_NETLINK (packet sockets, vsock, XDP, Bluetooth, ...).
+    Conditions on the same argument are OR in runc, on two arguments AND."""
+    profile = json.loads(SECCOMP_PROFILE.read_text())
+    rules = _socket_rules(profile)
+    allowed, netlink = set(), []
+    for rule in rules:
+        assert len(rule["names"]) == 1 and not rule.get("includes") and not rule.get("excludes"), rule
+        args = {a["index"]: a for a in rule["args"]}
+        family = args[0]
+        if family["value"] == 16:
+            assert family["op"] == "SCMP_CMP_EQ" and args.get(2) == {"index": 2, "value": 0,
+                                                                     "op": "SCMP_CMP_EQ"}, rule
+            netlink.append(rule)
+        elif family["op"] == "SCMP_CMP_LT":
+            allowed |= set(range(family["value"]))
+            assert len(rule["args"]) == 1
+        else:
+            assert family["op"] == "SCMP_CMP_EQ" and len(rule["args"]) == 1, rule
+            allowed.add(family["value"])
+    assert len(netlink) == 1
+    assert allowed == _FAMILIES_BELOW_NETLINK, sorted(allowed)
+    # socketcall carries its arguments behind a pointer: seccomp cannot look at them
+    assert not any("socketcall" in r["names"] for r in profile["syscalls"] if r["action"] == "SCMP_ACT_ALLOW")
+
+
 def test_the_profile_is_in_the_backend_image():
     """The Docker CLI reads it in the backend's container: it must be inside
     what the backend image copies (backend/)."""
