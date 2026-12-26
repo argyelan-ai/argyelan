@@ -198,7 +198,7 @@ describe("useScreen control", () => {
       );
     });
     expect(result.current.refused).toEqual({ op: "input", reason: "too_fast" });
-
+    await giveControl(ws, "you");
     act(() => result.current.send.done());
     expect(result.current.refused).toBeNull();
   });
