@@ -7,12 +7,14 @@ Central test fixtures for Mission Control Backend.
 - Factory functions for test data
 """
 
+import asyncio
 import atexit
 import json
 import os
 import shutil
 import sys
 import tempfile
+import time
 import uuid
 from collections.abc import AsyncGenerator
 from pathlib import Path
@@ -381,7 +383,20 @@ async def _empty_used_tables_pg(conn) -> None:
     used = [r[0] for r in await conn.execute(_text(has_rows))]
     if used:
         names = ", ".join(f'"{t}"' for t in used)
+        await conn.execute(_text("SET LOCAL lock_timeout = '60s'"))  # an error, never a job that stands still
         await conn.execute(_text(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE"))
+
+
+async def _connections_given_back() -> None:
+    """Wait for what a test left running, e.g. the last look of a stream whose
+    client has gone (`sse.undisturbed`). `dispose` closes only connections that
+    were given back: one still in a transaction keeps its locks, and the next
+    test's TRUNCATE waits for them. Probably why a CI job stood still for 18
+    minutes in a test's setup (not reproduced); now such a test fails by name."""
+    end = time.monotonic() + 10
+    while (out := test_engine.pool.checkedout()) and time.monotonic() < end:
+        await asyncio.sleep(0.01)
+    assert not out, f"the test left {out} database connection(s) in use"
 
 
 @pytest.fixture(autouse=True)
@@ -411,7 +426,10 @@ async def setup_db():
         async with test_engine.begin() as conn:
             await _empty_used_tables_pg(conn)
         yield
-        await test_engine.dispose()
+        try:
+            await _connections_given_back()
+        finally:
+            await test_engine.dispose()
         return
     async with test_engine.begin() as conn:
         await _ensure_pristine_schema(conn)
