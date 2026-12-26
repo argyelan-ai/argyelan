@@ -280,3 +280,18 @@ def test_the_place_check_module_names_no_other_limits():
 
     assert "1024 ** 3" not in inspect.getsource(places)
     assert place_template.PIDS_LIMIT == PIDS_LIMIT
+
+
+def test_other_netlink_protocols_say_not_supported_not_forbidden():
+    """A refused audit socket with EPERM made useradd stop ("Cannot open audit
+    interface - aborting"), so `mc install` of any package that makes a system
+    user failed. EAFNOSUPPORT is what a kernel without that protocol says:
+    useradd goes on, and nf_tables stays closed all the same."""
+    profile = json.loads(SECCOMP_PROFILE.read_text())
+    errno = [r for r in profile["syscalls"] if r["names"] == ["socket"] and r["action"] == "SCMP_ACT_ERRNO"]
+    assert len(errno) == 1, errno
+    rule = errno[0]
+    assert rule["errnoRet"] == 97  # EAFNOSUPPORT
+    args = sorted(rule["args"], key=lambda a: a["index"])
+    assert args == [{"index": 0, "value": 16, "op": "SCMP_CMP_EQ"},
+                    {"index": 2, "value": 0, "op": "SCMP_CMP_NE"}], args
