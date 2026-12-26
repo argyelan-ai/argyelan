@@ -12,11 +12,13 @@ import contextlib
 import json
 import logging
 import os
+import sys
 import tempfile
 
 import pytest
 
 from tests.test_place_screen_keeper import (
+    BRIDGE,
     WAIT,
     FakeBrowser,
     _agent,
@@ -445,3 +447,106 @@ async def test_a_full_budget_closes_the_connection_that_holds_the_most(monkeypat
     for w in (slow_w, quick_w):
         w.close()
     await door.cut()
+
+
+# ── the helper: the only way from MC to the hand ────────────────────────
+
+
+@pytest.fixture
+async def helper_on_keeper():
+    """The real helper, as a child process, against a real keeper's control
+    socket (on the stand-in browser) in a short temp folder."""
+    from tests.test_place_screen_keeper import _FAKE_FFMPEG
+
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = FakeBrowser(keeper)
+    keeper.screen = "live"
+    fake.open_tab("https://example.org/form")
+    await asyncio.sleep(0.01)
+    screen = Screen(keeper)
+    door = keeper_mod.Door(keeper, screen.ensure, port=_free_port())
+    await door.open()
+    folder = tempfile.mkdtemp(prefix="pq", dir="/tmp")
+    ffmpeg = os.path.join(folder, "ffmpeg")
+    with open(ffmpeg, "w") as f:
+        f.write(_FAKE_FFMPEG)
+    os.chmod(ffmpeg, 0o755)
+    control = keeper_mod.Control(keeper, screen, door, os.path.join(folder, "control.sock"))
+    await control.open()
+    env = {"PATH": f"{folder}:/usr/bin:/bin", "PLACE_SCREEN_RUN": folder, "PLACE_SCREEN_FFMPEG": ffmpeg}
+    rig = Rig(keeper, fake, door, 0, control, os.path.join(folder, "control.sock"))
+    yield rig, env, folder
+    control.server.close()
+    with contextlib.suppress(keeper_mod.CdpError):
+        await door.cut()
+    for name in os.listdir(folder):
+        os.unlink(os.path.join(folder, name))
+    os.rmdir(folder)
+
+
+async def _ask(env: dict, op: str) -> tuple[int, dict]:
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", str(BRIDGE / "place_screen.py"), "--op", op, env=env,
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    out, _ = await asyncio.wait_for(proc.communicate(), WAIT * 2)
+    lines = out.splitlines()
+    assert len(lines) == 1, out
+    return proc.returncode, json.loads(lines[0])
+
+
+async def _frames(proc, until, limit: float = WAIT) -> list[dict]:
+    """The helper's JSON messages until ``until(messages)`` holds."""
+    got: list[dict] = []
+    deadline = asyncio.get_running_loop().time() + limit
+    while not until(got):
+        left = deadline - asyncio.get_running_loop().time()
+        assert left > 0, got
+        head = await asyncio.wait_for(proc.stdout.readexactly(5), left)
+        body = await asyncio.wait_for(proc.stdout.readexactly(int.from_bytes(head[1:], "big")), left)
+        if head[:1] == b"J":
+            got.append(json.loads(body))
+    return got
+
+
+async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_keeper):
+    rig, env, _ = helper_on_keeper
+    code, answer = await _ask(env, "take")
+    assert (code, answer) == (0, {"type": "state", "control": "person", "door": "closed", "screen": "live"})
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-I", str(BRIDGE / "place_screen.py"), env=env, stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        states = await _frames(proc, lambda m: any(s.get("type") == "state" for s in m))
+        assert next(s for s in states if s["type"] == "state")["control"] == "person"
+        text = "Grüße 🦊 " + MARKER
+        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": text}},
+                                    ensure_ascii=False).encode() + b"\n")
+        # a watcher's stdin can neither give back nor take: only input passes
+        proc.stdin.write(b'{"op":"done"}\n{"op":"door","open":true}\n' + b"x" * 70000 + b"\n")
+        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "key", "key": "Enter", "mods": []}}).encode()
+                         + b"\n")
+        await proc.stdin.drain()
+        for _ in range(100):
+            if len(rig.sent("Input.dispatchKeyEvent")) == 2:
+                break
+            await asyncio.sleep(0.02)
+        assert [m["params"]["text"] for m in rig.sent("Input.insertText")] == [text]
+        assert rig.keeper.person is True and rig.keeper.door_state() == "closed"
+        assert (await _ask(env, "hold"))[1]["control"] == "person"
+        code, answer = await _ask(env, "done")
+        assert answer == {"type": "state", "control": "agent", "door": "open", "screen": "live"}
+        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": MARKER}}).encode() + b"\n")
+        await proc.stdin.drain()
+        got = await _frames(proc, lambda m: any(x.get("type") == "refused" for x in m))
+        assert {"type": "refused", "op": "input", "reason": "not_in_control"} in got
+        assert len(rig.sent("Input.insertText")) == 1
+        assert (await _ask(env, "hold"))[1] == {"type": "error", "reason": "not_in_control"}
+    finally:
+        proc.stdin.close()
+        await asyncio.wait_for(proc.wait(), WAIT)
+
+
+async def test_a_question_without_a_keeper_says_so(helper_on_keeper):
+    _, env, folder = helper_on_keeper
+    env = {**env, "PLACE_SCREEN_RUN": os.path.join(folder, "nothing")}
+    assert await _ask(env, "done") == (3, {"type": "error", "reason": "no_keeper"})
