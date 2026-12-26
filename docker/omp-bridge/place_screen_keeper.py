@@ -134,6 +134,8 @@ MAX_AGENT_CONNECTIONS = 16
 MAX_IN_FLIGHT = 512
 #: How long a cut waits for the browser to detach each session.
 DETACH_WAIT_S = 5.0
+#: How long a cut waits for closed stray pages to be gone from the browser's list.
+STRAY_WAIT_S = 1.0
 #: How often a door that somebody else holds is tried again.
 DOOR_RETRY_S = 2.0
 #: Display numbers tried, from DISPLAY_NUMBER on: Xvfb's lock lies in /tmp,
@@ -837,23 +839,42 @@ class Keeper:
         """Every page that is no tab in the strip (a hidden one, kept alive by
         a tab target without a place in the strip) is closed: it would live on
         unseen while the person has control. Chromium's own popup stays.
-        False: the browser did not say what it has."""
+        Closed in parallel, then asked again (closeTarget answers before the
+        page is gone): False if one is still there or the browser does not
+        say what it has; a page that went by itself in between is fine."""
         if self.transport is None:
             return 0
-        try:
-            got = await self.call("Target.getTargets", {"filter": [{}]}, timeout=DETACH_WAIT_S)
-        except (CdpError, asyncio.TimeoutError, OSError):
-            return False
-        strays = [i["targetId"] for i in got.get("targetInfos") or []
-                  if isinstance(i, dict) and isinstance(i.get("targetId"), str) and not browsers_own(i)
-                  and (i.get("type") == "other"
-                       or (i.get("type") == "tab" and "tabStripIndex" not in (i.get("embedderData") or {})))]
-        for target in strays:
+        strays = await self._strays()
+        if not strays:
+            return 0 if strays is not None else False
+
+        async def close(target: str) -> None:
             with contextlib.suppress(CdpError, asyncio.TimeoutError, OSError):
                 await self.call("Target.closeTarget", {"targetId": target}, timeout=DETACH_WAIT_S)
-        if strays:
-            logger.warning("strays_closed n=%d", len(strays))
-        return len(strays)
+
+        await asyncio.wait([asyncio.get_running_loop().create_task(close(t)) for t in strays],
+                           timeout=DETACH_WAIT_S + 0.5)
+        deadline = time.monotonic() + STRAY_WAIT_S
+        while True:
+            left = await self._strays()
+            if left is not None and not left:  # none left (gone by itself is fine too)
+                logger.warning("strays_closed n=%d", len(strays))
+                return len(strays)
+            if time.monotonic() >= deadline:
+                logger.error("strays_left n=%d", len(left) if left is not None else -1)
+                return False
+            await asyncio.sleep(0.1)
+
+    async def _strays(self) -> list[str] | None:
+        """The pages outside the tab strip now; None: the browser did not say."""
+        try:
+            got = await self.call("Target.getTargets", {"filter": [{}]}, timeout=min(DETACH_WAIT_S, STRAY_WAIT_S))
+        except (CdpError, asyncio.TimeoutError, OSError):
+            return None
+        return [i["targetId"] for i in got.get("targetInfos") or []
+                if isinstance(i, dict) and isinstance(i.get("targetId"), str) and not browsers_own(i)
+                and (i.get("type") == "other"
+                     or (i.get("type") == "tab" and "tabStripIndex" not in (i.get("embedderData") or {})))]
 
     # -- the pointer --------------------------------------------------------
 

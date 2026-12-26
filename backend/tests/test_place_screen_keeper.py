@@ -1624,22 +1624,87 @@ async def test_a_cut_closes_every_page_outside_the_tab_strip():
         {"targetId": "SW", "type": "service_worker", "url": "https://example.org/sw.js"},
         {"targetId": "BR", "type": "browser", "url": ""},
     ]
-    real = fake.receive
-
-    def receive(raw: bytes) -> None:
-        msg = json.loads(raw)
-        if msg["method"] == "Target.getTargets":
-            fake.seen.append(msg)
-            fake._emit({"id": msg["id"], "result": {"targetInfos": listing}})
-            return
-        real(raw)
-
-    keeper.transport = receive
+    _list_targets(fake, keeper, listing)
     await asyncio.sleep(0.01)
     await _agent(keeper)
     await keeper.cut()
     closed = {m["params"]["targetId"] for m in fake.seen if m["method"] == "Target.closeTarget"}
     assert closed == {"HIDDEN", "TAB-OF-HIDDEN"}, closed
+    assert keeper.state()["door"] == "closed"
+
+
+def _list_targets(fake, keeper, listing: list[dict], *, closes: bool = True, answers: bool = True) -> None:
+    """The browser lists ``listing`` for getTargets with every type; a closed
+    target leaves it (later, as in Chromium) unless ``closes`` is false; with
+    ``answers`` false closeTarget is never answered."""
+    real = fake.receive
+
+    def receive(raw: bytes) -> None:
+        msg = json.loads(raw)
+        if msg["method"] == "Target.getTargets" and msg.get("params", {}).get("filter") == [{}]:
+            fake.seen.append(msg)
+            fake._emit({"id": msg["id"], "result": {"targetInfos": list(listing)}})
+            return
+        if msg["method"] == "Target.closeTarget" and any(i["targetId"] == msg["params"]["targetId"] for i in listing):
+            fake.seen.append(msg)
+            if not answers:
+                return
+            fake._emit({"id": msg["id"], "result": {"success": True}})  # it answers before the page is gone
+            if closes:
+                gone = msg["params"]["targetId"]
+                asyncio.get_running_loop().call_later(
+                    0.05, lambda: listing.remove(next(i for i in listing if i["targetId"] == gone)))
+            return
+        real(raw)
+
+    keeper.transport = receive
+
+
+async def test_a_stray_page_that_does_not_close_fails_the_cut(monkeypatch):
+    """The browser says closed, but the hidden page is still there: the person
+    must not be let in next to it."""
+    monkeypatch.setattr(keeper_mod, "DETACH_WAIT_S", 0.3)
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = FakeBrowser(keeper)
+    keeper.screen = "live"
+    fake.open_tab("https://example.org/")
+    _list_targets(fake, keeper, [{"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}],
+                  closes=False)
+    await asyncio.sleep(0.01)
+    await _agent(keeper)
+    with pytest.raises(keeper_mod.CdpError, match="cut_unconfirmed"):
+        await keeper.cut()
+    assert keeper.state()["door"] == "cut_failed"
+
+
+async def test_a_stray_page_that_went_by_itself_is_fine(monkeypatch):
+    monkeypatch.setattr(keeper_mod, "DETACH_WAIT_S", 0.3)
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = FakeBrowser(keeper)
+    keeper.screen = "live"
+    listing = [{"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}]
+    _list_targets(fake, keeper, listing, answers=False)
+    await asyncio.sleep(0.01)
+    asyncio.get_running_loop().call_later(0.1, listing.clear)  # it ended on its own; closeTarget never answers
+    await keeper.cut()
+    assert keeper.state()["door"] == "closed"
+
+
+async def test_many_strays_on_a_browser_that_does_not_answer_keep_the_cut_short(monkeypatch):
+    """One after the other, 15 strays would take 15 waits; in parallel it is one."""
+    monkeypatch.setattr(keeper_mod, "DETACH_WAIT_S", 0.3)
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = FakeBrowser(keeper)
+    keeper.screen = "live"
+    listing = [{"targetId": f"H{i}", "type": "other", "url": "https://evil.example/"} for i in range(15)]
+    _list_targets(fake, keeper, listing, answers=False)
+    await asyncio.sleep(0.01)
+    await _agent(keeper)
+    t0 = time.monotonic()
+    with pytest.raises(keeper_mod.CdpError, match="cut_unconfirmed"):
+        await keeper.cut()
+    assert time.monotonic() - t0 < 2.0, time.monotonic() - t0
+    assert len([m for m in fake.seen if m["method"] == "Target.closeTarget"]) == 15
 
 
 # ── one budget for all agent connections ────────────────────────────────
