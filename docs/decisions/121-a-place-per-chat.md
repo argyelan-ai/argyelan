@@ -229,7 +229,8 @@ instead of scanning for them and needs no addresses (Alternatives).
 ### 6. Rights [T]
 
 `cap_drop ALL` plus `DAC_OVERRIDE SETUID SETGID CHOWN FOWNER`;
-`no-new-privileges`; `pids_limit 512`; a memory limit; `restart: no`; no
+`no-new-privileges`; `pids_limit 512`; a memory limit (both raised, and a
+seccomp profile added, by ADR-122 §3 and §6); `restart: no`; no
 Docker socket; no `env_file`. The agent runs as the image's non-root user
 (`docker/omp-bridge/Dockerfile`) and has no capabilities (measured); only
 MC's own `docker exec -u 0` holds the five (for §8).
