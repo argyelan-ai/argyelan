@@ -53,7 +53,7 @@ async def test_first_start_makes_the_template_and_the_list_goes_first(rig):
     assert r.state == "on" and r.image == IMAGE_ID and r.last_used_at is not None
     run = next(c for c in docker.calls if c[0] == "run")
     assert docker.calls.index(run) > 0 and guard.lists and [e.id for e in guard.lists[0]] == [str(pid)]
-    for flag in ("--network", "none", "--cap-drop", "ALL", "--restart", "no", "--pids-limit", "512"):
+    for flag in ("--network", "none", "--cap-drop", "ALL", "--restart", "no", "--pids-limit", "2048"):
         assert flag in run
     assert f"MC_AGENT_TOKEN={PLACEHOLDER_TOKEN}" in run and f"OPENAI_API_KEY={PLACEHOLDER_TOKEN}" in run
     assert f"OPENAI_MODEL={MODEL_ID}" in run and "HTTPS_PROXY=http://127.0.0.1:18080" in run

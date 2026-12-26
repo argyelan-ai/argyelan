@@ -47,7 +47,7 @@ from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
 from app.services import docker_gateway, place_disk, place_guard_client, place_tokens
 from app.services.place_locks import Gone, MemoryLocks, PgLocks, locks_for  # noqa: F401  (re-exported)
-from app.services.place_template import Template, check_place_inspect, place_env
+from app.services.place_template import SCREEN_KEEPER, SCREEN_USER, Template, check_place_inspect, place_env
 
 logger = logging.getLogger("mc.places")
 
@@ -567,14 +567,27 @@ class PlaceManager:
                         folder=str(self.folder(place_id)), key_file=str(key) if github and key.exists() else None,
                         env=env, label=self._label, extra_labels=self._extra, sockets_volume=self._volume)
 
-    async def _check(self, place_id: uuid.UUID, t: Template, image_id: str | None) -> list[str]:
-        """The outside check; a place that fails it is stopped."""
+    async def _check(self, place_id: uuid.UUID, t: Template, image_id: str | None, *,
+                     previous: bool = False) -> list[str]:
+        """The outside check; a place that fails it is stopped. ``previous``:
+        a running place may still have the limits it was made with."""
         doc = await self._inspect(place_id)
-        violations = ["container_gone"] if doc is None else check_place_inspect(doc, t, image_id)
+        violations = (["container_gone"] if doc is None
+                      else check_place_inspect(doc, t, image_id, previous=previous))
         if violations:
             await self._stop(place_id)
             logger.error("place_outside_check_failed place=%s violations=%s", place_id, ",".join(violations))
         return violations
+
+    async def _start_screen_keeper(self, place_id: uuid.UUID, *, quiet: bool = False) -> None:
+        """The screen's keeper, as its own user (ADR-122 §2). It starts
+        nothing until it is asked, and a second one ends at once, so this is
+        also how a keeper that died comes back (``quiet``: from the minute
+        loop). A place without it still works, only its screen cannot be seen
+        or used: an image from before the screen has no user for it."""
+        ran = await self._docker(["exec", "-d", "-u", SCREEN_USER, self.name(place_id), SCREEN_KEEPER])
+        if ran.returncode != 0:
+            (logger.debug if quiet else logger.warning)("place_screen_keeper_not_started place=%s", place_id)
 
     async def _ready(self, place_id: uuid.UUID) -> bool:
         deadline = self._mono() + READY_WAIT_S
@@ -819,6 +832,7 @@ class PlaceManager:
             if await self._check(place_id, t, image_id):
                 raise _Fail("outside_check")
             if await self._ready(place_id):
+                await self._start_screen_keeper(place_id)
                 break
             logger.warning("place_start_try_failed place=%s try=%d reason=not_ready", place_id, attempt)
             await self._stop(place_id)
@@ -1130,7 +1144,10 @@ class PlaceManager:
                     await self._set(place_id, state="off")
                     logger.warning("place_start_left place=%s now=off", place_id)
             elif row.state in ("on", "paused") and live:
-                if why := await self._check(place_id, self._template(place_id, row.github, {}), row.image):
+                # previous=True: a place made before a change of the limits runs
+                # on until its next start makes it new (never during a turn).
+                if why := await self._check(place_id, self._template(place_id, row.github, {}), row.image,
+                                            previous=True):
                     await self._set(place_id, state="failed")
                     logger.warning("place_failed place=%s reason=outside_check:%s", place_id, ",".join(why))
                 else:
@@ -1138,6 +1155,8 @@ class PlaceManager:
                         # The process died between Docker and the row: the row
                         # follows, or the quiet clock would never end this place.
                         await self._set(place_id, state="paused" if status == "paused" else "on")
+                    if status == "running":
+                        await self._start_screen_keeper(place_id, quiet=True)
                     await self.installs.running(place_id)  # ends what a dead backend left
             elif row.state == "on":
                 await self._after_crash(place_id)

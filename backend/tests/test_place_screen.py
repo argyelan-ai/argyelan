@@ -738,3 +738,50 @@ def test_the_hidden_characters_are_written_as_escapes():
     assert invisible == []
     for char in "‎‮⁦⁩\x1b\x85":
         assert place_screen._HIDDEN.search("a" + char + "b")
+
+
+# ── ADR-122: the helper's user, and a computer from before the screen ──
+
+
+async def test_the_helper_runs_as_the_screens_own_user(monkeypatch):
+    from app.services import docker_gateway
+
+    seen = []
+
+    async def create_subprocess(args, **kw):
+        seen.append(args)
+        return "proc"
+
+    monkeypatch.setattr(docker_gateway, "create_subprocess", create_subprocess)
+    assert await place_screen.gateway_spawn("mc-place-x") == "proc"
+    assert seen == [["exec", "-i", "-u", "screen", "mc-place-x", "place-screen"]]
+
+
+@pytest.fixture(params=[1, 126, 127], ids=["no_user", "cannot_run", "no_helper"])
+def not_in_image(request):
+    """How ``docker exec`` ends when the image has no screen yet."""
+    return request.param
+
+
+async def test_an_old_computer_says_it_needs_renewal_and_is_not_asked_again(rig, not_in_image):
+    async with rig.hub.watching(rig.place) as w:
+        helper = await rig.spawner.nth(0)
+        helper.die(not_in_image)  # ends without a word
+        assert (await _state(w, "failed"))["reason"] == "needs_renewal"
+        await asyncio.sleep(0.2)
+        assert len(rig.spawner.helpers) == 1, "no exec again into the same old container"
+        # It was made new (its next start): the screen comes.
+        rig.places.looks[rig.place] = Look("on", "renewed-now")
+        again = await rig.spawner.nth(1)
+        again.state()
+        assert (await _state(w, "live"))["reason"] is None
+
+
+async def test_a_helper_that_spoke_and_ended_is_not_an_old_computer(rig):
+    async with rig.hub.watching(rig.place) as w:
+        helper = await rig.spawner.nth(0)
+        helper.state("starting")
+        await _state(w, "starting")
+        helper.die(1)
+        assert (await _state(w, "failed"))["reason"] == "ended"
+        await rig.spawner.nth(1)

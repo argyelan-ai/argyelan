@@ -274,3 +274,13 @@ def test_image_ships_the_attributing_relay():
     assert "COPY cdp_relay.py         /opt/omp-bridge/cdp_relay.py" in dockerfile
     assert "/opt/omp-bridge/cdp_relay.py \\" in dockerfile  # chmod +x
     assert os.access(OMP_DIR / "cdp_relay.py", os.X_OK)
+
+
+@pytest.mark.parametrize("target", ["cdp-browser.invalid:9223", "localhost:9223", "off"])
+def test_a_place_always_uses_its_own_screen(tmp_path, target):
+    """ADR-122 §2: in a place omp's browser tool goes through the screen
+    keeper's door, whatever else is set: never the shared browser (no
+    network to it) and never a browser omp starts itself (invisible)."""
+    calls, out = _render(tmp_path, MC_PLACE="1", OMP_BROWSER_CDP_TARGET=target)
+    assert calls == ["omp config set browser.cdpUrl http://127.0.0.1:9222"]
+    assert "the place's own screen" in out

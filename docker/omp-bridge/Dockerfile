@@ -58,6 +58,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # Chromium rejects service names in the Host header and omp's own Chrome
         # does not exist on arm64.
         socat \
+        # The screen of a chat's place (ADR-122): a display without a monitor,
+        # the browser on it, and fonts for every page (emoji included). Only
+        # user `screen` may run the display and the browser (below).
+        xvfb \
+        chromium \
+        fonts-dejavu-core \
+        fonts-liberation \
+        fonts-noto-color-emoji \
     # github CLI (not in default Debian repos) via the official apt source
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
@@ -221,6 +229,22 @@ COPY place-entrypoint.sh  /usr/local/bin/place-entrypoint
 COPY place-install.sh     /usr/local/lib/mc-place/install
 COPY place-sudo.sh        /usr/local/lib/mc-place/sudo
 COPY omp-recycler.sh      /usr/local/bin/omp-recycler.sh
+# The screen of a place (ADR-122 §2): its keeper and the helper MC watches it
+# through (interface B) run as user `screen`, never as the agent. Its folder
+# (control socket, display cookie) is for that user alone. The display and
+# the browser are executable only for group `screen` (dpkg keeps that through
+# an update): the agent cannot start a browser of its own, it uses the one
+# on the screen through the keeper's door.
+COPY place_screen_keeper.py /usr/local/bin/place-screen-keeper
+COPY place_screen.py        /usr/local/bin/place-screen
+RUN groupadd -r -g 990 screen \
+    && useradd -r -u 990 -g screen -m -d /home/screen -s /usr/sbin/nologin screen \
+    && chmod 700 /home/screen \
+    && install -d -o screen -g screen -m 700 /run/place-screen \
+    && install -d -o root -g root -m 1777 /tmp/.X11-unix \
+    && dpkg-statoverride --update --add root screen 0750 /usr/lib/chromium/chromium \
+    && dpkg-statoverride --update --add root screen 0750 /usr/bin/Xvfb \
+    && chmod 755 /usr/local/bin/place-screen-keeper /usr/local/bin/place-screen
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/omp-recycler.sh \
         /opt/omp-bridge/sigforward.sh /opt/omp-bridge/launch-omp.sh /opt/omp-bridge/render-omp-config.sh \
         /opt/omp-bridge/cdp-relay.sh \
