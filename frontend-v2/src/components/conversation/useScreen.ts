@@ -73,6 +73,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       if (stopped || ws !== sock || handled === sock) return;
       handled = sock;
       ws = null;
+      setPointer(null); // where it was on this line says nothing about the next one
       try {
         sock.close(1000); // also one that is still opening: nobody listens to it any more
       } catch {
@@ -107,7 +108,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       sock.binaryType = "arraybuffer";
       ws = sock;
       // Not "open" yet: until this line has said something, an older picture
-      // on the screen is an old one.
+      // on the screen is an old one. A kept picture waits for a frame.
       const heard = () => {
         attempt = 0;
         setConnection("open");
@@ -120,9 +121,10 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
         if (typeof data === "string") {
           const message = parseScreenText(data);
           if (!message) return;
-          heard();
+          attempt = 0;
           if (message.type === "pointer") {
             setPointer({ x: message.x, y: message.y, click: message.click });
+            if (!urlRef.current) heard();
             return;
           }
           setState({
@@ -137,6 +139,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
             setPointer(null);
             clearPicture();
           }
+          if (!urlRef.current) heard(); // no old picture that could pass for a live one
           return;
         }
         if (data instanceof ArrayBuffer) {

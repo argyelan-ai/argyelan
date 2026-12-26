@@ -256,7 +256,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       {unmade?.lead && chat.store.loaded && !chat.timeline.items.length && !chat.outbox.length ? <div data-region="lead" className="shrink-0 px-4 pb-1 md:px-6">{unmade.lead}</div> : null}
       <PlaceLine place={chat.store.state?.place} />
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
-      <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} />
+      <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} />
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
     </section>
   );

@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export type ComputerTab = "screen" | "files";
+export type ComputerTab = "screen" | "files" | "console";
 
 interface OpenWindow {
   chatId: string;

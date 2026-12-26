@@ -7320,8 +7320,15 @@
       "emptyHint": "Was der Agent unter „Dateien“ ablegt, erscheint hier.",
       "truncated": "Es sind zu viele Dateien, um alle zu zeigen."
     },
+    "console": {
+      "empty": "Noch keine Befehle.",
+      "cut": "Ältere Befehle stehen im Gespräch.",
+      "exitCode": "Exit-Code {code}",
+      "showAll": "Alle {count} Zeilen anzeigen"
+    },
     "screen": {
       "tab": "Bildschirm",
+      "console": "Konsole",
       "watching": "Der Agent arbeitet, du schaust zu.",
       "starting": "Der Bildschirm startet …",
       "live": "Live-Bild",

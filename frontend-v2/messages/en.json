@@ -7320,8 +7320,15 @@
       "emptyHint": "What the agent saves in Files shows up here.",
       "truncated": "There are too many files to show all of them."
     },
+    "console": {
+      "empty": "No commands yet.",
+      "cut": "Older commands are in the conversation.",
+      "exitCode": "Exit code {code}",
+      "showAll": "Show all {count} lines"
+    },
     "screen": {
       "tab": "Screen",
+      "console": "Console",
       "watching": "The agent is working, you are watching.",
       "starting": "Starting the screen …",
       "live": "Live",
