@@ -85,6 +85,12 @@ class FakeBrowser:
             result = {"success": True}
         elif method == "Page.getLayoutMetrics":
             result = {"cssLayoutViewport": {"clientHeight": 713}}
+        elif method == "Target.getTargets":
+            # as Chromium 156: each page with its tab target, which has a place in the strip
+            pages = [{k: v for k, v in t.items() if k != "attached"} for t in self.tabs.values()]
+            strip = [{"targetId": "TAB-OF-" + t["targetId"], "type": "tab", "url": t["url"],
+                      "embedderData": {"tabStripIndex": n}} for n, t in enumerate(pages)]
+            result = {"targetInfos": pages + strip}
         reply = {"id": mid, "result": result}
         if "sessionId" in msg:
             reply["sessionId"] = msg["sessionId"]
@@ -1172,6 +1178,7 @@ async def test_a_cut_the_browser_does_not_confirm_has_failed_and_can_be_asked_ag
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = SlowDetach(keeper)
     keeper.screen = "live"
+    fake.open_tab("about:blank")
     await _agent(keeper)
     t0 = time.monotonic()
     with pytest.raises(keeper_mod.CdpError, match="cut_unconfirmed"):
@@ -1186,6 +1193,7 @@ async def test_a_cut_also_waits_for_a_connection_that_ended_just_before_it():
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = SlowDetach(keeper)
     keeper.screen = "live"
+    fake.open_tab("about:blank")
     a = await _agent(keeper)
     keeper.close_client(a.client)  # the agent hung up by itself
     cut = asyncio.get_running_loop().create_task(keeper.cut())
@@ -1644,6 +1652,10 @@ async def test_a_cut_closes_every_page_outside_the_tab_strip():
     assert keeper.state()["door"] == "closed"
 
 
+#: One tab with its place in the strip, as every real browser has.
+_STRIP = {"targetId": "TAB-OF-T1", "type": "tab", "url": "https://example.org/", "embedderData": {"tabStripIndex": 0}}
+
+
 def _list_targets(fake, keeper, listing: list[dict], *, closes: bool = True, answers: bool = True) -> None:
     """The browser lists ``listing`` for getTargets with every type; a closed
     target leaves it (later, as in Chromium) unless ``closes`` is false; with
@@ -1679,7 +1691,7 @@ async def test_a_stray_page_that_does_not_close_fails_the_cut(monkeypatch):
     fake = FakeBrowser(keeper)
     keeper.screen = "live"
     fake.open_tab("https://example.org/")
-    _list_targets(fake, keeper, [{"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}],
+    _list_targets(fake, keeper, [_STRIP, {"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}],
                   closes=False)
     await asyncio.sleep(0.01)
     await _agent(keeper)
@@ -1693,10 +1705,10 @@ async def test_a_stray_page_that_went_by_itself_is_fine(monkeypatch):
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = FakeBrowser(keeper)
     keeper.screen = "live"
-    listing = [{"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}]
+    listing = [_STRIP, {"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}]
     _list_targets(fake, keeper, listing, answers=False)
     await asyncio.sleep(0.01)
-    asyncio.get_running_loop().call_later(0.1, listing.clear)  # it ended on its own; closeTarget never answers
+    asyncio.get_running_loop().call_later(0.1, lambda: listing.pop())  # it ended on its own; closeTarget never answers
     await keeper.cut()
     assert keeper.state()["door"] == "closed"
 
@@ -1707,7 +1719,7 @@ async def test_many_strays_on_a_browser_that_does_not_answer_keep_the_cut_short(
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = FakeBrowser(keeper)
     keeper.screen = "live"
-    listing = [{"targetId": f"H{i}", "type": "other", "url": "https://evil.example/"} for i in range(15)]
+    listing = [_STRIP] + [{"targetId": f"H{i}", "type": "other", "url": "https://evil.example/"} for i in range(15)]
     _list_targets(fake, keeper, listing, answers=False)
     await asyncio.sleep(0.01)
     await _agent(keeper)
@@ -1786,6 +1798,7 @@ async def test_the_door_says_cut_failed_until_a_cut_works_or_it_opens(monkeypatc
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = SlowDetach(keeper)
     keeper.screen = "live"
+    fake.open_tab("about:blank")
     await _agent(keeper)
     seen = []
     keeper.watchers.add(seen.append)

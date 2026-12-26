@@ -26,7 +26,11 @@ was ended on purpose (``stop``).
 - **The control socket** (``/run/place-screen/control.sock``, its folder only
   for user ``screen``) answers JSON lines: ``start``, ``stop`` (browser and
   display ended on purpose), ``state``, ``watch`` (state and the agent's
-  pointer as they change; it starts nothing), ``door`` (open or cut).
+  pointer as they change; it starts nothing), ``door`` (open or cut), and the
+  person's hand (ADR-122 §5): ``take``, ``input``, ``hold``, ``done``.
+- **A person's input** reaches the browser only through that socket, only
+  after ``take`` and only while the door is cut and the cut confirmed
+  (:class:`Hand`). Nothing a person types is ever written to the log.
 - **The display** needs a cookie (``-auth``), listens neither on TCP nor in the
   abstract namespace, and its socket must belong to this user; Xvfb and
   Chromium are only executable for group ``screen`` (the image does that).
@@ -112,6 +116,8 @@ STAGING_KEEP_S = 3600.0
 #: screen the door stays bound and answers this.
 PERSON_HAS_CONTROL = "person_has_control"
 DOOR_TAKEN = "door_taken"
+NO_BROWSER = "no_browser"
+NOT_IN_CONTROL = "not_in_control"
 #: The browser did not confirm that the agent is out: nobody may take over.
 CUT_UNCONFIRMED = "cut_unconfirmed"
 
@@ -134,6 +140,16 @@ MAX_AGENT_CONNECTIONS = 16
 MAX_IN_FLIGHT = 512
 #: How long a cut waits for the browser to detach each session.
 DETACH_WAIT_S = 5.0
+#: A person's control ends by itself when MC has not said ``hold`` for so
+#: long (MC says it every half minute): never a door that stays cut because
+#: MC, its database or its Redis are gone.
+HOLD_S = 900.0
+#: One input event may take so long in the browser; a page that hangs (an
+#: open dialog) does not hold the events after it for ever.
+INPUT_WAIT_S = 5.0
+#: Text of one ``text`` event, as in interface A.
+MAX_TEXT = 4000
+MAX_WHEEL = 2000.0
 #: How long a cut waits for closed stray pages to be gone from the browser's list.
 STRAY_WAIT_S = 1.0
 #: How often a door that somebody else holds is tried again.
@@ -366,6 +382,7 @@ class Keeper:
         self.targets: dict[str, dict] = {}
         self.front: str | None = None  # the tab last opened, shown or changed
         self.door_open = True
+        self.person = False  # a person has control (:class:`Hand`)
         self.door_taken = False
         self.cut_failed = False  # the last cut was not confirmed: nobody may be let in
         self.agent_queued = 0  # bytes waiting for all agent connections together
@@ -822,6 +839,7 @@ class Keeper:
         person may be let in; a second cut asks again."""
         self.door_open = False
         agents = [c for c in self.clients if c.kind == "agent"]
+        self._tell_waiting(agents)
         again = list(self._leaving)
         waits = [t for client in agents for t in self.close_client(client)]
         waits += [asyncio.get_running_loop().create_task(self._detach(s)) for s in again]
@@ -834,6 +852,19 @@ class Keeper:
             logger.error("cut_unconfirmed sessions=%d strays=%s", len(self._leaving), strays)
             raise CdpError(CUT_UNCONFIRMED)
         return len(agents)
+
+    def _tell_waiting(self, agents: list[Client]) -> None:
+        """A call of the agent's that waits for the browser hears why it ends
+        (its connection closes right after): the agent's tool can say it."""
+        for mid, (client, ref) in list(self._pending.items()):
+            if client is not None and client in agents:
+                their_id, their_session = ref[0], ref[1]
+                out: dict = {"id": their_id, "error": {"code": -32000, "message": PERSON_HAS_CONTROL
+                             + ": a person has taken over this browser; wait until they give it back"}}
+                if their_session:
+                    out["sessionId"] = their_session
+                client.send(out)
+                self._pending.pop(mid, None)
 
     async def _close_strays(self) -> int | bool:
         """Every page that is no tab in the strip (a hidden one, kept alive by
@@ -866,15 +897,24 @@ class Keeper:
             await asyncio.sleep(0.1)
 
     async def _strays(self) -> list[str] | None:
-        """The pages outside the tab strip now; None: the browser did not say."""
+        """The pages outside the tab strip now; None: the browser did not say,
+        or it said no tab with a place in the strip (a browser that does not
+        mark the strip: everything would look like a stray, and closing all of
+        it is no cut either)."""
         try:
             got = await self.call("Target.getTargets", {"filter": [{}]}, timeout=min(DETACH_WAIT_S, STRAY_WAIT_S))
         except (CdpError, asyncio.TimeoutError, OSError):
             return None
-        return [i["targetId"] for i in got.get("targetInfos") or []
-                if isinstance(i, dict) and isinstance(i.get("targetId"), str) and not browsers_own(i)
-                and (i.get("type") == "other"
-                     or (i.get("type") == "tab" and "tabStripIndex" not in (i.get("embedderData") or {})))]
+        infos = [i for i in got.get("targetInfos") or [] if isinstance(i, dict) and isinstance(i.get("targetId"), str)]
+
+        def in_strip(i: dict) -> bool:
+            return isinstance(i.get("embedderData"), dict) and "tabStripIndex" in i["embedderData"]
+
+        if not any(i.get("type") == "tab" and in_strip(i) for i in infos):
+            return None
+        return [i["targetId"] for i in infos
+                if not browsers_own(i)
+                and (i.get("type") == "other" or (i.get("type") == "tab" and not in_strip(i)))]
 
     # -- the pointer --------------------------------------------------------
 
@@ -918,7 +958,7 @@ class Keeper:
         live = self.screen == "live"
         return {"type": "state", "screen": self.screen, "reason": self.reason,
                 "width": self.width if live else None, "height": self.height if live else None,
-                "page": page, "door": self.door_state(),
+                "page": page, "door": self.door_state(), "control": "person" if self.person else "agent",
                 "tabs": self.tab_count(), "display": self.display if live else None}
 
     def door_state(self) -> str:
@@ -929,6 +969,8 @@ class Keeper:
         return "cut_failed" if self.cut_failed else "closed"
 
     def open_door(self) -> None:
+        """The agent's again: whatever a person held ends first."""
+        self.person = False
         self.door_open, self.cut_failed = True, False
 
     def tell(self, msg: dict) -> None:
@@ -1409,12 +1451,23 @@ class Door:
         def send(msg: dict) -> None:
             data = ws_frame(json.dumps(msg, separators=(",", ":")).encode())
             count(len(data))
-            if client.queued > MAX_CLIENT_QUEUE or keeper.agent_queued > MAX_AGENT_QUEUE:
+            if client.queued > MAX_CLIENT_QUEUE:
                 # it does not read: closed, before the keeper grows
                 logger.warning("client_not_reading queued=%d all=%d", client.queued, keeper.agent_queued)
                 count(-len(data))
                 keeper.close_client(client)
                 return
+            while keeper.agent_queued > MAX_AGENT_QUEUE:
+                # all together are too much: the one that holds the most goes,
+                # not the one that happens to receive now
+                agents = [c for c in keeper.clients if c.kind == "agent" and not c.closed]
+                biggest = max(agents, key=lambda c: c.queued, default=client)
+                logger.warning("client_not_reading queued=%d all=%d", biggest.queued, keeper.agent_queued)
+                if biggest is client:
+                    count(-len(data))
+                    keeper.close_client(client)
+                    return
+                keeper.close_client(biggest)
             out.put_nowait(data)
 
         def close() -> None:
@@ -1478,6 +1531,269 @@ class Door:
             sender.cancel()
 
 
+# ── the person's hand (ADR-122 §5) ──────────────────────────────────────
+
+#: The keys a person may press, as Chromium names them: (code, key code, text).
+KEYS: dict[str, tuple[str, int, str]] = {
+    "Enter": ("Enter", 13, "\r"), "Tab": ("Tab", 9, ""), "Backspace": ("Backspace", 8, ""),
+    "Delete": ("Delete", 46, ""), "Escape": ("Escape", 27, ""), "ArrowLeft": ("ArrowLeft", 37, ""),
+    "ArrowUp": ("ArrowUp", 38, ""), "ArrowRight": ("ArrowRight", 39, ""), "ArrowDown": ("ArrowDown", 40, ""),
+    "Home": ("Home", 36, ""), "End": ("End", 35, ""), "PageUp": ("PageUp", 33, ""), "PageDown": ("PageDown", 34, ""),
+    "a": ("KeyA", 65, ""), "c": ("KeyC", 67, ""), "v": ("KeyV", 86, ""), "x": ("KeyX", 88, ""), "z": ("KeyZ", 90, ""),
+}
+#: What a letter with ctrl does: the browser's own editing command.
+_COMMANDS = {"a": "selectAll", "c": "copy", "v": "paste", "x": "cut", "z": "undo"}
+_MODS = {"ctrl": 2, "shift": 8}
+_BUTTONS = {"left": 1, "right": 2, "middle": 4}
+
+
+def _finite(value: Any, low: float, high: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value \
+            or not low <= float(value) <= high:
+        raise CdpError("bad_input")
+    return float(value)
+
+
+def checked_input(event: Any) -> dict:
+    """One input event of interface A, rebuilt from its known fields;
+    ``bad_input`` for anything else. Never says what was in it."""
+    if not isinstance(event, dict):
+        raise CdpError("bad_input")
+    kind = event.get("type")
+    if kind == "mouse":
+        what = event.get("kind")
+        if what not in ("move", "down", "up", "wheel"):
+            raise CdpError("bad_input")
+        out = {"type": "mouse", "kind": what, "x": _finite(event.get("x"), 0.0, 1.0),
+               "y": _finite(event.get("y"), 0.0, 1.0)}
+        if what in ("down", "up"):
+            button, clicks = event.get("button", "left"), event.get("clicks", 1)
+            if button not in _BUTTONS or isinstance(clicks, bool) or clicks not in (1, 2, 3):
+                raise CdpError("bad_input")
+            out.update(button=button, clicks=clicks)
+        if what == "wheel":
+            out.update(dx=_finite(event.get("dx", 0), -MAX_WHEEL, MAX_WHEEL),
+                       dy=_finite(event.get("dy", 0), -MAX_WHEEL, MAX_WHEEL))
+        return out
+    if kind == "text":
+        text = event.get("text")
+        if not isinstance(text, str) or not 1 <= len(text) <= MAX_TEXT:
+            raise CdpError("bad_input")
+        return {"type": "text", "text": text}
+    if kind == "key":
+        key, mods = event.get("key"), event.get("mods", [])
+        if key not in KEYS or not isinstance(mods, list) or len(mods) > 2 or len(set(map(str, mods))) != len(mods) \
+                or not all(m in _MODS for m in mods):
+            raise CdpError("bad_input")
+        if len(key) == 1 and "ctrl" not in mods:
+            raise CdpError("bad_input")  # a letter is text; only its ctrl shortcut is a key
+        return {"type": "key", "key": key, "mods": list(mods)}
+    raise CdpError("bad_input")
+
+
+class Hand:
+    """A person's control of the browser, given by MC over the control socket
+    only (the agent has no way to that socket). ``take``: the screen runs,
+    the agent door is cut and the cut confirmed, only then the person has
+    control. Input passes only while that holds, checked here at each event,
+    not only by MC. ``done``: input shut first, then the door opens. The
+    agent never stays locked out: a keeper that starts has the door open, and
+    a control MC stops renewing (:data:`HOLD_S`) ends by itself.
+
+    Shares of the screen (0..1, as the person sees the picture) become page
+    pixels in :meth:`_page_point` alone. A dialog a page left open is
+    answered with Enter (yes) or Escape (no); text goes into a prompt's
+    answer then. Nothing typed ever goes into the log."""
+
+    def __init__(self, keeper: Keeper, screen: Any, door: "Door", *, hold_s: float = HOLD_S) -> None:
+        self.keeper, self.screen, self.door, self.hold_s = keeper, screen, door, hold_s
+        self.client: Client | None = None
+        self.target: str | None = None
+        self.dialog: dict | None = None  # {"type", "answer"} of the dialog open on the front tab
+        self.buttons = 0
+        self._lock = asyncio.Lock()
+        self._timer: asyncio.TimerHandle | None = None
+
+    # -- take, hold, done -------------------------------------------------
+
+    async def take(self) -> None:
+        async with self._lock:
+            k = self.keeper
+            if k.door_taken:
+                raise CdpError(DOOR_TAKEN)
+            if k.person:
+                self._hold()
+                return
+            if self.screen is not None:
+                try:
+                    await self.screen.ensure()
+                except CdpError:
+                    raise CdpError(NO_BROWSER) from None
+            try:
+                await self.door.cut()
+            except CdpError:
+                await self._open()  # nobody got anything: the agent's again
+                raise CdpError(CUT_UNCONFIRMED) from None
+            if k.door_state() != "closed":
+                await self._open()
+                raise CdpError(CUT_UNCONFIRMED)
+            k.person = True
+            self.buttons = 0
+            self._hold()
+            logger.info("control_taken")
+            k._changed()
+
+    def hold(self) -> None:
+        if not self.keeper.person:
+            raise CdpError(NOT_IN_CONTROL)
+        self._hold()
+
+    def _hold(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = asyncio.get_running_loop().call_later(
+            self.hold_s, lambda: asyncio.get_running_loop().create_task(self._expired()))
+
+    async def _expired(self) -> None:
+        logger.warning("control_expired")
+        await self.done()
+
+    async def done(self) -> None:
+        """Input shut first, then the door open; also when nobody had control."""
+        self.keeper.person = False  # from here no event passes
+        async with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._let_go()
+            await self._open()
+            logger.info("control_given_back")
+
+    async def _open(self) -> None:
+        try:
+            await self.door.open()
+        except OSError:
+            self.keeper.open_door()  # bound already: it cannot fail; never left cut
+        self.keeper._changed()
+
+    def _let_go(self) -> None:
+        client, self.client, self.target, self.dialog = self.client, None, None, None
+        if client is not None:
+            self.keeper.close_client(client)
+
+    # -- input --------------------------------------------------------------
+
+    async def input(self, event: Any) -> None:
+        ev = checked_input(event)
+        async with self._lock:
+            if not self.keeper.person or self.keeper.door_state() != "closed":
+                raise CdpError(NOT_IN_CONTROL)
+            session = await self._session()
+            try:
+                await self._dispatch(session, ev)
+            except asyncio.TimeoutError:
+                raise CdpError("browser_not_answering") from None
+
+    async def _session(self) -> str:
+        k = self.keeper
+        front = k.front
+        if front is None or front not in k.targets:
+            raise CdpError("no_page")
+        c = self.client
+        if c is not None and not c.closed and self.target == front and c.root in c.sessions:
+            return c.root
+        self._let_go()
+        client = Client(k, self._event, lambda: None, kind="person")
+        await k.open_client(client, front)
+        self.client, self.target, self.dialog = client, front, None
+        with contextlib.suppress(CdpError, asyncio.TimeoutError):
+            await k.call("Target.activateTarget", {"targetId": front}, timeout=INPUT_WAIT_S)
+        # Page events tell of a dialog, also one opened before (Chromium says
+        # an open one again on enable)
+        await k.call("Page.enable", session=client.root, timeout=INPUT_WAIT_S)
+        return client.root
+
+    def _event(self, msg: dict) -> None:
+        method = msg.get("method")
+        if method == "Page.javascriptDialogOpening":
+            kind = (msg.get("params") or {}).get("type")
+            self.dialog = {"type": kind if isinstance(kind, str) else "alert", "answer": ""}
+        elif method == "Page.javascriptDialogClosed":
+            self.dialog = None
+
+    def _page_point(self, x: float, y: float, top: float) -> tuple[float, float] | None:
+        """A share of the picture in page pixels; None above the page (the
+        browser's own bars: not in this step)."""
+        k = self.keeper
+        px, py = x * k.width, y * k.height - top
+        if py < 0:
+            return None
+        return min(px, k.width - 1.0), min(py, max(k.height - top - 1.0, 0.0))
+
+    async def _dispatch(self, session: str, ev: dict) -> None:
+        k = self.keeper
+        if self.dialog is not None:
+            await self._to_dialog(session, ev)
+            return
+        if ev["type"] == "text":
+            await k.call("Input.insertText", {"text": ev["text"]}, session=session, timeout=INPUT_WAIT_S)
+            return
+        if ev["type"] == "key":
+            await self._key(session, ev)
+            return
+        point = self._page_point(ev["x"], ev["y"], await k._top(session))
+        if point is None:
+            return
+        x, y = point
+        what = ev["kind"]
+        if what == "wheel":
+            params = {"type": "mouseWheel", "x": x, "y": y, "deltaX": ev["dx"], "deltaY": ev["dy"]}
+        elif what == "move":
+            pressed = next((b for b, bit in _BUTTONS.items() if self.buttons & bit), "none")
+            params = {"type": "mouseMoved", "x": x, "y": y, "button": pressed, "buttons": self.buttons}
+        else:
+            bit = _BUTTONS[ev["button"]]
+            self.buttons = self.buttons | bit if what == "down" else self.buttons & ~bit
+            params = {"type": "mousePressed" if what == "down" else "mouseReleased", "x": x, "y": y,
+                      "button": ev["button"], "buttons": self.buttons, "clickCount": ev["clicks"]}
+        await k.call("Input.dispatchMouseEvent", params, session=session, timeout=INPUT_WAIT_S)
+        if what in ("move", "down"):
+            k.tell({"type": "pointer", "x": round(ev["x"], 4), "y": round(ev["y"], 4), "click": what == "down"})
+
+    async def _key(self, session: str, ev: dict) -> None:
+        code, vk, text = KEYS[ev["key"]]
+        mods = sum(_MODS[m] for m in ev["mods"])
+        letter = len(ev["key"]) == 1
+        name = ev["key"].upper() if letter and "shift" in ev["mods"] else ev["key"]
+        down: dict = {"type": "keyDown" if text and not mods else "rawKeyDown", "key": name, "code": code,
+                      "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods}
+        if text and not mods:
+            down.update(text=text, unmodifiedText=text)
+        if letter:
+            down["commands"] = [_COMMANDS[ev["key"]]]
+        await self.keeper.call("Input.dispatchKeyEvent", down, session=session, timeout=INPUT_WAIT_S)
+        up = {"type": "keyUp", "key": name, "code": code, "windowsVirtualKeyCode": vk,
+              "nativeVirtualKeyCode": vk, "modifiers": mods}
+        await self.keeper.call("Input.dispatchKeyEvent", up, session=session, timeout=INPUT_WAIT_S)
+
+    async def _to_dialog(self, session: str, ev: dict) -> None:
+        """The page waits for its dialog: Enter says yes (with the typed
+        answer of a prompt), Escape no; other input has nothing to reach."""
+        dialog = self.dialog
+        if ev["type"] == "text" and dialog["type"] == "prompt":
+            dialog["answer"] = (dialog["answer"] + ev["text"])[:MAX_TEXT]
+        elif ev["type"] == "key" and ev["key"] == "Backspace" and dialog["type"] == "prompt":
+            dialog["answer"] = dialog["answer"][:-1]
+        elif ev["type"] == "key" and ev["key"] in ("Enter", "Escape") and not ev["mods"]:
+            params: dict = {"accept": ev["key"] == "Enter"}
+            if dialog["type"] == "prompt" and params["accept"]:
+                params["promptText"] = dialog["answer"]
+            try:
+                await self.keeper.call("Page.handleJavaScriptDialog", params, session=session, timeout=INPUT_WAIT_S)
+            finally:
+                self.dialog = None
+
+
 # ── the control socket (user ``screen`` only) ───────────────────────────
 
 
@@ -1485,6 +1801,7 @@ class Control:
     def __init__(self, keeper: Keeper, screen: "Screen", door: Door, path: str) -> None:
         self.keeper, self.screen, self.door, self.path = keeper, screen, door, path
         self.server: asyncio.AbstractServer | None = None
+        self.hand = Hand(keeper, screen, door)
 
     async def open(self) -> None:
         with contextlib.suppress(FileNotFoundError):
@@ -1511,14 +1828,24 @@ class Control:
                     op = req.get("op") if isinstance(req, dict) else None
                 except ValueError:
                     op = None
-                if op in ("start", "door") and self.keeper.door_taken:
+                if op in ("start", "door", "take") and self.keeper.door_taken:
                     # somebody else holds the agent's door: no take-over, nothing to give back
                     reply = {"type": "error", "reason": DOOR_TAKEN}
-                elif op == "start":  # a person who takes over (later); never a watcher
+                elif op == "input":
+                    reply = await self._hand(self.hand.input, req.get("event"), answer={"type": "input", "ok": True})
+                elif op == "take":
+                    reply = await self._hand(self.hand.take)
+                elif op == "hold":
+                    reply = await self._hand(self.hand.hold)
+                elif op == "done":
+                    reply = await self._hand(self.hand.done)
+                elif op == "start":  # never a watcher
                     with contextlib.suppress(CdpError):
                         await self.screen.ensure()
                     reply = self.keeper.state()
                 elif op == "stop":
+                    if self.keeper.person:
+                        await self.hand.done()
                     await self.screen.stop()
                     reply = self.keeper.state()
                 elif op == "watch":
@@ -1531,7 +1858,10 @@ class Control:
                 elif op == "state":
                     reply = self.keeper.state()
                 elif op == "door":
-                    if req.get("open") is True:
+                    if req.get("open") is True and self.keeper.person:
+                        await self.hand.done()
+                        reply = {"type": "door", "door": self.keeper.door_state()}
+                    elif req.get("open") is True:
                         try:
                             await self.door.open()
                             reply = {"type": "door", "door": "open"}
@@ -1554,6 +1884,23 @@ class Control:
                 self.keeper.watchers.discard(watcher)
             with contextlib.suppress(Exception):
                 writer.close()
+
+    _HAND_REASONS = frozenset({DOOR_TAKEN, NO_BROWSER, CUT_UNCONFIRMED, NOT_IN_CONTROL, "bad_input", "no_page",
+                               "browser_not_answering"})
+
+    async def _hand(self, act: Callable, *args: Any, answer: dict | None = None) -> dict:
+        """One act of the person's hand: the state after it, or why not. The
+        reason is a code of its own, never what the person sent."""
+        try:
+            got = act(*args)
+            if asyncio.iscoroutine(got):
+                await got
+        except CdpError as exc:
+            reason = str(exc)
+            return {"type": "error", "reason": reason if reason in self._HAND_REASONS else "failed"}
+        except (asyncio.TimeoutError, OSError):
+            return {"type": "error", "reason": "failed"}
+        return answer if answer is not None else self.keeper.state()
 
 
 # ── main ────────────────────────────────────────────────────────────────
