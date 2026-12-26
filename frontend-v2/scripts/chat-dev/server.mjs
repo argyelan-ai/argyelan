@@ -22,7 +22,7 @@
  */
 import { createServer } from "node:http";
 import { readFileSync, readdirSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -440,6 +440,10 @@ function recorded(name) {
 }
 
 function reset() {
+  for (const set of screenSockets.values()) for (const conn of [...set]) closeScreen(conn, 1000);
+  screenSockets.clear();
+  screenModes.clear();
+  tickets.clear();
   for (const c of chats.values()) for (const s of [...c.streams]) s.end();
   chats.clear();
   weather("weather-running", { done: false });
@@ -610,7 +614,287 @@ async function computer(req, res, chat, [what, ...path], raw) {
   return json(res, 200, { on });
 }
 
+// ── the screen of a chat's computer ───────────────────────────────────────
+
+const SCREEN_A = readFileSync(join(HERE, "fixtures/screen-a.jpg"));
+const SCREEN_B = readFileSync(join(HERE, "fixtures/screen-b.jpg"));
+const SCREEN_LIVE = {
+  type: "state",
+  screen: "live",
+  reason: null,
+  width: 1280,
+  height: 800,
+  page: { url: "https://example.org/lighthouses", title: "Lighthouses" },
+  control: "agent",
+};
+const screenState = (screen) => ({ type: "state", screen, reason: null, width: null, height: null, page: null, control: "agent" });
+const SCREEN_MODES = new Set(["live", "starting", "off", "failed", "drop", "gone"]);
+const screenModes = new Map();
+const screenSockets = new Map();
+const tickets = new Map();
+let screenPointerTick = 0;
+
+function wsFrame(opcode, payload) {
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x80 | opcode, len]);
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 127;
+    header.writeUInt32BE(0, 2);
+    header.writeUInt32BE(len, 6);
+  }
+  return Buffer.concat([header, payload]);
+}
+
+function wsClosePayload(code, reason = "") {
+  const text = Buffer.from(reason, "utf8");
+  const payload = Buffer.alloc(2 + text.length);
+  payload.writeUInt16BE(code, 0);
+  text.copy(payload, 2);
+  return payload;
+}
+
+function rejectUpgrade(socket, status, text) {
+  try {
+    socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  } catch {
+    // already gone
+  }
+  socket.end();
+  const timer = setTimeout(() => {
+    try {
+      socket.destroy();
+    } catch {
+      // already gone
+    }
+  }, 500);
+  timer.unref?.();
+}
+
+function stopScreenTimers(conn) {
+  if (conn.frameTimer) {
+    clearTimeout(conn.frameTimer);
+    conn.frameTimer = null;
+  }
+  if (conn.pointerTimer) {
+    clearInterval(conn.pointerTimer);
+    conn.pointerTimer = null;
+  }
+}
+
+function forgetScreenConn(conn) {
+  stopScreenTimers(conn);
+  const set = screenSockets.get(conn.chatId);
+  if (!set) return;
+  set.delete(conn);
+  if (!set.size) screenSockets.delete(conn.chatId);
+}
+
+function screenSend(conn, opcode, payload) {
+  if (conn.closed) return;
+  try {
+    conn.socket.write(wsFrame(opcode, payload));
+  } catch {
+    // already gone
+  }
+}
+
+function closeScreen(conn, code, reason = "") {
+  if (conn.closed) return;
+  conn.closed = true;
+  forgetScreenConn(conn);
+  try {
+    conn.socket.write(wsFrame(0x8, wsClosePayload(code, reason)));
+    conn.socket.end();
+  } catch {
+    // already gone
+  }
+  const timer = setTimeout(() => {
+    try {
+      conn.socket.destroy();
+    } catch {
+      // already gone
+    }
+  }, 500);
+  timer.unref?.();
+}
+
+function sendScreenPicture(conn) {
+  if (conn.closed || conn.mode !== "live") return;
+  conn.n += 1;
+  const jpeg = conn.n % 2 === 1 ? SCREEN_A : SCREEN_B;
+  const message = Buffer.alloc(4 + jpeg.length);
+  message.writeUInt32BE(conn.n, 0);
+  jpeg.copy(message, 4);
+  screenSend(conn, 0x2, message);
+}
+
+function sendScreenPointer(conn) {
+  if (conn.closed || conn.mode !== "live") return;
+  screenPointerTick += 1;
+  const x = 0.5 + 0.3 * Math.sin(screenPointerTick / 3);
+  const y = 0.5 + 0.3 * Math.cos(screenPointerTick / 5);
+  const message = { type: "pointer", x: Number(x.toFixed(4)), y: Number(y.toFixed(4)), click: screenPointerTick % 6 === 0 };
+  screenSend(conn, 0x1, Buffer.from(JSON.stringify(message), "utf8"));
+}
+
+function screenSeen(conn, n) {
+  if (conn.closed || conn.mode !== "live") return;
+  if (!Number.isInteger(n) || n !== conn.n) return;
+  if (conn.frameTimer) return;
+  conn.frameTimer = setTimeout(() => {
+    conn.frameTimer = null;
+    if (!conn.closed && conn.mode === "live") sendScreenPicture(conn);
+  }, 500);
+  conn.frameTimer.unref?.();
+}
+
+function applyScreenMode(conn, mode) {
+  if (conn.closed) return;
+  stopScreenTimers(conn);
+  conn.mode = mode;
+  if (mode === "gone") return closeScreen(conn, 4404);
+  if (mode === "drop") return closeScreen(conn, 1011);
+  if (mode === "live") {
+    conn.n = 0;
+    screenSend(conn, 0x1, Buffer.from(JSON.stringify(SCREEN_LIVE), "utf8"));
+    sendScreenPointer(conn);
+    conn.pointerTimer = setInterval(() => sendScreenPointer(conn), 250);
+    conn.pointerTimer.unref?.();
+    sendScreenPicture(conn);
+    return;
+  }
+  screenSend(conn, 0x1, Buffer.from(JSON.stringify(screenState(mode)), "utf8"));
+}
+
+function screenSocketData(conn, chunk) {
+  if (conn.closed) return;
+  conn.buffer = Buffer.concat([conn.buffer, chunk]);
+  for (;;) {
+    if (conn.buffer.length < 2) return;
+    const b0 = conn.buffer[0];
+    const b1 = conn.buffer[1];
+    const fin = (b0 & 0x80) !== 0;
+    const opcode = b0 & 0x0f;
+    const masked = (b1 & 0x80) !== 0;
+    let len = b1 & 0x7f;
+    let offset = 2;
+    if (len === 126) {
+      if (conn.buffer.length < 4) return;
+      len = conn.buffer.readUInt16BE(2);
+      offset = 4;
+    } else if (len === 127) {
+      if (conn.buffer.length < 10) return;
+      const high = conn.buffer.readUInt32BE(2);
+      const low = conn.buffer.readUInt32BE(6);
+      if (high !== 0) return closeScreen(conn, 1009);
+      len = low;
+      offset = 10;
+    }
+    let mask = null;
+    if (masked) {
+      if (conn.buffer.length < offset + 4) return;
+      mask = conn.buffer.subarray(offset, offset + 4);
+      offset += 4;
+    }
+    if (conn.buffer.length < offset + len) return;
+    const payload = Buffer.from(conn.buffer.subarray(offset, offset + len));
+    conn.buffer = conn.buffer.subarray(offset + len);
+    if (mask) for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i & 3];
+    if (opcode === 0x8) {
+      const code = payload.length >= 2 ? payload.readUInt16BE(0) : 1000;
+      closeScreen(conn, code);
+      return;
+    }
+    if (opcode === 0x9) {
+      screenSend(conn, 0xa, payload);
+      continue;
+    }
+    if (opcode === 0xa) continue;
+    let type = opcode;
+    let body = payload;
+    if (opcode === 0x0) {
+      conn.fragments.push(payload);
+      if (!fin) continue;
+      type = conn.fragmentOpcode;
+      body = Buffer.concat(conn.fragments);
+      conn.fragments = [];
+    } else if (!fin) {
+      conn.fragmentOpcode = opcode;
+      conn.fragments = [payload];
+      continue;
+    }
+    if (type === 0x1) {
+      try {
+        const message = JSON.parse(body.toString("utf8"));
+        if (message?.type === "seen") screenSeen(conn, message.n);
+      } catch {
+        // not a message for us
+      }
+    }
+  }
+}
+
+function acceptScreenSocket(req, socket, head, chatId) {
+  const key = req.headers["sec-websocket-key"];
+  if (!key || String(req.headers.upgrade ?? "").toLowerCase() !== "websocket") {
+    rejectUpgrade(socket, 400, "Bad Request");
+    return;
+  }
+  const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
+  socket.write(
+    `HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`,
+  );
+  const conn = {
+    chatId,
+    socket,
+    mode: null,
+    n: 0,
+    frameTimer: null,
+    pointerTimer: null,
+    closed: false,
+    buffer: Buffer.alloc(0),
+    fragments: [],
+    fragmentOpcode: 0,
+  };
+  let set = screenSockets.get(chatId);
+  if (!set) {
+    set = new Set();
+    screenSockets.set(chatId, set);
+  }
+  set.add(conn);
+  socket.on("data", (chunk) => screenSocketData(conn, chunk));
+  socket.on("close", () => {
+    if (conn.closed) return;
+    conn.closed = true;
+    forgetScreenConn(conn);
+  });
+  socket.on("error", () => {
+    if (conn.closed) return;
+    conn.closed = true;
+    forgetScreenConn(conn);
+  });
+  if (head?.length) screenSocketData(conn, head);
+  applyScreenMode(conn, chats.has(chatId) ? (screenModes.get(chatId) ?? "live") : "gone");
+}
+
 const dev = {
+  /** What the screen stream of a chat sends from now on: live, starting, off, failed, drop or gone. */
+  screen: ({ chat, mode = "live" }) => {
+    if (!SCREEN_MODES.has(mode)) throw new Error(`unknown screen mode: ${mode}`);
+    screenModes.set(chat, mode);
+    const set = screenSockets.get(chat);
+    if (set) for (const conn of [...set]) applyScreenMode(conn, mode);
+    return { chat, mode };
+  },
   /** Gives a chat a computer of its own, or changes it; `place: null` takes it away. `files: {}` empties its folder. */
   place: ({ chat, place: change = {}, files, truncated }) => {
     const c = chats.get(chat);
@@ -923,7 +1207,17 @@ const server = createServer(async (req, res) => {
     }
   }
   if (trouble.down) return req.socket.destroy();
-  if (url.pathname === "/api/v1/auth/stream-ticket") return json(res, 200, { ticket: randomUUID(), expires_in: 60 });
+  if (url.pathname === "/api/v1/auth/stream-ticket") {
+    let path = "";
+    try {
+      path = String(JSON.parse(raw.toString("utf8") || "{}").path ?? "");
+    } catch {
+      // no path named
+    }
+    const ticket = randomUUID();
+    tickets.set(ticket, path);
+    return json(res, 200, { ticket, expires_in: 60 });
+  }
   if (path.slice(0, 4).join("/") === "api/v1/chat/dictation") return dictation(req, res, path, url, raw);
   if (path.slice(0, 4).join("/") === "api/v1/chat/speech") return reading(req, res, path, raw);
   if (url.pathname === "/api/v1/chat-dev/chats") return json(res, 200, [...chats.keys()]);
@@ -978,6 +1272,39 @@ const server = createServer(async (req, res) => {
   const [status, body] = await command(req, chat, rest, raw);
   if (fault?.dropAnswer) return req.socket.destroy();
   json(res, status, status >= 400 ? { detail: body } : body);
+});
+
+server.on("upgrade", (req, socket, head) => {
+  let url;
+  try {
+    url = new URL(req.url, "http://dev");
+  } catch {
+    rejectUpgrade(socket, 400, "Bad Request");
+    return;
+  }
+  const match = /^\/api\/v1\/chat-record\/chats\/([^/]+)\/computer\/screen$/.exec(url.pathname);
+  if (!match) {
+    rejectUpgrade(socket, 404, "Not Found");
+    return;
+  }
+  if (trouble.down) {
+    socket.destroy();
+    return;
+  }
+  const ticket = url.searchParams.get("ticket");
+  if (!ticket || tickets.get(ticket) !== url.pathname) {
+    rejectUpgrade(socket, 401, "Unauthorized");
+    return;
+  }
+  tickets.delete(ticket);
+  let chatId;
+  try {
+    chatId = decodeURIComponent(match[1]);
+  } catch {
+    rejectUpgrade(socket, 400, "Bad Request");
+    return;
+  }
+  acceptScreenSocket(req, socket, head, chatId);
 });
 
 reset();

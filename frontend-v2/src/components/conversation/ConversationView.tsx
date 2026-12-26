@@ -19,8 +19,11 @@ import type { ChatPlace } from "@/lib/chatCore/types";
 import { ALL_CHATS_HREF } from "@/lib/chatLinks";
 import { formatClockTime } from "@/lib/clockTime";
 import { useWaitingBack } from "@/components/layout/useWaitingBack";
+import { useIsAdmin } from "@/hooks/useIsAdmin";
 import { LineButton } from "./LineButton";
 import { Composer } from "./Composer";
+import { ComputerWindow } from "./ComputerWindow";
+import { ScreenCard } from "./ScreenCard";
 import { Context, hasContext } from "./ModelRow";
 import { usePhone } from "@/components/foundation/Overlay";
 import { Announcer } from "./Announcer";
@@ -192,11 +195,14 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   // The context ring: on the phone in the header's pill (one ring, not two); the desktop keeps it in the field row.
   const phone = usePhone();
   const ring = phone && hasContext(chat.store.state) ? <Context state={chat.store.state} header /> : null;
+  const isAdmin = useIsAdmin();
   const place = chat.store.state?.place ?? null;
   const turned = chat.timeline.items.reduce(
     (n, item) => n + (item.type === "turn" && item.turn?.status === "ended" ? 1 : 0),
     0,
   );
+  const running = chat.timeline.items.some((item) => item.type === "turn" && item.turn?.status === "running");
+  const screen = place?.state === "on" && running ? <ScreenCard chatId={chatId} on /> : null;
   const shown = typeof actions === "function" ? actions({ place, turned }) : actions;
   const files = (e: React.DragEvent) => [...e.dataTransfer.types].includes("Files");
 
@@ -237,7 +243,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       <LinkStrip chat={chat} typed={draft.message()} onClose={session.dismissLink} />
       <Incomplete session={session} chat={chat} />
       {notice || chat.store.state?.paused ? <div role="status" data-region="paused" className="shrink-0 hairline-b bg-ui-sidebar px-4 py-2 text-center text-sm text-ui-warn">{notice || t("paused")}</div> : null}
-      <ChatId.Provider value={chatId}><MayWrite.Provider value={chat.store.state?.canSend !== false}><Paused.Provider value={!!chat.store.state?.paused}><ChatQuoteContext.Provider value={canQuote ? quoteInField : null}><Thread session={session} chat={chat} quiet={quiet} /></ChatQuoteContext.Provider></Paused.Provider></MayWrite.Provider></ChatId.Provider>
+      <ChatId.Provider value={chatId}><MayWrite.Provider value={chat.store.state?.canSend !== false}><Paused.Provider value={!!chat.store.state?.paused}><ChatQuoteContext.Provider value={canQuote ? quoteInField : null}><Thread session={session} chat={chat} quiet={quiet} screen={screen} /></ChatQuoteContext.Provider></Paused.Provider></MayWrite.Provider></ChatId.Provider>
       <Announcer chat={chat} />
       <div className="max-h-[30%] min-h-0 shrink overflow-y-auto [&:has(p,button)]:min-h-8">
         <Messages session={session} chat={chat} />
@@ -248,6 +254,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       {unmade?.lead && chat.store.loaded && !chat.timeline.items.length && !chat.outbox.length ? <div data-region="lead" className="shrink-0 px-4 pb-1 md:px-6">{unmade.lead}</div> : null}
       <PlaceLine place={chat.store.state?.place} />
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
+      <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} />
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
     </section>
   );

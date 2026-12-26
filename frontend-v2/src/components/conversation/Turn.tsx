@@ -5,7 +5,7 @@
  * operator, the answer. The chain is open while the turn runs and folds when
  * its end arrives — read from the turn entry, nothing else (ADR-117 §2.2).
  */
-import { memo, useId, useMemo, useState, type MouseEvent } from "react";
+import { memo, useId, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { IconChevronDown, IconChevronRight, IconCircleCheck, IconFileDiff, IconHandStop, IconPlayerStop, IconAlertCircle } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
@@ -144,9 +144,11 @@ interface TurnProps {
   fieldQuestion: string | null;
   /** This is the newest finished answer: its action row is always shown. */
   latest?: boolean;
+  /** The chat's computer for the running last turn. */
+  screen?: ReactNode;
 }
 
-export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false }: TurnProps) {
+export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false, screen }: TurnProps) {
   const t = useTranslations("conversation");
   const { turn } = item;
   const steps = item.steps.filter((s) => !inSight(s));
@@ -255,6 +257,7 @@ export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen,
         );
       })}
       {!running && item.files.length ? <FilesCard files={item.files} /> : null}
+      {running ? screen : null}
     </section>
   );
 });
