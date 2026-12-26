@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/foundation/Button";
 import { Spinner } from "@/components/foundation/Indicators";
@@ -13,6 +13,7 @@ import { clock } from "./format";
 
 const LINES = 40;
 const NEAR = 24;
+const FIELDS = ["key", "command", "output", "status", "exitCode", "began", "ended"] as const;
 
 function RunningFor({ since }: { since: string | null | undefined }) {
   const t = useTranslations("conversation.step");
@@ -40,7 +41,8 @@ function State({ entry }: { entry: ConsoleCommand }) {
   return <div className="text-ui-muted-foreground">{t(`step.${entry.status}`)}</div>;
 }
 
-function Entry({ entry }: { entry: ConsoleCommand }) {
+/** Drawn anew only when something of it changed, not with every step of the turn. */
+const Entry = memo(function Entry({ entry }: { entry: ConsoleCommand }) {
   const c = useTranslations("conversation.console");
   const message = useTranslations("conversation.message");
   const [open, setOpen] = useState(false);
@@ -62,7 +64,7 @@ function Entry({ entry }: { entry: ConsoleCommand }) {
       <State entry={entry} />
     </div>
   );
-}
+}, (a, b) => FIELDS.every((field) => a.entry[field] === b.entry[field]));
 
 export function ConsoleView({ items, active }: { items: TimelineItem[]; active: boolean }) {
   const c = useTranslations("conversation.console");

@@ -73,6 +73,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       if (stopped || ws !== sock || handled === sock) return;
       handled = sock;
       ws = null;
+      setPointer(null); // where it was on this line says nothing about the next one
       try {
         sock.close(1000); // also one that is still opening: nobody listens to it any more
       } catch {
@@ -162,6 +163,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       if (timer) clearTimeout(timer);
       const sock = ws;
       ws = null;
+      setPointer(null); // where it was on this line says nothing about the next one
       if (sock) {
         sock.onerror = null;
         sock.onclose = null;

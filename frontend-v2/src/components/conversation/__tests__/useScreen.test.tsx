@@ -386,6 +386,19 @@ it("a new line counts only once it has said something", async () => {
   expect(result.current.connection).toBe("open");
 });
 
+it("forgets the pointer of a lost line", async () => {
+  const { result } = renderHook(() => useScreen("chat-1", true));
+  await flush();
+  const ws = FakeWebSocket.instances[0];
+  await act(async () => {
+    ws.onmessage?.(new MessageEvent("message", { data: stateMessage() }));
+    ws.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "pointer", x: 0.5, y: 0.5, click: false }) }));
+  });
+  expect(result.current.pointer).not.toBeNull();
+  await act(async () => ws.drop());
+  expect(result.current.pointer).toBeNull();
+});
+
 it("a screen that went off while the line was lost is off, not lost", async () => {
   const { result } = renderHook(() => useScreen("chat-1", true));
   await flush();
