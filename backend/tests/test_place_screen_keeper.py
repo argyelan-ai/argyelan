@@ -494,6 +494,7 @@ time.sleep(60)
 """
 
 _FAKE_FFMPEG = r"""#!/bin/sh
+echo "$HOME|$PYTHONPATH" > "$(dirname "$0")/ffmpeg-env"
 # the same screen twice, then a change
 printf '\377\330\377\340xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\377\331'
 printf '\377\330\377\340xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\377\331'
@@ -524,7 +525,9 @@ def helper_rig():
     deadline = time.monotonic() + WAIT
     while not os.path.exists(sock) and time.monotonic() < deadline:
         time.sleep(0.02)
-    env = {"PATH": f"{folder}:/usr/bin:/bin", "PLACE_SCREEN_RUN": folder, "PLACE_SCREEN_FFMPEG": ffmpeg}
+    # as `docker exec -u screen` gives it: the image's HOME, the agent's
+    env = {"PATH": f"{folder}:/usr/bin:/bin", "PLACE_SCREEN_RUN": folder, "PLACE_SCREEN_FFMPEG": ffmpeg,
+           "HOME": "/home/agent", "PYTHONPATH": "/home/agent/lib"}
     yield folder, env
     keeper.kill()
     keeper.wait()
@@ -573,6 +576,9 @@ def test_the_helper_speaks_interface_b_and_ends_when_stdin_closes(helper_rig):
     assert pointer == {"type": "pointer", "x": 0.5, "y": 0.25, "click": True}
     proc.stdin.close()
     assert proc.wait(WAIT) == 0
+    import pwd
+    home = pwd.getpwuid(os.getuid()).pw_dir
+    assert Path(folder, "ffmpeg-env").read_text().strip() == f"{home}|", "ffmpeg never gets the agent's home"
     out = subprocess.run(["pgrep", "-f", os.path.join(folder, "ffmpeg")], capture_output=True)
     assert out.returncode == 1, "ffmpeg ended with the helper"
 

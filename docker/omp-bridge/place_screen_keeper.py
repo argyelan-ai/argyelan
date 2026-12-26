@@ -1219,6 +1219,8 @@ async def serve(run_dir: str = RUN_DIR) -> int:
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr)
     me = pwd.getpwuid(os.getuid()).pw_name
+    # `docker exec -u screen` keeps the image's HOME, the agent's: never use it.
+    os.environ["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     if me != USER:
         print(f"place-screen-keeper: runs only as user {USER!r}, not {me!r}", file=sys.stderr)
         return 2

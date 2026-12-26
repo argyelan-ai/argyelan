@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pwd
 import shutil
 import socket
 import subprocess
@@ -199,7 +200,10 @@ class Helper:
         with self.grab_lock:
             if self.grab is not None and self.grab.poll() is None:
                 return
-            env = {**os.environ, "DISPLAY": DISPLAY, "XAUTHORITY": XAUTH}
+            # Its own environment, not the one `docker exec -u screen` hands
+            # over: that has the image's HOME, the agent's, which it can fill.
+            env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pwd.getpwuid(os.getuid()).pw_dir,
+                   "DISPLAY": DISPLAY, "XAUTHORITY": XAUTH, "LANG": "C.UTF-8"}
             try:
                 self.grab = subprocess.Popen(ffmpeg_command(width, height), stdin=subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
