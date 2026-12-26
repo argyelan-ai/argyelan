@@ -506,7 +506,7 @@ async def test_shutdown_ends_every_exec_and_every_watcher(rig):
         await rig.hub.shutdown()
         assert rig.spawner.alive() == []
         for w in (one, two):
-            while (item := await asyncio.wait_for(w.next(), WAIT)) is not None:
+            while await asyncio.wait_for(w.next(), WAIT) is not None:
                 pass
     async with rig.hub.watching(rig.place) as late:
         assert await asyncio.wait_for(late.next(), WAIT) is None
