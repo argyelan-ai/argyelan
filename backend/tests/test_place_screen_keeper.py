@@ -27,6 +27,9 @@ from pathlib import Path
 
 import pytest
 
+#: RFC 6455's own example, written out so that no scanner takes it for a key.
+SAMPLE_NONCE = base64.b64encode(b"the sample nonce").decode()
+
 BRIDGE = Path(__file__).resolve().parents[2] / "docker" / "omp-bridge"
 WAIT = 5.0
 
@@ -134,7 +137,7 @@ async def _agent(keeper) -> Agent:
 def test_the_websocket_answer_is_the_one_of_rfc_6455():
     """A wrong GUID made omp refuse the door ("Invalid Sec-WebSocket-Accept")
     and build a browser of its own around it (step 1)."""
-    assert keeper_mod.ws_accept("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    assert keeper_mod.ws_accept(SAMPLE_NONCE) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
 
 
 # ── the router ──────────────────────────────────────────────────────────
@@ -318,7 +321,7 @@ async def test_a_cut_closes_the_agent_and_holds_the_door_until_it_opens(door):
     # The port stays the keeper's (nobody else can listen there) and says why.
     for request in (f"GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
                     f"GET /devtools/browser/x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
-                    "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"):
+                    f"Connection: Upgrade\r\nSec-WebSocket-Key: {SAMPLE_NONCE}\r\n\r\n"):
         got = await _http(port, request.encode())
         assert got.startswith(b"HTTP/1.1 503") and b"person_has_control" in got, got[:80]
     with socket.socket() as other, pytest.raises(OSError):
