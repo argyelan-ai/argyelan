@@ -23,12 +23,38 @@ export interface ScreenPointer {
   click: boolean;
 }
 
+export type ScreenRefusedOp = "take" | "done" | "input";
+export type ScreenRefusedReason =
+  | "not_allowed"
+  | "other_has_control"
+  | "no_browser"
+  | "cut_unconfirmed"
+  | "door_taken"
+  | "too_fast"
+  | "failed";
+
+export interface ScreenRefused {
+  op: ScreenRefusedOp;
+  reason: ScreenRefusedReason;
+}
+
 export type ScreenMessage =
   | ({ type: "state" } & ScreenState)
-  | ({ type: "pointer" } & ScreenPointer);
+  | ({ type: "pointer" } & ScreenPointer)
+  | ({ type: "refused" } & ScreenRefused);
 
 const PHASES: readonly ScreenPhase[] = ["off", "starting", "live", "failed"];
 const CONTROLS: readonly ScreenControl[] = ["agent", "you", "other"];
+const REFUSED_OPS: readonly ScreenRefusedOp[] = ["take", "done", "input"];
+const REFUSED_REASONS: readonly ScreenRefusedReason[] = [
+  "not_allowed",
+  "other_has_control",
+  "no_browser",
+  "cut_unconfirmed",
+  "door_taken",
+  "too_fast",
+  "failed",
+];
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -72,6 +98,17 @@ const validPointer = (value: Record<string, unknown>): ScreenPointer | null => {
   return { x, y, click };
 };
 
+const validRefused = (value: Record<string, unknown>): ScreenRefused | null => {
+  if (!exactKeys(value, ["type", "op", "reason"])) return null;
+  const { op, reason } = value;
+  if (typeof op !== "string" || !REFUSED_OPS.includes(op as ScreenRefusedOp)) return null;
+  if (typeof reason !== "string") return null;
+  const known = REFUSED_REASONS.includes(reason as ScreenRefusedReason)
+    ? (reason as ScreenRefusedReason)
+    : "failed";
+  return { op: op as ScreenRefusedOp, reason: known };
+};
+
 export function parseScreenText(raw: string): ScreenMessage | null {
   let parsed: unknown;
   try {
@@ -87,6 +124,10 @@ export function parseScreenText(raw: string): ScreenMessage | null {
   if (parsed.type === "pointer") {
     const pointer = validPointer(parsed);
     return pointer ? { type: "pointer", ...pointer } : null;
+  }
+  if (parsed.type === "refused") {
+    const refused = validRefused(parsed);
+    return refused ? { type: "refused", ...refused } : null;
   }
   return null;
 }
