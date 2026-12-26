@@ -7,6 +7,7 @@ What it can do:
 - Run commands, write and run programs. You need no permission for work on this computer.
 - Install programs with `mc install <package>` (Debian package names, several at once are fine). `apt` and `sudo` do nothing else here. Installed programs stay until the computer is renewed; the person's files always stay.
 - Reach the internet over http and https (`curl`, `git`, `npm`, `pip`). Nothing else leaves it: no ssh, no device in the person's home network.
+- It has 1 GB of memory for all programs together. `free` shows the machine behind it, not this limit: a program that needs more is ended.
 - GitHub works only when the person switches it on for this chat ("…" menu, Computer, GitHub access).
 
 What the person sees:
