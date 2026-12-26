@@ -250,6 +250,10 @@ async def _says(agent: Any) -> frozenset[str]:
     if agent is None or acp_chat_transport.headless_chat_kind(agent) is None:
         return frozenset()
     state = await asyncio.to_thread(acp_chat_transport.read_acp_chat_state, agent)
+    if state is None and place_id_of(agent) is not None:
+        # Before a place's first start no daemon has written its file. It will
+        # run MC's own image, which can both; the send itself asks it live.
+        return frozenset(("messageIds", "opensNow"))
     return frozenset(w for w in ("messageIds", "opensNow") if isinstance(state, dict) and state.get(w) is True)
 
 

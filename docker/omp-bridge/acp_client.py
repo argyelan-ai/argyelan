@@ -257,6 +257,10 @@ def operating_card_path() -> str:
     return os.path.join(home, ".claude", "CARD.md")
 
 
+#: What the agent of a chat's own computer is told about it (Dockerfile).
+PLACE_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "place-prompt.md")
+
+
 def card_prompt_args() -> list[str]:
     """The Operating Card as part of omp's system prompt, for every session
     this process opens — tasks, chats and wake-ups alike.
@@ -271,7 +275,10 @@ def card_prompt_args() -> list[str]:
     Note: an explicit ``--append-system-prompt`` replaces omp's own
     ``APPEND_SYSTEM.md`` discovery; MC ships no such file for fleet agents.
     """
-    path = operating_card_path()
+    # A chat's own computer (ADR-121) has no agent and no card: it is told
+    # what the computer is and can do, by the file the image ships.
+    in_place = os.environ.get("MC_PLACE") == "1"
+    path = PLACE_PROMPT if in_place else operating_card_path()
     try:
         with open(path, encoding="utf-8") as fh:
             usable = bool(fh.read().strip())

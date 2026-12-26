@@ -853,3 +853,24 @@ async def test_a_place_whose_container_ended_waits_for_the_disk_too(rig):
     assert not {"run", "start"} & {c[0] for c in docker.calls[before:]}
     manager._disk = lambda _path: None
     assert (await manager.ensure_on(pid)).status == "ready"
+
+
+def test_a_place_gets_what_every_omp_agent_gets():
+    """A value the fleet has and a place lacks shows only on a real run: the
+    first command waited for a permission nobody could give."""
+    from app.services.compose_renderer import _agent_env_overrides
+
+    fleet = {k: v for k, v in _agent_env_overrides("omp").items() if not v.startswith("${")}
+    assert {"OMP_DRIVER", "OMP_ACP_PERMISSIONS"} <= set(fleet)
+    env = place_env("m")
+    assert {k: env.get(k) for k in fleet} == fleet
+
+
+def test_the_agent_is_told_the_memory_its_place_really_has():
+    """``free`` shows the host's; the limit stands in two files."""
+    from pathlib import Path
+
+    from app.services.place_template import MEMORY_LIMIT_BYTES
+
+    told = Path(__file__).resolve().parents[2] / "docker/omp-bridge/place-prompt.md"
+    assert f"It has {MEMORY_LIMIT_BYTES // 1024**3} GB of memory" in told.read_text(encoding="utf-8")

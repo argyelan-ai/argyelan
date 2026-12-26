@@ -137,6 +137,21 @@ async def _row(chat_id, message_id) -> ChatSentMessage | None:
         return await chat_messages.find(s, chat_id, message_id)
 
 
+def _asks_for_the_place(rig, monkeypatch) -> asyncio.Event:
+    """Set when the next send asks for the place, which it does once its
+    message is stored. Not by reading the row again and again: on SQLite all
+    sessions share one connection, and a reader that closes rolls back what
+    the send has not committed yet."""
+    asks, holding = asyncio.Event(), rig.manager.holding
+
+    def asked(*args, **kw):
+        asks.set()
+        return holding(*args, **kw)
+
+    monkeypatch.setattr(rig.manager, "holding", asked)
+    return asks
+
+
 async def _waiting(rig, mid):
     """The place is full: the message stays with MC."""
     full = places.PLACE_LIMIT
@@ -276,11 +291,9 @@ async def test_a_second_message_during_a_start_is_neither_lost_nor_first(rig, mo
     first, second = str(uuid.uuid4()), str(uuid.uuid4())
     one = asyncio.create_task(rig.send("first", first))
     await starting.wait()
+    asks = _asks_for_the_place(rig, monkeypatch)
     two = asyncio.create_task(rig.send("second", second))
-    for _ in range(200):
-        if await _row(rig.chat.id, second) is not None:
-            break
-        await asyncio.sleep(0.01)
+    await asyncio.wait_for(asks.wait(), 20)
     assert await _row(rig.chat.id, second) is not None, "MC has it while the place starts"
     go_on.set()
     answers = await asyncio.gather(one, two)
@@ -1010,16 +1023,14 @@ async def _post_and_leave(rig, path: str, body: dict, leave: asyncio.Event) -> l
     return said
 
 
-async def test_a_send_given_up_by_its_browser_stops_waiting(rig):
+async def test_a_send_given_up_by_its_browser_stops_waiting(rig, monkeypatch):
     await rig.send("wake up")
+    asks = _asks_for_the_place(rig, monkeypatch)
     mid, leave = str(uuid.uuid4()), asyncio.Event()
     async with rig.manager._locks.place(rig.place):
         call = asyncio.create_task(_post_and_leave(
             rig, f"{rig.url}/messages", {"messageId": mid, "text": "later", "attachments": []}, leave))
-        for _ in range(200):
-            if await _row(rig.chat.id, mid) is not None:
-                break
-            await asyncio.sleep(0.01)
+        await asyncio.wait_for(asks.wait(), 20)
         await asyncio.sleep(0.3)
         assert not call.done(), "it waits for the place"
         leave.set()
@@ -1028,3 +1039,22 @@ async def test_a_send_given_up_by_its_browser_stops_waiting(rig):
         assert (await _row(rig.chat.id, mid)).state is None and rig.daemon.prompts(mid) == []
     await rig.manager.hand_over_waiting()
     assert rig.daemon.prompts(mid) == [mid]
+
+
+async def test_a_chat_whose_computer_never_ran_can_be_written_to(rig):
+    """The view opens a chat only when its program confirms message ids; before
+    the first start nobody has said so. Found on the first real run."""
+    from app.services import chat_place
+
+    chat_place._said.clear()
+    before = (await rig.client.get(f"{rig.url}/entries", headers=rig.auth)).json()["state"]
+    assert before["capabilities"]["messageIds"] is True and before["capabilities"]["open"] is True
+
+
+async def test_what_the_place_itself_said_counts_once_it_ran(rig, monkeypatch):
+    from app.services import acp_chat_transport, chat_place
+
+    chat_place._said.clear()
+    monkeypatch.setattr(acp_chat_transport, "read_acp_chat_state", lambda agent: {"messageIds": False})
+    said = (await rig.client.get(f"{rig.url}/entries", headers=rig.auth)).json()["state"]
+    assert said["capabilities"]["messageIds"] is False
