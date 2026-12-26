@@ -100,6 +100,12 @@ DOWNLOADS = "/downloads"
 #: A file the agent gives a page goes there as a copy (``DOM.setFileInputFiles``,
 #: ``Input.dispatchDragEvent``), never by its own path.
 STAGING = os.path.join(RUN_DIR, "uploads")
+#: Where a file the agent gives a page may come from, judged by the real path
+#: of the opened file: its work folder and the downloads. Owners do not count
+#: there (a bind mount may show every file as the reader's own).
+UPLOAD_ROOTS = ("/workspace", DOWNLOADS)
+#: Also from here, if not `screen`'s (omp copies uploads to a temp folder).
+SHARED_TMP = "/tmp"
 MAX_UPLOAD = 256 * 1024 * 1024
 STAGING_KEEP_S = 3600.0
 #: The agent says ``Person has control`` to nobody: while a person holds the
@@ -142,6 +148,20 @@ def ws_frame(payload: bytes, opcode: int = 1) -> bytes:
     else:
         head += bytes([127]) + struct.pack(">Q", n)
     return head + payload
+
+
+def _fd_path(fd: int) -> str | None:
+    """The real path of an open file: what was opened, not what a path
+    names now."""
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        pass
+    try:  # macOS, for the tests
+        import fcntl
+        return fcntl.fcntl(fd, 50, b"\0" * 1024).split(b"\0", 1)[0].decode()
+    except (OSError, ImportError, AttributeError):
+        return None
 
 
 def _xor(data: bytes, mask: bytes) -> bytes:
@@ -237,6 +257,8 @@ class Keeper:
         self._layout: dict[str, tuple[float, float]] = {}
         self.downloads = DOWNLOADS
         self.staging = STAGING
+        self.upload_roots: tuple[str, ...] = UPLOAD_ROOTS
+        self.shared_tmp = SHARED_TMP
 
     # -- to and from the browser ----------------------------------------
 
@@ -478,16 +500,8 @@ class Keeper:
                 st = os.fstat(fd)
                 if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_UPLOAD:
                     raise CdpError("file_refused: not a file, or too large")
-                if st.st_uid == os.getuid():
-                    real = os.path.realpath(path)
-                    inside = os.path.commonpath([real, os.path.realpath(self.downloads)]) == \
-                        os.path.realpath(self.downloads)
-                    try:
-                        same = os.stat(real)
-                    except OSError:
-                        same = None
-                    if not inside or same is None or (same.st_dev, same.st_ino) != (st.st_dev, st.st_ino):
-                        raise CdpError("file_refused: a file of the screen")
+                if not self._may_give(_fd_path(fd), st):
+                    raise CdpError("file_refused: only files of the work folder, the downloads or the agent's temp")
                 target = os.path.join(folder, name)
                 with os.fdopen(os.dup(fd), "rb") as src, open(target, "xb") as dst:
                     copied = 0
@@ -500,6 +514,19 @@ class Keeper:
             finally:
                 os.close(fd)
         return out
+
+    def _may_give(self, real: str | None, st: os.stat_result) -> bool:
+        """``real``: the path of the file as opened (links resolved, no race)."""
+        if real is None:
+            return False
+
+        def inside(root: str) -> bool:
+            root = os.path.realpath(root)
+            return os.path.commonpath([real, root]) == root
+
+        if any(inside(r) for r in self.upload_roots):
+            return True
+        return inside(self.shared_tmp) and st.st_uid != os.getuid()
 
     def _intercept(self, client: Client, method: str, params: dict, session: str | None = None):
         """None: pass on. Else a coroutine function whose result is the answer."""

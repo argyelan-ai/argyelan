@@ -607,7 +607,7 @@ def test_the_helper_grabs_at_most_five_pictures_a_second_and_only_changes():
 def test_the_image_has_the_screen_user_and_only_it_may_run_the_browser():
     text = " ".join((BRIDGE / "Dockerfile").read_text().split(" "))
     flat = " ".join(text.split())
-    for piece in ("xvfb", "chromium", "fonts-noto-color-emoji", "ffmpeg", "useradd",
+    for piece in ("xvfb", "chromium", "fonts-noto-color-emoji", "fonts-wqy-microhei", "ffmpeg", "useradd",
                   "dpkg-statoverride", "/usr/lib/chromium/chromium", "/usr/bin/Xvfb",
                   "place_screen_keeper.py /usr/local/bin/place-screen-keeper",
                   "place_screen.py /usr/local/bin/place-screen", "/run/place-screen"):
@@ -729,21 +729,29 @@ async def test_every_download_goes_to_the_one_folder(browser, download):
 
 @pytest.fixture
 async def files(browser, tmp_path, monkeypatch):
-    """`screen` here is the test's own user: a file it owns is screen's."""
+    """`screen` here is the test's own user. Files count by where they really
+    are (a bind mount shows every file as the reader's own), and in the
+    shared temp folder by their owner."""
     keeper, fake = browser
-    downloads = tmp_path / "downloads"
-    downloads.mkdir()
-    staging = tmp_path / "staging"
+    root = tmp_path.resolve()
+    workspace, downloads, tmp, run = (root / n for n in ("workspace", "downloads", "tmp", "run"))
+    for d in (workspace, downloads, tmp, run):
+        d.mkdir()
     monkeypatch.setattr(keeper, "downloads", str(downloads))
-    monkeypatch.setattr(keeper, "staging", str(staging))
-    secret = tmp_path / "xauthority"
+    monkeypatch.setattr(keeper, "staging", str(root / "staging"))
+    monkeypatch.setattr(keeper, "upload_roots", (str(workspace), str(downloads)))
+    monkeypatch.setattr(keeper, "shared_tmp", str(tmp))
+    secret = run / "xauthority"
     secret.write_bytes(b"cookie")
-    link = tmp_path / "innocent.txt"
-    link.symlink_to(secret)
-    got = downloads / "report.pdf"
-    got.write_bytes(b"%PDF-1.4 report")
-    return keeper, fake, {"screens_own": str(secret), "link_to_it": str(link), "a_download": str(got),
-                          "foreign": "/etc/hosts", "missing": str(tmp_path / "nothing")}
+    (workspace / "innocent.txt").symlink_to(secret)
+    (workspace / "notes.txt").write_text("the agent's own notes")
+    (downloads / "report.pdf").write_bytes(b"%PDF-1.4 report")
+    (tmp / "screens-temp").write_bytes(b"browser temp")
+    return keeper, fake, {
+        "screens_own": str(secret), "link_to_it": str(workspace / "innocent.txt"),
+        "screens_temp_file": str(tmp / "screens-temp"), "outside": "/etc/hosts",
+        "missing": str(workspace / "nothing"),
+        "work_file": str(workspace / "notes.txt"), "a_download": str(downloads / "report.pdf")}
 
 
 @pytest.fixture(params=["DOM.setFileInputFiles", "Input.dispatchDragEvent"])
@@ -762,7 +770,7 @@ def _files_sent(fake, method: str) -> list[str]:
     return params["files"] if method == "DOM.setFileInputFiles" else params["data"]["files"]
 
 
-@pytest.mark.parametrize("which", ["screens_own", "link_to_it", "missing"])
+@pytest.mark.parametrize("which", ["screens_own", "link_to_it", "screens_temp_file", "outside", "missing"])
 async def test_a_file_of_screen_is_never_given_to_a_page(files, file_method, which):
     keeper, fake, paths = files
     a = await _agent(keeper)
@@ -772,7 +780,7 @@ async def test_a_file_of_screen_is_never_given_to_a_page(files, file_method, whi
     assert not any(m["method"] == file_method for m in fake.seen)
 
 
-@pytest.mark.parametrize("which", ["a_download", "foreign"])
+@pytest.mark.parametrize("which", ["a_download", "work_file"])
 async def test_the_agents_own_files_and_downloads_go_as_a_copy(files, file_method, which):
     keeper, fake, paths = files
     a = await _agent(keeper)
@@ -816,8 +824,10 @@ def test_a_policy_of_root_holds_the_same_lines_in_the_browsers_own_ui():
     assert policy["DownloadDirectory"] == keeper_mod.DOWNLOADS
     assert policy["PromptForDownloadLocation"] is False
     assert policy["AllowFileSelectionDialogs"] is False
-    assert policy["DeveloperToolsAvailability"] == 2
-    for blocked in ("file://*", "chrome://*"):
+    # Not DeveloperToolsAvailability 2: it forbids CDP attaching to a page too
+    # ("Not allowed", measured), which is how the agent works. Its pages are blocked instead.
+    assert policy.get("DeveloperToolsAvailability", 0) != 2
+    for blocked in ("file://*", "chrome://*", "devtools://*"):
         assert blocked in policy["URLBlocklist"]
     text = " ".join((BRIDGE / "Dockerfile").read_text().split())
     assert "place-screen-policy.json /etc/chromium/policies/managed/place-screen.json" in text

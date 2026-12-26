@@ -66,6 +66,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         fonts-dejavu-core \
         fonts-liberation \
         fonts-noto-color-emoji \
+        # Chinese, Japanese and Korean in one small font (5 MB; noto-cjk is 91 MB)
+        fonts-wqy-microhei \
     # github CLI (not in default Debian repos) via the official apt source
     && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
         -o /usr/share/keyrings/githubcli-archive-keyring.gpg \
