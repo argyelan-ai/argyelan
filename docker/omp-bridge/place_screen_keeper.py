@@ -123,6 +123,10 @@ _ALLOW_BESIDE = "place-screen-allowed-methods.txt"
 #: (one that does not read must not grow the keeper until the memory killer
 #: comes).
 MAX_CLIENT_QUEUE = 32 * 1024 * 1024
+#: The same for all agent connections together, and how many there may be:
+#: many connections that do not read would otherwise grow the keeper all the same.
+MAX_AGENT_QUEUE = 64 * 1024 * 1024
+MAX_AGENT_CONNECTIONS = 16
 #: Calls of one connection the browser has not answered yet. At the limit the
 #: keeper reads no more from that connection until answers come: a flood waits
 #: in the agent's own socket, not in the keeper or the browser (one connection
@@ -161,16 +165,31 @@ def browsers_own(info: Any) -> bool:
             and str(info.get("url", "")).startswith(_NOT_TABS))
 
 
-def load_allowed(path) -> frozenset:
-    """The allow-list; without it nothing passes."""
+def load_list(path) -> tuple[frozenset, dict[str, frozenset]]:
+    """The allow-list and, for the methods that say so (``Method: a b``),
+    the only parameters that pass. Without the file nothing passes."""
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
     except OSError:
         logger.error("allow_list_missing path=%s", path)
-        return frozenset()
-    names = (line.split("#", 1)[0].strip() for line in lines)
-    return frozenset(n for n in names if n)
+        return frozenset(), {}
+    methods, params = set(), {}
+    for line in lines:
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        name, colon, rest = line.partition(":")
+        name = name.strip()
+        methods.add(name)
+        if colon:
+            params[name] = frozenset(rest.split())
+    return frozenset(methods), params
+
+
+def load_allowed(path) -> frozenset:
+    """The allow-list; without it nothing passes."""
+    return load_list(path)[0]
 
 
 def _allow_file() -> str:
@@ -298,6 +317,7 @@ class Client:
         self.sessions: set[str] = set()
         self.closed = False
         self.queued = 0  # bytes not yet written to it
+        self.transport_gone = False  # its socket was aborted after the close
         self.in_flight = 0  # calls passed to the browser, not answered yet
         self.room = asyncio.Event()
         self.room.set()
@@ -325,9 +345,13 @@ class Keeper:
     :meth:`from_browser` is fed every message Chromium sends."""
 
     def __init__(self, *, max_tabs: int = MAX_TABS, width: int = WIDTH, height: int = HEIGHT,
-                 allowed: frozenset | None = None) -> None:
+                 allowed: frozenset | None = None, params: dict[str, frozenset] | None = None) -> None:
         self.max_tabs, self.width, self.height = max_tabs, width, height
-        self.allowed = load_allowed(_allow_file()) if allowed is None else allowed
+        if allowed is None:
+            allowed, listed = load_list(_allow_file())
+            params = listed if params is None else params
+        self.allowed = allowed
+        self.params: dict[str, frozenset] = params or {}
         self._said: set[str] = set()  # refusals already in the log
         self._session_target: dict[str, str] = {}
         self._leaving: set[str] = set()  # told to detach, not confirmed yet
@@ -341,6 +365,8 @@ class Keeper:
         self.front: str | None = None  # the tab last opened, shown or changed
         self.door_open = True
         self.door_taken = False
+        self.cut_failed = False  # the last cut was not confirmed: nobody may be let in
+        self.agent_queued = 0  # bytes waiting for all agent connections together
         self.display: int | None = None
         self.screen = "off"
         self.reason: str | None = NO_PAGE
@@ -587,6 +613,14 @@ class Keeper:
         connection, or open a way around the keeper (ADR-122 §2)."""
         if method not in self.allowed:
             raise self._refuse(method, "not_allowed")
+        known = self.params.get(method)
+        if known is not None and not set(params) <= known:
+            for name in sorted(set(params) - known)[:16]:
+                key = f"{method} {name}"
+                if key not in self._said and len(self._said) < 4096:
+                    self._said.add(key)
+                    logger.warning("param_dropped method=%s param=%s", method, name[:64])
+            params = {k: v for k, v in params.items() if k in known}
         if method in _FLAT and params.get("flatten") is not True:
             raise self._refuse(method, "only with flatten true")
         if "sessionId" in params and params["sessionId"] not in client.sessions:
@@ -791,11 +825,35 @@ class Keeper:
         waits += [asyncio.get_running_loop().create_task(self._detach(s)) for s in again]
         if waits:
             await asyncio.wait(waits, timeout=DETACH_WAIT_S + 1.0)
+        strays = await self._close_strays()
+        self.cut_failed = bool(self._leaving) or strays is False
         self._changed()
-        if self._leaving:
-            logger.error("cut_unconfirmed sessions=%d", len(self._leaving))
+        if self.cut_failed:
+            logger.error("cut_unconfirmed sessions=%d strays=%s", len(self._leaving), strays)
             raise CdpError(CUT_UNCONFIRMED)
         return len(agents)
+
+    async def _close_strays(self) -> int | bool:
+        """Every page that is no tab in the strip (a hidden one, kept alive by
+        a tab target without a place in the strip) is closed: it would live on
+        unseen while the person has control. Chromium's own popup stays.
+        False: the browser did not say what it has."""
+        if self.transport is None:
+            return 0
+        try:
+            got = await self.call("Target.getTargets", {"filter": [{}]}, timeout=DETACH_WAIT_S)
+        except (CdpError, asyncio.TimeoutError, OSError):
+            return False
+        strays = [i["targetId"] for i in got.get("targetInfos") or []
+                  if isinstance(i, dict) and isinstance(i.get("targetId"), str) and not browsers_own(i)
+                  and (i.get("type") == "other"
+                       or (i.get("type") == "tab" and "tabStripIndex" not in (i.get("embedderData") or {})))]
+        for target in strays:
+            with contextlib.suppress(CdpError, asyncio.TimeoutError, OSError):
+                await self.call("Target.closeTarget", {"targetId": target}, timeout=DETACH_WAIT_S)
+        if strays:
+            logger.warning("strays_closed n=%d", len(strays))
+        return len(strays)
 
     # -- the pointer --------------------------------------------------------
 
@@ -839,8 +897,18 @@ class Keeper:
         live = self.screen == "live"
         return {"type": "state", "screen": self.screen, "reason": self.reason,
                 "width": self.width if live else None, "height": self.height if live else None,
-                "page": page, "door": "taken" if self.door_taken else "open" if self.door_open else "closed",
+                "page": page, "door": self.door_state(),
                 "tabs": self.tab_count(), "display": self.display if live else None}
+
+    def door_state(self) -> str:
+        if self.door_taken:
+            return "taken"
+        if self.door_open:
+            return "open"
+        return "cut_failed" if self.cut_failed else "closed"
+
+    def open_door(self) -> None:
+        self.door_open, self.cut_failed = True, False
 
     def tell(self, msg: dict) -> None:
         for watcher in list(self.watchers):
@@ -1160,7 +1228,7 @@ class Door:
 
     async def open(self) -> None:
         await self.bind()
-        self.keeper.door_open = True
+        self.keeper.open_door()
         self.keeper.set_screen(self.keeper.screen, self.keeper.reason)
 
     async def cut(self) -> int:
@@ -1307,20 +1375,43 @@ class Door:
         if not self.keeper.door_open:
             await self._http(writer, 503, "application/json", json.dumps({"error": PERSON_HAS_CONTROL}).encode())
             return
+        if sum(1 for c in self.keeper.clients if c.kind == "agent") >= MAX_AGENT_CONNECTIONS:
+            await self._http(writer, 503, "application/json", json.dumps({"error": "too_many_connections"}).encode())
+            return
         out: asyncio.Queue = asyncio.Queue()
+        keeper = self.keeper
+
+        def count(n: int) -> None:
+            client.queued += n
+            keeper.agent_queued += n
 
         def send(msg: dict) -> None:
             data = ws_frame(json.dumps(msg, separators=(",", ":")).encode())
-            client.queued += len(data)
-            if client.queued > MAX_CLIENT_QUEUE:  # it does not read: closed, before the keeper grows
-                logger.warning("client_not_reading queued=%d", client.queued)
-                self.keeper.close_client(client)
-                with contextlib.suppress(Exception):
-                    writer.transport.abort()
+            count(len(data))
+            if client.queued > MAX_CLIENT_QUEUE or keeper.agent_queued > MAX_AGENT_QUEUE:
+                # it does not read: closed, before the keeper grows
+                logger.warning("client_not_reading queued=%d all=%d", client.queued, keeper.agent_queued)
+                count(-len(data))
+                keeper.close_client(client)
                 return
             out.put_nowait(data)
 
-        client = Client(self.keeper, send, lambda: out.put_nowait(None))
+        def close() -> None:
+            # nothing of a closed connection stays queued; its close frame gets a
+            # short grace, then a peer that does not read loses its socket
+            while not out.empty():
+                left = out.get_nowait()
+                if left is not None:
+                    count(-len(left))
+            out.put_nowait(None)
+            asyncio.get_running_loop().call_later(CLOSE_GRACE_S * 2, abort)
+
+        def abort() -> None:
+            if not client.transport_gone:
+                client.transport_gone = True
+                writer.transport.abort()
+
+        client = Client(self.keeper, send, close)
         try:
             await self.keeper.open_client(client, page)
         except (CdpError, asyncio.TimeoutError) as exc:
@@ -1340,9 +1431,11 @@ class Door:
                         writer.write(ws_frame(struct.pack(">H", 1001), 8))
                         await writer.drain()
                     return
-                writer.write(msg)
-                await writer.drain()
-                client.queued -= len(msg)
+                try:
+                    writer.write(msg)
+                    await writer.drain()
+                finally:  # written, or the socket is gone: no longer waiting either way
+                    count(-len(msg))
 
         sender = asyncio.get_running_loop().create_task(pump())
         try:

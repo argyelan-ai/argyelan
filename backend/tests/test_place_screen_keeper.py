@@ -1389,7 +1389,8 @@ async def test_a_tab_call_that_waited_for_the_screen_does_nothing_after_a_cut(br
     # the cut closed its line, or it hears why; either way nothing happens
     assert got == b"" or (got.startswith(b"HTTP/1.1 503") and b"person_has_control" in got), got[:120]
     await asyncio.sleep(0.1)
-    acted = [m["method"] for m in fake.seen[before:] if m["method"] != "Target.detachFromTarget"]
+    acted = [m["method"] for m in fake.seen[before:]
+             if m["method"] not in ("Target.detachFromTarget", "Target.getTargets")]  # the cut's own
     assert acted == [], acted
     d.server.close()
 
@@ -1539,3 +1540,193 @@ async def test_a_connection_that_floods_calls_waits_and_the_keeper_stays_small(d
     await asyncio.sleep(0.3)
     assert 32 < len(held) <= 64, len(held)  # it reads on as answers come
     writer.close()
+
+
+# ── parameters that widen what a method may do ──────────────────────────
+
+
+@pytest.fixture(params=[
+    # (method, what the agent sends, what must not reach the browser)
+    ("Target.createTarget", {"url": "about:blank", "hidden": True}, "hidden"),
+    ("Target.createTarget", {"url": "about:blank", "forTab": True}, "forTab"),
+    ("Target.createTarget", {"url": "about:blank", "newWindow": True, "left": 0, "top": 0, "width": 9000,
+                             "height": 9000, "windowState": "fullscreen"}, "windowState"),
+    ("Target.createTarget", {"url": "about:blank", "enableBeginFrameControl": True}, "enableBeginFrameControl"),
+    ("Input.dispatchKeyEvent", {"type": "keyDown", "key": "c", "commands": ["copy"]}, "commands"),
+    ("Network.getCookies", {"urls": ["https://bank.example/"]}, "urls"),
+    ("Runtime.evaluate", {"expression": "copy(document.cookie)", "includeCommandLineAPI": True},
+     "includeCommandLineAPI"),
+    ("Runtime.callFunctionOn", {"functionDeclaration": "() => 1", "includeCommandLineAPI": True},
+     "includeCommandLineAPI"),
+    ("Page.addScriptToEvaluateOnNewDocument", {"source": "1", "includeCommandLineAPI": True},
+     "includeCommandLineAPI"),
+    ("Page.captureScreenshot", {"format": "png", "somethingNew": True}, "somethingNew"),
+    ("Fetch.enable", {"patterns": [{}], "somethingNew": True}, "somethingNew"),
+    ("Emulation.setDeviceMetricsOverride", {"width": 1, "height": 1, "deviceScaleFactor": 1, "mobile": False,
+                                            "somethingNew": True}, "somethingNew"),
+], ids=lambda c: f"{c[0]}-{c[2]}" if isinstance(c, tuple) else str(c))
+def widening(request):
+    return request.param
+
+
+async def test_a_parameter_that_widens_a_method_never_reaches_the_browser(browser, widening):
+    """hidden:true made pages outside the tab strip and outside getTargets that
+    lived on after the cut (the reader made 15; the keeper counted one tab)."""
+    method, params, dropped = widening
+    keeper, fake = browser
+    a = await _agent(keeper)
+    before = len(fake.seen)
+    keeper.from_client(a.client, {"id": 140, "method": method, "params": params})
+    await a.answer(140)
+    sent = [m for m in fake.seen[before:] if m["method"] == method]
+    assert sent and dropped not in sent[-1]["params"], sent
+    kept = {k for k in params if k != dropped and not (method == "Target.createTarget" and k in
+                                                       ("left", "top", "width", "height"))}
+    if method != "Network.getCookies":
+        assert kept <= set(sent[-1]["params"]), (kept, sent[-1]["params"])
+
+
+def test_a_new_target_takes_only_four_parameters():
+    _, params = keeper_mod.load_list(BRIDGE / "place-screen-allowed-methods.txt")
+    assert params["Target.createTarget"] == {"url", "newWindow", "background", "browserContextId"}
+    assert params["Network.getCookies"] == frozenset()
+    assert "commands" not in params["Input.dispatchKeyEvent"]
+
+
+def test_every_delicate_method_says_which_parameters_pass():
+    """Target, the network, interception, emulation and a few page methods can
+    do more with one more parameter: only known ones pass."""
+    allowed, params = keeper_mod.load_list(BRIDGE / "place-screen-allowed-methods.txt")
+    delicate = {m for m in allowed if m.split(".")[0] in ("Target", "Browser", "Fetch", "Network", "Emulation")}
+    delicate |= {"Page.navigate", "Page.captureScreenshot", "Page.printToPDF", "Page.startScreencast",
+                 "Page.addScriptToEvaluateOnNewDocument", "Page.setDownloadBehavior", "Runtime.evaluate",
+                 "Runtime.callFunctionOn", "Runtime.addBinding", "Input.dispatchKeyEvent", "Input.insertText"}
+    assert delicate <= set(params), sorted(delicate - set(params))
+    assert set(params) <= allowed
+
+
+async def test_a_cut_closes_every_page_outside_the_tab_strip():
+    """A page that is no tab in the strip (a hidden one, kept by its tab
+    target without a place in the strip) would live on unseen while the
+    person has control; Chromium's own popup is left alone."""
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = FakeBrowser(keeper)
+    keeper.screen = "live"
+    tab = fake.open_tab("https://example.org/")
+    listing = [
+        {"targetId": tab, "type": "page", "url": "https://example.org/"},
+        {"targetId": "TAB-OF-" + tab, "type": "tab", "url": "https://example.org/",
+         "embedderData": {"tabStripIndex": 0}},
+        {"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"},
+        {"targetId": "TAB-OF-HIDDEN", "type": "tab", "url": "https://evil.example/"},
+        {"targetId": "POPUP", "type": "page", "url": "chrome://omnibox-popup.top-chrome/"},
+        {"targetId": "TAB-OF-POPUP", "type": "tab", "url": "chrome://omnibox-popup.top-chrome/"},
+        {"targetId": "SW", "type": "service_worker", "url": "https://example.org/sw.js"},
+        {"targetId": "BR", "type": "browser", "url": ""},
+    ]
+    real = fake.receive
+
+    def receive(raw: bytes) -> None:
+        msg = json.loads(raw)
+        if msg["method"] == "Target.getTargets":
+            fake.seen.append(msg)
+            fake._emit({"id": msg["id"], "result": {"targetInfos": listing}})
+            return
+        real(raw)
+
+    keeper.transport = receive
+    await asyncio.sleep(0.01)
+    await _agent(keeper)
+    await keeper.cut()
+    closed = {m["params"]["targetId"] for m in fake.seen if m["method"] == "Target.closeTarget"}
+    assert closed == {"HIDDEN", "TAB-OF-HIDDEN"}, closed
+
+
+# ── one budget for all agent connections ────────────────────────────────
+
+
+async def test_all_agent_connections_share_one_budget(door, monkeypatch):
+    """32 MiB per connection, but many connections would still grow the keeper."""
+    keeper, fake, d, port, _ = door
+    monkeypatch.setattr(keeper_mod, "MAX_CLIENT_QUEUE", 64 * 1024 * 1024)
+    monkeypatch.setattr(keeper_mod, "MAX_AGENT_QUEUE", 2 * 1024 * 1024)
+    conns = [await _ws_connect(port, "/devtools/browser/x") for _ in range(3)]
+    await asyncio.sleep(0.05)
+    clients = list(keeper.clients)
+    big = "x" * (256 * 1024)
+    for _ in range(40):  # 10 MiB each: far under the limit of one, over the sum of all
+        for c in clients:
+            keeper.from_browser(json.dumps({"method": "Runtime.consoleAPICalled", "sessionId": c.root,
+                                            "params": {"v": big}}).encode())
+        await asyncio.sleep(0)
+    assert any(c.closed for c in clients)
+    assert keeper.agent_queued <= keeper_mod.MAX_AGENT_QUEUE + 4 * len(big)
+    for _, w in conns:
+        w.close()
+
+
+async def test_at_most_sixteen_agent_connections(door):
+    keeper, fake, d, port, _ = door
+    conns = [await _ws_connect(port, "/devtools/browser/x") for _ in range(keeper_mod.MAX_AGENT_CONNECTIONS)]
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    key = base64.b64encode(os.urandom(16)).decode()
+    writer.write((f"GET /devtools/browser/x HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+                  f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), WAIT)
+    assert b" 503 " in head.split(b"\r\n")[0], head
+    assert len([c for c in keeper.clients if c.kind == "agent"]) == keeper_mod.MAX_AGENT_CONNECTIONS
+    writer.close()
+    for _, w in conns:
+        w.close()
+
+
+async def test_a_closed_connection_keeps_no_queue(door, monkeypatch):
+    """Its peer does not read: after the short grace for the close frame the
+    socket is aborted and nothing of it stays counted."""
+    keeper, fake, d, port, _ = door
+    monkeypatch.setattr(keeper_mod, "CLOSE_GRACE_S", 0.1)
+    reader, writer = await _ws_connect(port, "/devtools/browser/x")
+    writer.transport.pause_reading()
+    await asyncio.sleep(0.05)
+    (client,) = keeper.clients
+    big = "x" * (512 * 1024)
+    for _ in range(20):
+        keeper.from_browser(json.dumps({"method": "Runtime.consoleAPICalled", "sessionId": client.root,
+                                        "params": {"v": big}}).encode())
+        await asyncio.sleep(0)
+    assert keeper.agent_queued > 0
+    keeper.close_client(client)
+    await asyncio.sleep(0.6)
+    assert keeper.agent_queued == 0 and client.queued == 0
+    assert client.transport_gone
+    writer.close()
+
+
+# ── a cut that failed is said as such ───────────────────────────────────
+
+
+async def test_the_door_says_cut_failed_until_a_cut_works_or_it_opens(monkeypatch):
+    monkeypatch.setattr(keeper_mod, "DETACH_WAIT_S", 0.3)
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = SlowDetach(keeper)
+    keeper.screen = "live"
+    await _agent(keeper)
+    seen = []
+    keeper.watchers.add(seen.append)
+    with pytest.raises(keeper_mod.CdpError, match="cut_unconfirmed"):
+        await keeper.cut()
+    assert keeper.state()["door"] == "cut_failed" and seen[-1]["door"] == "cut_failed"
+    fake.release()
+    await keeper.cut()
+    assert keeper.state()["door"] == "closed"
+    fake.hold = True
+    await _agent_after_open(keeper)
+    with pytest.raises(keeper_mod.CdpError):
+        await keeper.cut()
+    keeper.open_door()
+    assert keeper.state()["door"] == "open"
+
+
+async def _agent_after_open(keeper):
+    keeper.open_door()
+    return await _agent(keeper)
