@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """place-screen-keeper — the owner of a place's screen (ADR-122 §2).
 
 MC starts it as user ``screen`` (``docker exec -d -u screen <place>
@@ -47,6 +47,7 @@ import os
 import pwd
 import secrets
 import signal
+import stat
 import struct
 import sys
 import time
@@ -76,7 +77,11 @@ RESTART_S = (0.5, 1.0, 2.0, 5.0, 10.0)
 #: until the next request.
 RESTART_MAX = 6
 RESTART_WINDOW_S = 120.0
-MAX_WS_MESSAGE = 64 * 1024 * 1024
+#: One CDP message from the browser (a screenshot of a long page is big).
+MAX_BROWSER_MESSAGE = 64 * 1024 * 1024
+#: One message from an agent connection: commands, scripts and the like. A
+#: file goes by path, never in a message, so this is far above real use.
+MAX_CLIENT_MESSAGE = 16 * 1024 * 1024
 MAX_HTTP_HEAD = 16 * 1024
 MAX_CONTROL_LINE = 64 * 1024
 #: A watcher that reads slower than this falls behind: its messages are
@@ -85,6 +90,26 @@ MAX_WATCH_BUFFER = 256 * 1024
 CLOSE_GRACE_S = 0.2
 #: No browser runs: it starts only for the agent (ADR-122 §2).
 NO_PAGE = "no_page"
+#: The X display's folder. The image gives it to `screen` alone (0700): no
+#: other user can even reach the socket, the cookie is the second lock.
+X11_DIR = "/tmp/.X11-unix"
+#: Every download goes here, whatever path the agent names. The image makes
+#: it `screen`'s, group `agent`, 2750: the agent reads what came, writes
+#: nothing; `screen` writes nowhere else on the agent's word.
+DOWNLOADS = "/downloads"
+#: A file the agent gives a page goes there as a copy (``DOM.setFileInputFiles``,
+#: ``Input.dispatchDragEvent``), never by its own path.
+STAGING = os.path.join(RUN_DIR, "uploads")
+MAX_UPLOAD = 256 * 1024 * 1024
+STAGING_KEEP_S = 3600.0
+#: The agent says ``Person has control`` to nobody: while a person holds the
+#: screen the door stays bound and answers this.
+PERSON_HAS_CONTROL = "person_has_control"
+#: Calls that read files of `screen`, install or start something: never.
+_REFUSED_PREFIXES = ("Extensions.", "PWA.")
+_REFUSED = frozenset({"Page.handleFileChooser"})
+_DOWNLOAD_METHODS = frozenset({"Browser.setDownloadBehavior", "Page.setDownloadBehavior"})
+_FILE_METHODS = frozenset({"DOM.setFileInputFiles", "Input.dispatchDragEvent"})
 _WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 #: Not counted as tabs: Chromium's own pages behind its UI.
 _NOT_TABS = ("chrome://omnibox-popup", "chrome-untrusted://", "devtools://")
@@ -119,6 +144,16 @@ def ws_frame(payload: bytes, opcode: int = 1) -> bytes:
     return head + payload
 
 
+def _xor(data: bytes, mask: bytes) -> bytes:
+    """Unmask in one go: byte by byte a big message held the keeper (and
+    every watcher) for seconds."""
+    n = len(data)
+    if not n:
+        return b""
+    key = (mask * (n // 4 + 1))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big")
+
+
 async def ws_read(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bytes | None:
     """One whole message from a client; None at a close or a broken frame."""
     parts: list[bytes] = []
@@ -134,14 +169,12 @@ async def ws_read(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
                 n = struct.unpack(">H", await reader.readexactly(2))[0]
             elif n == 127:
                 n = struct.unpack(">Q", await reader.readexactly(8))[0]
-            if not masked or size + n > MAX_WS_MESSAGE:
+            if not masked or size + n > MAX_CLIENT_MESSAGE:
                 return None  # a client must mask; too big is broken
             mask = await reader.readexactly(4)
-            data = bytearray(await reader.readexactly(n))
+            data = _xor(await reader.readexactly(n), mask)
         except (asyncio.IncompleteReadError, ConnectionError):
             return None
-        for i in range(n):
-            data[i] ^= mask[i & 3]
         if opcode == 8:
             return None
         if opcode == 9:
@@ -202,6 +235,8 @@ class Keeper:
         self.product = ""
         self.watchers: set[Callable[[dict], None]] = set()
         self._layout: dict[str, tuple[float, float]] = {}
+        self.downloads = DOWNLOADS
+        self.staging = STAGING
 
     # -- to and from the browser ----------------------------------------
 
@@ -367,7 +402,14 @@ class Keeper:
             client.send({"id": their_id, "error": {"code": -32001, "message": "Session with given id not found."},
                          **({"sessionId": session} if isinstance(session, str) else {})})
             return
-        reply = self._intercept(client, method, params)
+        try:
+            params = self._checked(method, params)
+        except CdpError as exc:
+            logger.warning("call_refused method=%s reason=%s", method, str(exc).split(":")[0])
+            out = {"id": their_id, "error": {"code": exc.code, "message": str(exc)}}
+            client.send({**out, **({"sessionId": session} if session else {})})
+            return
+        reply = self._intercept(client, method, params, session)
         if reply is not None:
             asyncio.get_running_loop().create_task(self._answer_here(client, their_id, session, reply))
             return
@@ -390,8 +432,89 @@ class Keeper:
         if method == "Input.dispatchMouseEvent" and session:
             asyncio.get_running_loop().create_task(self._pointer(session, params))
 
-    def _intercept(self, client: Client, method: str, params: dict):
+    def _checked(self, method: str, params: dict) -> dict:
+        """What may pass at all: the browser does what it is told as
+        `screen`, so no call may make it read or write as `screen` on the
+        agent's word (ADR-122 §2)."""
+        if method in _REFUSED or method.startswith(_REFUSED_PREFIXES):
+            raise CdpError(f"refused: {method} is not available here")
+        if method == "Network.loadNetworkResource":
+            url = str(params.get("url", ""))
+            if not url.lower().startswith(("http://", "https://")):
+                raise CdpError("refused: only http and https")
+        if method in _DOWNLOAD_METHODS:
+            params = dict(params)
+            if params.get("behavior") in ("allow", "allowAndName", "default"):
+                params["downloadPath"] = self.downloads
+            else:
+                params.pop("downloadPath", None)
+        return params
+
+    def _stage(self, paths: Any) -> list[str]:
+        """Copies of the files the agent names, in a folder of `screen`'s own.
+        A file of `screen` passes only from the downloads folder: the check
+        is made on the open file, so a link switched in between gains nothing."""
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths) or len(paths) > 32:
+            raise CdpError("file_refused: a list of paths")
+        os.makedirs(self.staging, mode=0o700, exist_ok=True)
+        now = time.time()
+        for old in os.listdir(self.staging):
+            with contextlib.suppress(OSError):
+                full = os.path.join(self.staging, old)
+                if now - os.lstat(full).st_mtime > STAGING_KEEP_S:
+                    for f in os.listdir(full):
+                        os.unlink(os.path.join(full, f))
+                    os.rmdir(full)
+        folder = os.path.join(self.staging, secrets.token_hex(8))
+        os.mkdir(folder, 0o700)
+        out = []
+        for path in paths:
+            name = os.path.basename(path) or "file"
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                raise CdpError("file_refused: not readable") from None
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_UPLOAD:
+                    raise CdpError("file_refused: not a file, or too large")
+                if st.st_uid == os.getuid():
+                    real = os.path.realpath(path)
+                    inside = os.path.commonpath([real, os.path.realpath(self.downloads)]) == \
+                        os.path.realpath(self.downloads)
+                    try:
+                        same = os.stat(real)
+                    except OSError:
+                        same = None
+                    if not inside or same is None or (same.st_dev, same.st_ino) != (st.st_dev, st.st_ino):
+                        raise CdpError("file_refused: a file of the screen")
+                target = os.path.join(folder, name)
+                with os.fdopen(os.dup(fd), "rb") as src, open(target, "xb") as dst:
+                    copied = 0
+                    while chunk := src.read(1024 * 1024):
+                        copied += len(chunk)
+                        if copied > MAX_UPLOAD:
+                            raise CdpError("file_refused: too large")
+                        dst.write(chunk)
+                out.append(target)
+            finally:
+                os.close(fd)
+        return out
+
+    def _intercept(self, client: Client, method: str, params: dict, session: str | None = None):
         """None: pass on. Else a coroutine function whose result is the answer."""
+        if method in _FILE_METHODS:
+            async def give() -> dict:
+                p = dict(params)
+                if method == "DOM.setFileInputFiles":
+                    p["files"] = await asyncio.to_thread(self._stage, p.get("files"))
+                else:
+                    data = dict(p.get("data") or {})
+                    if data.get("files"):
+                        data["files"] = await asyncio.to_thread(self._stage, data["files"])
+                    p["data"] = data
+                return await self.call(method, p, session=session or client.root)
+            return give
         if method == "Browser.close":
             async def keep() -> dict:
                 return {}
@@ -565,9 +688,11 @@ class Screen:
     again whenever it ends."""
 
     def __init__(self, keeper: Keeper, *, run_dir: str = RUN_DIR, display: int = DISPLAY_NUMBER,
-                 xvfb: str = XVFB, chromium: str = CHROMIUM, proxy: str = PROXY) -> None:
+                 xvfb: str = XVFB, chromium: str = CHROMIUM, proxy: str = PROXY,
+                 x11_dir: str = X11_DIR) -> None:
         self.keeper, self.run_dir, self.display = keeper, run_dir, display
         self.xvfb_bin, self.chromium_bin, self.proxy = xvfb, chromium, proxy
+        self.x11_dir = x11_dir
         self.xvfb: asyncio.subprocess.Process | None = None
         self.browser: asyncio.subprocess.Process | None = None
         self._starting: asyncio.Task | None = None
@@ -627,7 +752,13 @@ class Screen:
     async def _start_display(self) -> None:
         if self.xvfb is not None and self.xvfb.returncode is None:
             return
-        sock = f"/tmp/.X11-unix/X{self.display}"
+        try:
+            folder = os.lstat(self.x11_dir)
+        except FileNotFoundError:
+            raise CdpError("display_open") from None
+        if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.getuid() or folder.st_mode & 0o077:
+            raise CdpError("display_open")  # others could reach the socket: never start there
+        sock = os.path.join(self.x11_dir, f"X{self.display}")
         with contextlib.suppress(FileNotFoundError):
             if os.lstat(sock).st_uid != os.getuid():
                 raise CdpError("display_taken")  # somebody else's server: never connect to it
@@ -646,10 +777,14 @@ class Screen:
                 raise CdpError("display_failed")
             try:
                 if os.lstat(sock).st_uid == os.getuid():
-                    return
+                    os.chmod(sock, 0o600)  # only its owner connects, cookie or not
+                    st = os.lstat(sock)
+                    if stat.S_ISSOCK(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600:
+                        return
+                    raise CdpError("display_open")
             except FileNotFoundError:
                 pass
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.05)
         raise CdpError("display_failed")
 
     async def _start_browser(self) -> None:
@@ -682,7 +817,7 @@ class Screen:
         def send(data: bytes) -> None:
             writer.write(data + b"\0")
 
-        reader = asyncio.StreamReader(limit=MAX_WS_MESSAGE)
+        reader = asyncio.StreamReader(limit=MAX_BROWSER_MESSAGE)
         await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(from_browser_r, "rb", 0))
         self.keeper.attach(send)
         self._watch = loop.create_task(self._follow(self.browser, reader, writer))
@@ -752,18 +887,21 @@ class Door:
         self.writers: set[asyncio.StreamWriter] = set()
         self.browser_id = secrets.token_hex(16)
 
-    async def open(self) -> None:
+    async def bind(self) -> None:
+        """Bound once, at the keeper's start, and never let go: while a
+        person has control the agent cannot take the port for itself."""
         if self.server is None:
             self.server = await asyncio.start_server(self._serve, self.host, self.port, reuse_address=True)
+
+    async def open(self) -> None:
+        await self.bind()
         self.keeper.door_open = True
         self.keeper.set_screen(self.keeper.screen, self.keeper.reason)
 
     async def cut(self) -> int:
-        """Listener closed first (nobody new gets in), then every agent
-        connection closed and its sessions detached."""
-        if self.server is not None:
-            self.server.close()
-            self.server = None
+        """Nobody new gets in (the listener stays bound and answers 503
+        ``person_has_control``), then every agent connection is closed and
+        its sessions detached."""
         n = self.keeper.cut()
         if self.writers:
             await asyncio.sleep(CLOSE_GRACE_S)  # each one's close frame first (1001, "going away")
@@ -775,7 +913,13 @@ class Door:
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if not self.keeper.door_open:
-            writer.close()
+            with contextlib.suppress(Exception):
+                # read the request first: closing over unread bytes resets the line
+                await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+            with contextlib.suppress(Exception):
+                await self._http(writer, 503, "application/json",
+                                 json.dumps({"error": PERSON_HAS_CONTROL}).encode())
+                writer.close()
             return
         self.writers.add(writer)
         try:
@@ -984,8 +1128,11 @@ class Control:
                     reply = self.keeper.state()
                 elif op == "door":
                     if req.get("open") is True:
-                        await self.door.open()
-                        reply = {"type": "door", "door": "open"}
+                        try:
+                            await self.door.open()
+                            reply = {"type": "door", "door": "open"}
+                        except OSError:  # only if it was never bound (taken before the keeper)
+                            reply = {"type": "error", "reason": "door_taken"}
                     elif req.get("open") is False:
                         n = await self.door.cut()
                         reply = {"type": "door", "door": "closed", "cut": n}

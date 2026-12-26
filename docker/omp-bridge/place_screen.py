@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3 -I
 """place-screen — the helper of interface B (ADR-122 §4, bauplan "Schnittstelle B").
 
 MC runs one ``docker exec -i -u screen <place> place-screen`` per watched

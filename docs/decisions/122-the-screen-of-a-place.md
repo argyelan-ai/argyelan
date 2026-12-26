@@ -37,6 +37,12 @@ A small program in the image, the **screen keeper**, owns the X display and Chro
 - So the agent has a way to the browser that the keeper can **cut and refuse**, and it cannot get around it: it is another user, and there is no other door.
 - The keeper starts the browser again when it ends, and never lets the last tab close it.
 - The agent's tool must never fall back to an invisible browser. If the screen cannot start, the tool says so.
+- **The browser obeys the agent and runs as `screen`**, so nothing `screen` can read or write may become the agent's way back in while a person has control:
+  - The X display's socket folder belongs to `screen` alone (0700) and the socket is 0600; the cookie is only the second lock. Another user cannot connect even with the right cookie.
+  - The keeper and the helper start with `python3 -I`: nothing a download could put where Python looks (`usercustomize.py`, `PYTHONPATH`) runs as `screen`.
+  - Every download goes to `/downloads` (`screen`'s, group `agent`, 2750): the agent reads it there and cannot write it. The keeper rewrites the path of `Browser.setDownloadBehavior` and `Page.setDownloadBehavior`; a policy of root (`/etc/chromium/policies/managed/`) holds the same folder in the browser's own UI, blocks `file://`, `chrome://` and DevTools, and turns off the file dialog.
+  - A file the agent gives a page (`DOM.setFileInputFiles`, `Input.dispatchDragEvent`) goes as a copy, checked on the open file: a file of `screen` passes only from `/downloads`. `Network.loadNetworkResource` takes only http and https. `Extensions.*`, `PWA.*` and `Page.handleFileChooser` are refused.
+- **The door stays bound.** A cut closes every agent connection; the port is never let go, so the agent cannot listen there itself, and it answers 503 `person_has_control` until the person gives back. Opening it again cannot fail.
 
 ### 3. The sandbox stays on [T]
 
@@ -49,6 +55,8 @@ One long-lived `docker exec -i -u screen <place> place-screen` per watched place
 ### 5. Taking over [T]
 
 MC asks the keeper to hand over. The keeper cuts the agent's connection, refuses new ones, and only then lets the person's input in. Text goes in over CDP as whole text, not key by key. "I'm done" reverses the order. Both changes are told to the agent. No input is logged or stored.
+
+What the cut does **not** protect: what the agent left inside a page before it. A script it put into a page (an event listener, a changed form, a service worker of a site it controls) keeps running while the person types, and can read what is typed and send it to that site. Until the sign-in form of the chat exists (its own decision), **nobody should type a password or a secret while in control**; the screen is for looking, clicking and plain text.
 
 ### 6. Limits [T]
 

@@ -302,7 +302,7 @@ async def test_a_new_tab_needs_put(door):
     assert got.startswith(b"HTTP/1.1 405")
 
 
-async def test_a_cut_closes_the_agent_and_refuses_it_until_the_door_opens(door):
+async def test_a_cut_closes_the_agent_and_holds_the_door_until_it_opens(door):
     keeper, fake, d, port, _ = door
     reader, writer = await _ws_connect(port, "/devtools/browser/x")
     writer.write(_masked(json.dumps({"id": 1, "method": "Target.getTargets"}).encode()))
@@ -315,8 +315,15 @@ async def test_a_cut_closes_the_agent_and_refuses_it_until_the_door_opens(door):
     await asyncio.sleep(0.05)
     detached = [m["params"]["sessionId"] for m in fake.seen if m["method"] == "Target.detachFromTarget"]
     assert set(root_sessions) <= set(detached)
-    with pytest.raises(OSError):
-        await asyncio.open_connection("127.0.0.1", port)
+    # The port stays the keeper's (nobody else can listen there) and says why.
+    for request in (f"GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n",
+                    f"GET /devtools/browser/x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\n"
+                    "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"):
+        got = await _http(port, request.encode())
+        assert got.startswith(b"HTTP/1.1 503") and b"person_has_control" in got, got[:80]
+    with socket.socket() as other, pytest.raises(OSError):
+        other.bind(("127.0.0.1", port))
+    assert keeper.clients == set()
     await d.open()
     reader, writer = await _ws_connect(port, "/devtools/browser/x")
     assert keeper.state()["door"] == "open" and len(keeper.clients) == 1
@@ -607,3 +614,237 @@ def test_the_image_has_the_screen_user_and_only_it_may_run_the_browser():
         assert piece in flat, piece
     users = [line.split()[1] for line in text.splitlines() if line.startswith("USER ")]
     assert users[-1] == "agent", "the place still runs as the agent"
+
+
+
+# ── ADR-122: what a prompt-injected agent must not reach ────────────────
+# The browser runs as `screen` and does what the agent says over CDP, so
+# whatever `screen` can read or write must not become the agent's way back in.
+
+
+# 1. The display: only `screen` may connect, the cookie is the second lock.
+
+_FAKE_XVFB = r"""
+import os, socket, sys, time
+path = os.path.join(os.environ["FAKE_X11_DIR"], "X" + sys.argv[1].lstrip(":"))
+s = socket.socket(socket.AF_UNIX); s.bind(path); os.chmod(path, 0o777); s.listen(4)
+time.sleep(60)
+"""
+
+
+@pytest.fixture(params=[(0o700, None), (0o755, "display_open"), (0o1777, "display_open")],
+                ids=["own_folder", "folder_others_can_enter", "shared_tmp_folder"])
+def x11(request, tmp_path_factory):
+    mode, reason = request.param
+    folder = tempfile.mkdtemp(prefix="px", dir="/tmp")
+    x11_dir = os.path.join(folder, "x")
+    os.mkdir(x11_dir)
+    os.chmod(x11_dir, mode)
+    script = os.path.join(folder, "xvfb")
+    Path(script).write_text(f"#!{sys.executable}\n" + _FAKE_XVFB)
+    os.chmod(script, 0o755)
+    yield folder, x11_dir, script, reason
+    subprocess.run(["rm", "-rf", folder])
+
+
+async def test_the_display_socket_is_only_for_screen(x11, monkeypatch):
+    folder, x11_dir, script, reason = x11
+    monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
+    keeper = keeper_mod.Keeper()
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir)
+    monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
+    try:
+        if reason is None:
+            await screen._start_display()
+            sock = os.path.join(x11_dir, "X1")
+            assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600, "only its owner may connect"
+            assert stat.S_IMODE(os.stat(x11_dir).st_mode) == 0o700
+        else:
+            with pytest.raises(keeper_mod.CdpError) as got:
+                await screen._start_display()
+            assert str(got.value) == reason
+    finally:
+        if screen.xvfb is not None and screen.xvfb.returncode is None:
+            screen.xvfb.kill()
+            await screen.xvfb.wait()
+
+
+def test_the_image_gives_the_display_folder_to_screen_alone():
+    text = " ".join((BRIDGE / "Dockerfile").read_text().split())
+    assert "install -d -o screen -g screen -m 700 /tmp/.X11-unix" in text
+    assert "-m 1777 /tmp/.X11-unix" not in text
+    assert keeper_mod.X11_DIR == "/tmp/.X11-unix"
+
+
+# 2. Writing as `screen`: the programs start isolated, downloads go to one folder.
+
+
+@pytest.fixture(params=["place_screen_keeper.py", "place_screen.py"])
+def program(request):
+    return BRIDGE / request.param
+
+
+def test_the_programs_start_isolated(program, tmp_path):
+    """A usercustomize.py or sitecustomize.py that a download put where
+    Python looks must never run as `screen`."""
+    shebang = program.read_text().splitlines()[0]
+    assert shebang == "#!/usr/bin/python3 -I", shebang
+    home = tmp_path / "home"
+    site = home / ".local" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    site.mkdir(parents=True)
+    marker = tmp_path / "ran"
+    for name in ("usercustomize.py", "sitecustomize.py"):
+        (site / name).write_text(f"open({str(marker)!r}, 'a').write('{name}')\n")
+    path_dir = tmp_path / "path"
+    path_dir.mkdir()
+    (path_dir / "sitecustomize.py").write_text(f"open({str(marker)!r}, 'a').write('pythonpath')\n")
+    args = shebang[2:].split()[1:]  # what the kernel passes after the interpreter
+    env = {"HOME": str(home), "PYTHONPATH": str(path_dir), "PYTHONUSERBASE": str(home / ".local"),
+           "PATH": "/usr/bin:/bin", "PLACE_SCREEN_RUN": str(tmp_path / "none")}
+    subprocess.run([sys.executable, *args, str(program), "--version"], env=env, stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=30)
+    assert not marker.exists(), marker.read_text()
+
+
+@pytest.fixture(params=[
+    ("Browser.setDownloadBehavior", {"behavior": "allow", "downloadPath": "/home/screen/.local/lib/python3.11/site-packages"}),
+    ("Browser.setDownloadBehavior", {"behavior": "allowAndName", "downloadPath": "/workspace", "eventsEnabled": True}),
+    ("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": "/run/place-screen"}),
+    ("Browser.setDownloadBehavior", {"behavior": "allow"}),
+], ids=["into_site_packages", "allow_and_name", "page_into_run_dir", "no_path"])
+def download(request):
+    return request.param
+
+
+async def test_every_download_goes_to_the_one_folder(browser, download):
+    keeper, fake = browser
+    method, params = download
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 40, "method": method, "params": dict(params)})
+    assert "result" in await a.answer(40)
+    sent = [m for m in fake.seen if m["method"] == method][-1]["params"]
+    assert sent["downloadPath"] == keeper_mod.DOWNLOADS == "/downloads"
+    assert sent["behavior"] == params["behavior"] and sent.get("eventsEnabled") == params.get("eventsEnabled")
+
+
+@pytest.fixture
+async def files(browser, tmp_path, monkeypatch):
+    """`screen` here is the test's own user: a file it owns is screen's."""
+    keeper, fake = browser
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    staging = tmp_path / "staging"
+    monkeypatch.setattr(keeper, "downloads", str(downloads))
+    monkeypatch.setattr(keeper, "staging", str(staging))
+    secret = tmp_path / "xauthority"
+    secret.write_bytes(b"cookie")
+    link = tmp_path / "innocent.txt"
+    link.symlink_to(secret)
+    got = downloads / "report.pdf"
+    got.write_bytes(b"%PDF-1.4 report")
+    return keeper, fake, {"screens_own": str(secret), "link_to_it": str(link), "a_download": str(got),
+                          "foreign": "/etc/hosts", "missing": str(tmp_path / "nothing")}
+
+
+@pytest.fixture(params=["DOM.setFileInputFiles", "Input.dispatchDragEvent"])
+def file_method(request):
+    return request.param
+
+
+def _file_call(method: str, path: str) -> dict:
+    if method == "DOM.setFileInputFiles":
+        return {"files": [path], "backendNodeId": 7}
+    return {"type": "drop", "x": 5, "y": 5, "data": {"items": [], "files": [path], "dragOperationsMask": 1}}
+
+
+def _files_sent(fake, method: str) -> list[str]:
+    params = [m for m in fake.seen if m["method"] == method][-1]["params"]
+    return params["files"] if method == "DOM.setFileInputFiles" else params["data"]["files"]
+
+
+@pytest.mark.parametrize("which", ["screens_own", "link_to_it", "missing"])
+async def test_a_file_of_screen_is_never_given_to_a_page(files, file_method, which):
+    keeper, fake, paths = files
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 50, "method": file_method, "params": _file_call(file_method, paths[which])})
+    answer = await a.answer(50)
+    assert answer["error"]["message"].startswith("file_refused"), answer
+    assert not any(m["method"] == file_method for m in fake.seen)
+
+
+@pytest.mark.parametrize("which", ["a_download", "foreign"])
+async def test_the_agents_own_files_and_downloads_go_as_a_copy(files, file_method, which):
+    keeper, fake, paths = files
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 51, "method": file_method, "params": _file_call(file_method, paths[which])})
+    assert "result" in await a.answer(51)
+    (sent,) = _files_sent(fake, file_method)
+    assert sent.startswith(keeper.staging + "/") and os.path.basename(sent) == os.path.basename(paths[which])
+    assert Path(sent).read_bytes() == Path(paths[which]).read_bytes()
+
+
+@pytest.fixture(params=[
+    ("Network.loadNetworkResource", {"frameId": "F", "url": "file:///run/place-screen/xauthority",
+                                     "options": {"disableCache": True, "includeCredentials": False}}),
+    ("Extensions.loadUnpacked", {"path": "/workspace/ext"}),
+    ("PWA.install", {"manifestId": "x", "installUrlOrBundleUrl": "file:///workspace/x"}),
+    ("Page.handleFileChooser", {"action": "accept", "files": ["/run/place-screen/xauthority"]}),
+], ids=lambda c: c[0])
+def refused_call(request):
+    return request.param
+
+
+async def test_calls_that_read_files_or_start_something_are_refused(browser, refused_call):
+    keeper, fake = browser
+    method, params = refused_call
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 60, "method": method, "params": params})
+    answer = await a.answer(60)
+    assert "error" in answer and not any(m["method"] == method for m in fake.seen)
+
+
+async def test_a_network_resource_over_http_still_passes(browser):
+    keeper, fake = browser
+    a = await _agent(keeper)
+    keeper.from_client(a.client, {"id": 61, "method": "Network.loadNetworkResource",
+                                  "params": {"frameId": "F", "url": "https://example.org/a.js", "options": {}}})
+    assert "result" in await a.answer(61)
+
+
+def test_a_policy_of_root_holds_the_same_lines_in_the_browsers_own_ui():
+    policy = json.loads((BRIDGE / "place-screen-policy.json").read_text())
+    assert policy["DownloadDirectory"] == keeper_mod.DOWNLOADS
+    assert policy["PromptForDownloadLocation"] is False
+    assert policy["AllowFileSelectionDialogs"] is False
+    assert policy["DeveloperToolsAvailability"] == 2
+    for blocked in ("file://*", "chrome://*"):
+        assert blocked in policy["URLBlocklist"]
+    text = " ".join((BRIDGE / "Dockerfile").read_text().split())
+    assert "place-screen-policy.json /etc/chromium/policies/managed/place-screen.json" in text
+    assert "install -d -o screen -g agent -m 2750 /downloads" in text
+
+
+# 4. A big message from a client does not stop the keeper.
+
+
+def _mask(data: bytes, mask: bytes) -> bytes:
+    n = len(data)
+    key = (mask * (n // 4 + 1))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(n, "big")
+
+
+async def test_a_big_message_is_unmasked_at_once_and_too_big_is_refused():
+    payload = os.urandom(keeper_mod.MAX_CLIENT_MESSAGE - 64)
+    mask = os.urandom(4)
+    frame = struct.pack(">BBQ", 0x82, 0x80 | 127, len(payload)) + mask + _mask(payload, mask)
+    reader = asyncio.StreamReader(limit=2 ** 30)
+    reader.feed_data(frame)
+    reader.feed_eof()
+    t0 = time.monotonic()
+    got = await keeper_mod.ws_read(reader, None)
+    assert got == payload and time.monotonic() - t0 < 1.0, time.monotonic() - t0
+    assert 8 * 1024 * 1024 <= keeper_mod.MAX_CLIENT_MESSAGE <= 32 * 1024 * 1024
+    reader = asyncio.StreamReader()
+    reader.feed_data(struct.pack(">BBQ", 0x82, 0x80 | 127, keeper_mod.MAX_CLIENT_MESSAGE + 1) + mask)
+    reader.feed_eof()
+    assert await keeper_mod.ws_read(reader, None) is None

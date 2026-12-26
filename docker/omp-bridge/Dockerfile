@@ -231,19 +231,26 @@ COPY place-sudo.sh        /usr/local/lib/mc-place/sudo
 COPY omp-recycler.sh      /usr/local/bin/omp-recycler.sh
 # The screen of a place (ADR-122 §2): its keeper and the helper MC watches it
 # through (interface B) run as user `screen`, never as the agent. Its folder
-# (control socket, display cookie) is for that user alone. The display and
+# (control socket, display cookie) and the display's socket folder are for
+# that user alone; downloads land in /downloads (the agent reads, never writes). The display and
 # the browser are executable only for group `screen` (dpkg keeps that through
 # an update): the agent cannot start a browser of its own, it uses the one
 # on the screen through the keeper's door.
 COPY place_screen_keeper.py /usr/local/bin/place-screen-keeper
 COPY place_screen.py        /usr/local/bin/place-screen
+# Root's policy for the screen's browser: downloads to /downloads only, no
+# file:// and no settings pages, no file dialog, no DevTools (ADR-122 §2).
+COPY place-screen-policy.json /etc/chromium/policies/managed/place-screen.json
 RUN groupadd -r -g 990 screen \
     && useradd -r -u 990 -g screen -m -d /home/screen -s /usr/sbin/nologin screen \
     && chmod 700 /home/screen \
     && install -d -o screen -g screen -m 700 /run/place-screen \
-    && install -d -o root -g root -m 1777 /tmp/.X11-unix \
+    && install -d -o screen -g screen -m 700 /tmp/.X11-unix \
+    && install -d -o screen -g agent -m 2750 /downloads \
+    && install -d -o root -g root -m 755 /etc/chromium/policies/managed \
     && dpkg-statoverride --update --add root screen 0750 /usr/lib/chromium/chromium \
     && dpkg-statoverride --update --add root screen 0750 /usr/bin/Xvfb \
+    && chmod 644 /etc/chromium/policies/managed/place-screen.json \
     && chmod 755 /usr/local/bin/place-screen-keeper /usr/local/bin/place-screen
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/omp-recycler.sh \
         /opt/omp-bridge/sigforward.sh /opt/omp-bridge/launch-omp.sh /opt/omp-bridge/render-omp-config.sh \
