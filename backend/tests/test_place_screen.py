@@ -587,3 +587,96 @@ async def test_the_process_hub_ends_through_shutdown(monkeypatch):
         helper = await spawner.nth(0)
         await place_screen.shutdown()
     assert helper.returncode is not None
+
+
+# ── an old picture never outlives its run ───────────────────────────────
+
+
+async def test_who_joins_after_the_place_went_off_gets_no_old_picture(rig, stopped):
+    async with rig.hub.watching(rig.place) as one:
+        helper = await rig.spawner.nth(0)
+        helper.state()
+        helper.picture()
+        await _picture(one)
+        rig.places.looks[rig.place] = Look(None if stopped == "gone" else stopped, None)
+        await _state(one, "off")
+        async with rig.hub.watching(rig.place) as late:
+            assert (await _next(late))["screen"] == "off"
+            await _nothing_for(late)
+
+
+async def test_a_waiting_picture_does_not_go_out_after_off(rig):
+    async with rig.hub.watching(rig.place) as w:
+        helper = await rig.spawner.nth(0)
+        helper.picture(JPEG + b"1")
+        n, _ = await _picture(w)
+        helper.picture(JPEG + b"2")  # waits for the "seen"
+        await asyncio.sleep(0.05)
+        rig.places.looks[rig.place] = Look("off", None)
+        await _state(w, "off")
+        w.seen(n)
+        await _nothing_for(w)
+
+
+async def test_who_joins_after_a_renewal_gets_no_picture_of_the_old_container(rig):
+    async with rig.hub.watching(rig.place) as one:
+        helper = await rig.spawner.nth(0)
+        helper.picture()
+        n, _ = await _picture(one)
+        one.seen(n)
+        rig.places.looks[rig.place] = Look("on", "renewed-now")
+        await rig.spawner.nth(1)
+        async with rig.hub.watching(rig.place) as late:
+            assert (await _next(late))["screen"] == "starting"
+            await _nothing_for(late)
+        await _nothing_for(one)
+
+
+async def test_a_helper_that_comes_back_in_the_same_container_keeps_the_picture(rig):
+    async with rig.hub.watching(rig.place) as one:
+        helper = await rig.spawner.nth(0)
+        helper.picture()
+        await _picture(one)
+        helper.die(1)
+        await rig.spawner.nth(1)
+        async with rig.hub.watching(rig.place) as late:
+            assert (await _picture(late))[1] == JPEG
+
+
+# ── leaving never blocks the others ─────────────────────────────────────
+
+
+async def test_a_slow_end_does_not_hold_up_other_screens(rig):
+    rig.spawner.stubborn = True
+    rig.hub._end_wait_s = 1.0
+    other = uuid.uuid4()
+    rig.places.looks[other] = Look("on", None)
+    entered = asyncio.Event()
+
+    async def watch_and_leave():
+        async with rig.hub.watching(rig.place):
+            entered.set()
+            await rig.spawner.nth(0)
+
+    leaving = asyncio.create_task(watch_and_leave())
+    await asyncio.wait_for(entered.wait(), WAIT)
+    first = await rig.spawner.nth(0)
+    await asyncio.sleep(0.05)  # its end now waits for the stubborn helper
+    assert not leaving.done()
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    async with rig.hub.watching(other):
+        async with rig.hub.watching(rig.place):  # the same place: a new channel
+            assert loop.time() - began < 0.5
+            assert (await rig.spawner.nth(2)) is not first
+    await asyncio.wait_for(leaving, WAIT)
+    assert first.killed
+
+
+def test_the_hidden_characters_are_written_as_escapes():
+    source = open(place_screen.__file__, encoding="utf-8").read()
+    invisible = [c for c in source if c in "\u200e\u200f" or "\u202a" <= c <= "\u202e" or "\u2066" <= c <= "\u2069"
+                 or (c < " " and c not in "\n") or "\x7f" <= c <= "\x9f"]
+    assert invisible == []
+    for char in "‎‮⁦⁩\x1b\x85":
+        assert place_screen._HIDDEN.search("a" + char + "b")

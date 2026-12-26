@@ -66,7 +66,7 @@ _SCREENS = frozenset({"starting", "live", "failed"})
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _LIMIT = 16384
 #: C0 and C1 control characters, and the marks that turn text around.
-_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]")
+_HIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 
 class Proc(Protocol):
@@ -273,6 +273,7 @@ class _Channel:
         self.picture: bytes | None = None
         self.proc: Proc | None = None
         self._n = 0
+        self._renewed_at: Any = None
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -294,6 +295,13 @@ class _Channel:
         self.picture = self._n.to_bytes(4, "big") + jpeg
         for w in self.watchers:
             w._offer(picture=self.picture)
+
+    def _forget(self) -> None:
+        """No picture of an earlier run is shown again: not to whoever joins,
+        not one that still waits for a watcher's ``seen``."""
+        self.picture = None
+        for w in self.watchers:
+            w._picture = None
 
     def _point(self, pointer: dict) -> None:
         for w in self.watchers:
@@ -352,6 +360,7 @@ class _Channel:
             pass
 
     def _not_on(self, look: Look) -> None:
+        self._forget()
         if look.state == "disabled":
             self._say(_state("off", "places_disabled"))
         elif look.state == "starting":
@@ -386,6 +395,9 @@ class _Channel:
     async def _one_exec(self, look: Look) -> tuple[str | None, bool]:
         """One helper, until it ends, breaks, or the place is not on any more
         (``None``: no failure). ``good``: it said something right first."""
+        if look.renewed_at != self._renewed_at:  # another container than the last picture's
+            self._forget()
+            self._renewed_at = look.renewed_at
         self._say(_state("starting"))
         try:
             self.proc = await self.hub._spawn(self.hub._name(self.place_id))
@@ -514,8 +526,8 @@ class ScreenHub:
             channel.watchers.discard(watcher)
             if channel.watchers or self._channels.get(channel.place_id) is not channel:
                 return
-            del self._channels[channel.place_id]
-            await asyncio.shield(channel.stop())
+            del self._channels[channel.place_id]  # a new watcher now gets a new channel
+        await asyncio.shield(channel.stop())  # outside the lock: other screens open meanwhile
 
     async def shutdown(self) -> None:
         """The backend ends: every exec ends, every watcher hears ``None``."""
