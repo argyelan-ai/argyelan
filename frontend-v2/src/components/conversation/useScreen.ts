@@ -163,7 +163,6 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       if (timer) clearTimeout(timer);
       const sock = ws;
       ws = null;
-      setPointer(null); // where it was on this line says nothing about the next one
       if (sock) {
         sock.onerror = null;
         sock.onclose = null;
