@@ -3,9 +3,11 @@
 
 MC starts it as user ``screen`` (``docker exec -d -u screen <place>
 place-screen-keeper``) whenever a place comes up. Idle it is this one process.
-The X display (Xvfb) and Chromium start with the first request: the agent's
-browser tool knocking at the agent door, or a person who watches (the helper
-``place-screen`` asks over the control socket).
+The X display (Xvfb) and Chromium start with the first request at the agent
+door: the agent's browser tool (later also a person who takes over, ``start``
+on the control socket). **Watching starts nothing**: a watcher hears ``off`` /
+``no_page`` until the agent opens a page, and ``off`` again when the browser
+was ended on purpose (``stop``).
 
 - **Chromium speaks to the keeper over a pipe** (``--remote-debugging-pipe``),
   never a port. Nobody else in the place has a way to the browser: the pipe is
@@ -22,8 +24,9 @@ browser tool knocking at the agent door, or a person who watches (the helper
   and not passed on. At most :data:`MAX_TABS` tabs: the next one is refused
   with a reason, a page that opens one more gets it closed again.
 - **The control socket** (``/run/place-screen/control.sock``, its folder only
-  for user ``screen``) answers JSON lines: ``start``, ``state``, ``watch``
-  (state and the agent's pointer as they change), ``door`` (open or cut).
+  for user ``screen``) answers JSON lines: ``start``, ``stop`` (browser and
+  display ended on purpose), ``state``, ``watch`` (state and the agent's
+  pointer as they change; it starts nothing), ``door`` (open or cut).
 - **The display** needs a cookie (``-auth``), listens neither on TCP nor in the
   abstract namespace, and its socket must belong to this user; Xvfb and
   Chromium are only executable for group ``screen`` (the image does that).
@@ -80,6 +83,8 @@ MAX_CONTROL_LINE = 64 * 1024
 #: dropped (the next state says where things are), never queued without end.
 MAX_WATCH_BUFFER = 256 * 1024
 CLOSE_GRACE_S = 0.2
+#: No browser runs: it starts only for the agent (ADR-122 §2).
+NO_PAGE = "no_page"
 _WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 #: Not counted as tabs: Chromium's own pages behind its UI.
 _NOT_TABS = ("chrome://omnibox-popup", "chrome-untrusted://", "devtools://")
@@ -193,7 +198,7 @@ class Keeper:
         self.front: str | None = None  # the tab last opened, shown or changed
         self.door_open = True
         self.screen = "off"
-        self.reason: str | None = None
+        self.reason: str | None = NO_PAGE
         self.product = ""
         self.watchers: set[Callable[[dict], None]] = set()
         self._layout: dict[str, tuple[float, float]] = {}
@@ -522,7 +527,7 @@ class Keeper:
         self.tell(self.state())
 
     def set_screen(self, screen: str, reason: str | None = None) -> None:
-        self.screen, self.reason = screen, reason
+        self.screen, self.reason = screen, (reason or NO_PAGE) if screen == "off" else reason
         self._changed()
 
 
@@ -569,6 +574,7 @@ class Screen:
         self._ends: list[float] = []
         self._watch: asyncio.Task | None = None
         self._restart: asyncio.Task | None = None
+        self._stopping = False
 
     @property
     def xauth(self) -> str:
@@ -590,7 +596,23 @@ class Screen:
         if self.keeper.screen != "live":
             raise CdpError(self.keeper.reason or "screen_failed")
 
+    async def stop(self) -> None:
+        """Browser and display ended on purpose: ``off``, and nothing starts
+        them again until the next request at the door."""
+        self._stopping = True
+        if self._restart is not None:
+            self._restart.cancel()
+        for proc in (self.browser, self.xvfb):
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.terminate()
+        if self.xvfb is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.xvfb.wait(), 5)
+        self.keeper.set_screen("off")
+
     async def _start(self) -> None:
+        self._stopping = False
         self.keeper.set_screen("starting")
         try:
             await self._start_display()
@@ -700,6 +722,10 @@ class Screen:
             await proc.wait()
             if self.browser is proc:
                 self.keeper.detach()
+                if self._stopping:
+                    logger.info("browser_stopped")
+                    self.keeper.set_screen("off")
+                    return
                 self._ends.append(time.monotonic())
                 logger.warning("browser_ended code=%s", proc.returncode)
                 self._restart = asyncio.get_running_loop().create_task(self._again())
@@ -940,10 +966,15 @@ class Control:
                     op = req.get("op") if isinstance(req, dict) else None
                 except ValueError:
                     op = None
-                if op in ("start", "watch"):
+                if op == "start":  # a person who takes over (later); never a watcher
                     with contextlib.suppress(CdpError):
                         await self.screen.ensure()
-                    if op == "watch" and watcher is None:
+                    reply = self.keeper.state()
+                elif op == "stop":
+                    await self.screen.stop()
+                    reply = self.keeper.state()
+                elif op == "watch":
+                    if watcher is None:
                         def watcher(msg: dict, w=writer) -> None:
                             if w.transport.get_write_buffer_size() < MAX_WATCH_BUFFER:
                                 w.write(json.dumps(msg).encode() + b"\n")

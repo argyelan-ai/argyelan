@@ -9,7 +9,7 @@ and to tell what changes, and writes to stdout:
 
 - **A picture only when the screen changed,** at most :data:`FPS` a second
   (ffmpeg grabs the display; a picture equal to the last one is dropped).
-- **State** (``J``): ``{"type":"state","screen":"starting|live|failed",
+- **State** (``J``): ``{"type":"state","screen":"off|starting|live|failed",
   "reason","width","height","page":{"url","title"}}``; width and height
   only with a picture. **Pointer** (``J``): ``{"type":"pointer","x","y",
   "click"}`` from the agent's real input events, shares of the screen.
@@ -20,6 +20,10 @@ and to tell what changes, and writes to stdout:
 
 No keeper (an image from before the screen): ``failed``/``no_keeper``, then it
 ends. The keeper is started from here once if its socket is missing.
+
+**Watching starts no browser** (ADR-122 §2). While none runs the helper says
+``off`` / ``no_page``; when the agent opens a page it says ``starting`` and
+``live`` by itself, and ``off`` again when the browser was ended on purpose.
 Standard library only, plus ffmpeg from the image.
 """
 from __future__ import annotations
@@ -72,9 +76,11 @@ class Out:
 def interface_state(keeper: dict, picture: bool) -> dict:
     """The keeper's state in the words of interface B."""
     screen = keeper.get("screen")
-    if screen not in ("starting", "live", "failed"):
-        screen = "starting"  # "off": it starts because somebody watches
     reason = keeper.get("reason")
+    if screen not in ("off", "starting", "live", "failed"):
+        screen, reason = "failed", "keeper_unknown_state"
+    if screen == "off" and not reason:
+        reason = "no_page"
     live = screen == "live" and picture
     return {"type": "state", "screen": screen, "reason": reason if isinstance(reason, str) else None,
             "width": keeper.get("width") if live else None, "height": keeper.get("height") if live else None,
@@ -237,7 +243,6 @@ class Helper:
             if not self.done.is_set():
                 self.out.json(interface_state({"screen": "failed", "reason": "no_keeper"}, False))
             return 3
-        self.out.json(interface_state({"screen": "starting"}, False))
         threading.Thread(target=self.follow, args=(sock,), daemon=True).start()
         while not self.done.wait(0.2):
             if self.out.broken.is_set():

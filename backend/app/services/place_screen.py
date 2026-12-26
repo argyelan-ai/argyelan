@@ -73,7 +73,8 @@ RETRY_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0)
 #: How long a helper may take to end once its stdin is closed.
 END_WAIT_S = 2.0
 _JPEG_START = b"\xff\xd8\xff"
-_SCREENS = frozenset({"starting", "live", "failed"})
+#: ``off`` from the helper: no browser runs (``no_page``); watching starts none.
+_SCREENS = frozenset({"off", "starting", "live", "failed"})
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _LIMIT = 16384
 #: C0 and C1 control characters, and the marks that turn text around.
@@ -484,6 +485,8 @@ class _Channel:
             elif body["type"] == "pointer":
                 self._point(body)
             else:
+                if body["screen"] == "off":
+                    self._forget()  # no picture of a browser that is gone
                 width, height, page = body["width"], body["height"], body["page"]
                 self._say(_state(body["screen"], body["reason"], width=width, height=height, page=page))
 

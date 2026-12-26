@@ -357,6 +357,87 @@ async def test_the_control_socket_is_for_its_user_alone(browser):
         os.rmdir(folder)
 
 
+async def test_watching_starts_no_browser_and_a_stop_on_purpose_is_off():
+    """ADR-122 §2: only the agent's browser tool starts the browser. A
+    watcher hears ``off`` / ``no_page`` and then whatever comes by itself; a
+    browser ended on purpose is ``off`` again, never started anew."""
+    keeper = keeper_mod.Keeper()
+    assert keeper.state()["screen"] == "off" and keeper.state()["reason"] == "no_page"
+    folder = tempfile.mkdtemp(prefix="pk", dir="/tmp")
+    path = os.path.join(folder, "c.sock")
+
+    class Screen:
+        def __init__(self):
+            self.started, self.stopped = 0, 0
+
+        async def ensure(self):
+            self.started += 1
+            keeper.set_screen("live")
+
+        async def stop(self):
+            self.stopped += 1
+            keeper.set_screen("off")
+
+    screen = Screen()
+    d = keeper_mod.Door(keeper, screen.ensure, port=_free_port())
+    control = keeper_mod.Control(keeper, screen, d, path)
+    await control.open()
+    try:
+        reader, writer = await asyncio.open_unix_connection(path)
+        writer.write(b'{"op":"watch"}\n')
+        first = json.loads(await reader.readline())
+        assert first["screen"] == "off" and first["reason"] == "no_page" and first["width"] is None
+        await asyncio.sleep(0.05)
+        assert screen.started == 0, "a watcher starts no browser"
+        await screen.ensure()  # the agent's browser tool knocks at the door
+        assert json.loads(await reader.readline())["screen"] == "live"
+        other_r, other_w = await asyncio.open_unix_connection(path)
+        other_w.write(b'{"op":"stop"}\n')
+        assert json.loads(await other_r.readline())["screen"] == "off"
+        told = json.loads(await reader.readline())
+        assert told["screen"] == "off" and told["reason"] == "no_page" and screen.stopped == 1
+        writer.close()
+        other_w.close()
+    finally:
+        control.server.close()
+        os.unlink(path)
+        os.rmdir(folder)
+
+
+async def test_a_browser_ended_on_purpose_is_not_started_again(monkeypatch):
+    keeper = keeper_mod.Keeper()
+    screen = keeper_mod.Screen(keeper, run_dir=tempfile.gettempdir())
+    again = []
+
+    async def _again():
+        again.append(1)
+
+    monkeypatch.setattr(screen, "_again", _again)
+
+    class Proc:
+        returncode = None
+
+        def kill(self):
+            self.returncode = -9
+
+        def terminate(self):
+            self.returncode = -15
+
+        async def wait(self):
+            return self.returncode
+
+    proc = Proc()
+    screen.browser = proc
+    keeper.set_screen("live")
+    reader = asyncio.StreamReader()
+    follow = asyncio.get_running_loop().create_task(screen._follow(proc, reader, open(os.devnull, "wb")))
+    await screen.stop()
+    reader.feed_eof()
+    await asyncio.wait_for(follow, WAIT)
+    await asyncio.sleep(0.05)
+    assert again == [] and keeper.state()["screen"] == "off" and keeper.state()["reason"] == "no_page"
+
+
 # ── who it runs as, and how Chromium is started ─────────────────────────
 
 
@@ -398,7 +479,7 @@ conn, _ = srv.accept()
 f = conn.makefile("rwb", buffering=0)
 assert json.loads(f.readline())["op"] == "watch"
 def say(m): f.write(json.dumps(m).encode() + b"\n")
-say({"type": "state", "screen": "off", "reason": None, "width": None, "height": None, "page": None})
+say({"type": "state", "screen": "off", "reason": "no_page", "width": None, "height": None, "page": None})
 say({"type": "state", "screen": "live", "reason": None, "width": 1280, "height": 800,
      "page": {"url": "https://example.org/", "title": "Example"}, "door": "open", "tabs": 1})
 say({"type": "pointer", "x": 0.5, "y": 0.25, "click": True})
@@ -471,10 +552,12 @@ def _read_until(proc, count: int) -> list[tuple[str, bytes]]:
 def test_the_helper_speaks_interface_b_and_ends_when_stdin_closes(helper_rig):
     folder, env = helper_rig
     proc = _helper(env)
-    got = _read_until(proc, 7)
+    got = _read_until(proc, 6)
     kinds = [k for k, _ in got]
     states = [json.loads(b) for k, b in got if k == "J" and json.loads(b)["type"] == "state"]
-    assert all(s["screen"] in ("starting", "live", "failed") for s in states), "off is not in interface B"
+    assert all(s["screen"] in ("off", "starting", "live", "failed") for s in states)
+    assert {"screen": "off", "reason": "no_page"}.items() <= next(s for s in states if s["screen"] == "off").items()
+    assert not any(s["screen"] == "starting" for s in states), "the helper starts nothing and says no start"
     first_live = next(s for s in states if s["screen"] == "live")
     assert first_live["width"] is None, "no size before there is a picture"
     assert states[-1]["width"] == 1280 and states[-1]["page"] == {"url": "https://example.org/", "title": "Example"}

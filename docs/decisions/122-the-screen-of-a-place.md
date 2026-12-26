@@ -31,7 +31,7 @@ The picture stands in the conversation while the agent uses the screen. A tap op
 
 ### 2. One screen, one browser, one owner of it [T]
 
-A small program in the image, the **screen keeper**, owns the X display and Chromium. It runs as a user of its own, `screen`, never as `agent`. MC starts it with `docker exec -d -u screen` when the place starts; idle it is one small process. Display and browser start with the first request: from the agent's browser tool or from a person who watches.
+A small program in the image, the **screen keeper**, owns the X display and Chromium. It runs as a user of its own, `screen`, never as `agent`. MC starts it with `docker exec -d -u screen` when the place starts; idle it is one small process. Display and browser start only when the agent's browser tool asks (later also when a person takes over). Watching starts nothing: the chat keeps a small live picture open while the agent works, and a browser for every watched chat would run for nothing. While no browser runs, a watcher sees `off` with `no_page`; the screen turns `starting` and `live` by itself when the agent opens a page, and `off` again when the browser was ended on purpose.
 
 - Chromium speaks to the keeper over a **pipe**, not a port **[A, proven in the first step]**. The keeper gives omp an address on `127.0.0.1`.
 - So the agent has a way to the browser that the keeper can **cut and refuse**, and it cannot get around it: it is another user, and there is no other door.

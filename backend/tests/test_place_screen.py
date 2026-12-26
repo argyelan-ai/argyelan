@@ -349,6 +349,7 @@ async def test_url_and_title_are_cut_and_passed_as_plain_text(rig):
     {"type": "state", "screen": "live", "width": True, "height": 800},
     {"type": "state", "screen": "live", "page": {"url": 7, "title": "x"}},
     {"type": "state", "screen": "failed", "reason": "Not A Code <b>"},
+    {"type": "state", "screen": "asleep", "reason": "no_page"},
     {"type": "pointer", "x": 1.5, "y": 0.5, "click": False},
     {"type": "pointer", "x": float("nan"), "y": 0.5, "click": False},
     {"type": "pointer", "x": 0.5, "y": 0.5, "click": "yes"},
@@ -785,3 +786,29 @@ async def test_a_helper_that_spoke_and_ended_is_not_an_old_computer(rig):
         helper.die(1)
         assert (await _state(w, "failed"))["reason"] == "ended"
         await rig.spawner.nth(1)
+
+
+# ── no page: the browser runs only for the agent (ADR-122 §2) ─────────
+
+
+async def test_no_page_is_off_and_takes_the_old_picture_with_it(rig):
+    """The helper says ``off`` / ``no_page`` while no browser runs: watching
+    starts none. The picture of the run before goes with it."""
+    async with rig.hub.watching(rig.place) as one:
+        helper = await rig.spawner.nth(0)
+        helper.state()
+        helper.picture()
+        n, _ = await _picture(one)
+        one.seen(n)
+        helper.json({"type": "state", "screen": "off", "reason": "no_page", "width": None, "height": None,
+                     "page": None})
+        got = await _state(one, "off")
+        assert got["reason"] == "no_page" and got["width"] is None and got["page"] is None
+        async with rig.hub.watching(rig.place) as late:
+            assert (await _next(late))["reason"] == "no_page"
+            await _nothing_for(late)
+        assert len(rig.spawner.helpers) == 1 and helper.returncode is None, "off from the helper is not an end"
+        helper.state()  # the agent opens a page: it comes by itself
+        helper.picture(JPEG + b"new")
+        _, body = await _picture(one)
+        assert body == JPEG + b"new"

@@ -476,6 +476,7 @@ A WebSocket for watching the screen of the chat's own computer: what its browser
 | `off` | `computer_off` | the computer is off, paused, failed or gone | "the computer is off"; the picture comes back by itself when it is on |
 | `off` | `places_disabled` | this installation runs no computers of their own now | the same |
 | `off` | `chat_archived` | the chat is archived; the socket closes | the same |
+| `off` | `no_page` | the computer is on, but no browser runs: it starts only when the agent opens a page | "no page open"; the picture comes by itself when the agent opens one |
 | `starting` | `computer_starting` | the computer is starting | "starting" |
 | `starting` | `null` | the channel into the computer opens | "starting" |
 | `live` | `null` or the computer's own code | the screen runs | the picture |
@@ -483,6 +484,7 @@ A WebSocket for watching the screen of the chat's own computer: what its browser
 | `failed` | `internal` | a fault in MC itself | the same |
 | `failed` | `cannot_start` | the channel could not be opened | the same |
 | `failed` | `torn` · `too_large` · `bad_kind` · `bad_json` · `bad_fields` · `bad_picture` | the computer sent something MC does not take: the channel was closed | the same |
+| `failed` | `needs_renewal` | the computer was made before it had a screen; it gets one at its next start, never while it runs | "no picture" |
 | `failed` | `computer_unknown` | MC cannot tell now whether the computer is on | the same |
 | `failed` | another code | the computer's own code (lower case letters, digits, `_`) | "no picture" and the code |
 
