@@ -368,6 +368,22 @@ it("keeps the last picture when the connection is lost", async () => {
   expect(revokeObjectURL).not.toHaveBeenCalled();
 });
 
+it("a new line counts only once it has said something", async () => {
+  const { result } = renderHook(() => useScreen("chat-1", true));
+  await flush();
+  await act(async () => {
+    FakeWebSocket.instances[0].onmessage?.(new MessageEvent("message", { data: stateMessage() }));
+    FakeWebSocket.instances[0].onmessage?.(new MessageEvent("message", { data: frame(5) }));
+    FakeWebSocket.instances[0].drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  const again = FakeWebSocket.instances[1];
+  await act(async () => again.onopen?.(new Event("open")));
+  expect(result.current.connection).toBe("lost");
+  await act(async () => again.onmessage?.(new MessageEvent("message", { data: stateMessage() })));
+  expect(result.current.connection).toBe("open");
+});
+
 it("drops the picture when the screen goes off", async () => {
   const { result } = renderHook(() => useScreen("chat-1", true));
   await flush();

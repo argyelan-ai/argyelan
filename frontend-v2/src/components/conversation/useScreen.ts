@@ -106,8 +106,10 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       const sock = new WebSocket(screenWsUrl(chatId, ticket));
       sock.binaryType = "arraybuffer";
       ws = sock;
-      sock.onopen = () => {
-        if (stopped || ws !== sock) return;
+      // Not "open" yet: until this line has said something, an older picture
+      // on the screen is an old one.
+      const heard = () => {
+        attempt = 0;
         setConnection("open");
       };
       sock.onerror = () => drop(sock);
@@ -118,7 +120,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
         if (typeof data === "string") {
           const message = parseScreenText(data);
           if (!message) return;
-          attempt = 0;
+          heard();
           if (message.type === "pointer") {
             setPointer({ x: message.x, y: message.y, click: message.click });
             return;
@@ -140,7 +142,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
         if (data instanceof ArrayBuffer) {
           const parsed = parseFrame(data);
           if (!parsed) return;
-          attempt = 0;
+          heard();
           const next = URL.createObjectURL(parsed.jpeg);
           const previous = urlRef.current;
           urlRef.current = next;
@@ -159,7 +161,6 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       const sock = ws;
       ws = null;
       if (sock) {
-        sock.onopen = null;
         sock.onerror = null;
         sock.onclose = null;
         sock.onmessage = null;

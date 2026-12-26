@@ -11,12 +11,13 @@ const hook = vi.hoisted(() => ({
   frame: null as string | null,
   state: null as ScreenState | null,
   pointer: null as { x: number; y: number; click: boolean } | null,
+  connection: "open" as "connecting" | "open" | "lost" | "closed",
 }));
 
 vi.mock("../useScreen", () => ({
   useScreen: (chatId: string, active: boolean) => {
     hook.calls.push({ chatId, active });
-    return { frame: hook.frame, state: hook.state, pointer: hook.pointer, connection: "open" as const };
+    return { frame: hook.frame, state: hook.state, pointer: hook.pointer, connection: hook.connection };
   },
 }));
 
@@ -54,6 +55,7 @@ beforeEach(() => {
   hook.frame = null;
   hook.state = null;
   hook.pointer = null;
+  hook.connection = "open";
 });
 
 afterEach(() => {
@@ -82,6 +84,20 @@ describe("ScreenCard", () => {
     fireEvent.click(card);
     expect(screen.getByTestId("probe")).toHaveTextContent("screen");
     expect(hook.calls.at(-1)).toEqual({ chatId: "c1", active: false });
+    expect(screen.queryByRole("button", { name: en.conversation.screen.watch })).toBeNull();
+  });
+
+  it("an old picture never says Live: dimmed while the line is lost, gone when it closed for good", () => {
+    hook.frame = "blob:old";
+    hook.state = live();
+    hook.connection = "lost";
+    show(true);
+    expect(screen.queryByTestId("screen-card-live")).toBeNull();
+    expect(screen.getByRole("img", { name: en.conversation.screen.screenAlt })).toHaveClass("opacity-40");
+    expect(screen.getByRole("button", { name: en.conversation.screen.watch })).toHaveTextContent(en.conversation.screen.lost);
+    cleanup();
+    hook.connection = "closed";
+    show(true);
     expect(screen.queryByRole("button", { name: en.conversation.screen.watch })).toBeNull();
   });
 

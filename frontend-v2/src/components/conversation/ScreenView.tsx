@@ -173,14 +173,15 @@ function ScreenSurface({ frame, state, pointer, connection, running, edge }: Scr
                 }}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className="block h-full w-full" />
+                <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-full w-full", dimmed && "opacity-40")} />
                 {pointer ? <PointerDot pointer={pointer} testId="screen-fullscreen-pointer" /> : null}
               </div>
             </div>
           ) : (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={frame} alt={t("screenAlt")} className="max-h-full max-w-full object-contain" />
+            <img src={frame} alt={t("screenAlt")} className={cn("max-h-full max-w-full object-contain", dimmed && "opacity-40")} />
           )}
+          {dimmed ? <p role="status" className="absolute inset-x-4 bottom-6 text-center text-sm text-ui-foreground">{status}</p> : null}
           <Button ref={closeRef} variant="ghost" size="icon" aria-label={t("closeFullscreen")} title={t("closeFullscreen")} onClick={() => setFullscreen(false)} className="absolute top-3 right-3 z-10">
             <IconX aria-hidden stroke={STROKE} />
           </Button>

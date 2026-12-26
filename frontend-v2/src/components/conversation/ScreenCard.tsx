@@ -5,6 +5,7 @@ import { IconMaximize } from "@tabler/icons-react";
 import { openComputer, useComputerWindow } from "@/lib/chatCore/computerWindow";
 import { PointerDot } from "./PointerDot";
 import { useScreen } from "./useScreen";
+import { cn } from "@/lib/utils";
 
 const STROKE = 1.75;
 
@@ -12,8 +13,9 @@ export function ScreenCard({ chatId, on }: { chatId: string; on: boolean }) {
   const t = useTranslations("conversation.screen");
   const win = useComputerWindow(chatId);
   const active = on && !win;
-  const { frame, state, pointer } = useScreen(chatId, active);
-  if (!active || state?.screen !== "live" || !frame) return null;
+  const { frame, state, pointer, connection } = useScreen(chatId, active);
+  if (!active || state?.screen !== "live" || !frame || connection === "closed") return null;
+  const live = connection === "open"; // else the last picture of a line that is gone
   return (
     <button
       type="button"
@@ -23,13 +25,19 @@ export function ScreenCard({ chatId, on }: { chatId: string; on: boolean }) {
     >
       <span className="relative block w-full overflow-hidden rounded-lg bg-ui-background">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={frame} alt={t("screenAlt")} className="block h-auto w-full" />
+        <img src={frame} alt={t("screenAlt")} className={cn("block h-auto w-full", !live && "opacity-40")} />
         {pointer ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
       </span>
       <span className="flex w-full items-center gap-1.5 px-0.5 text-xs">
-        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ui-ok" />
-        <span className="shrink-0">{t("live")}</span>
-        <span className="min-w-0 flex-1 truncate text-ui-muted-foreground">{t("its")}</span>
+        {live ? (
+          <>
+            <span aria-hidden data-testid="screen-card-live" className="size-1.5 shrink-0 rounded-full bg-ui-ok" />
+            <span className="shrink-0">{t("live")}</span>
+            <span className="min-w-0 flex-1 truncate text-ui-muted-foreground">{t("its")}</span>
+          </>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-ui-muted-foreground">{t("lost")}</span>
+        )}
         <IconMaximize aria-hidden className="size-3.5 shrink-0 text-ui-muted-foreground" stroke={STROKE} />
       </span>
     </button>

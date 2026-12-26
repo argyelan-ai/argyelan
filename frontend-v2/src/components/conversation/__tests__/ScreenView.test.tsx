@@ -194,6 +194,21 @@ describe("ScreenView details", () => {
     expect(screen.getByRole("img", { name: en.conversation.screen.screenAlt })).toHaveClass("opacity-40");
   });
 
+  it("full screen says it too when the line is lost", () => {
+    const ui = (connection: "open" | "lost") => (
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView frame="blob:live" state={state()} pointer={null} connection={connection} />
+      </NextIntlClientProvider>
+    );
+    const { rerender } = render(ui("open"));
+    fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.fullscreen }));
+    const full = screen.getByTestId("screen-fullscreen");
+    expect(full).not.toHaveTextContent(en.conversation.screen.lost);
+    rerender(ui("lost"));
+    expect(full).toHaveTextContent(en.conversation.screen.lost);
+    expect(full.querySelector("img")).toHaveClass("opacity-40");
+  });
+
   it("keeps the measured size from one picture to the next in full screen", () => {
     const props = (frame: string) => ({ frame, state: state({ width: null, height: null }), pointer: { x: 0.5, y: 0.5, click: false }, connection: "open" as const });
     const ui = (frame: string) => (
