@@ -780,25 +780,33 @@ def _files_sent(fake, method: str) -> list[str]:
     return params["files"] if method == "DOM.setFileInputFiles" else params["data"]["files"]
 
 
-@pytest.mark.parametrize("which", ["screens_own", "link_to_it", "screens_temp_file", "outside", "missing"])
-async def test_a_file_of_screen_is_never_given_to_a_page(files, file_method, which):
+@pytest.fixture(params=["screens_own", "link_to_it", "screens_temp_file", "outside", "missing"])
+def foreign_file(request):
+    return request.param
+
+
+async def test_a_file_of_screen_is_never_given_to_a_page(files, file_method, foreign_file):
     keeper, fake, paths = files
     a = await _agent(keeper)
-    keeper.from_client(a.client, {"id": 50, "method": file_method, "params": _file_call(file_method, paths[which])})
+    keeper.from_client(a.client, {"id": 50, "method": file_method, "params": _file_call(file_method, paths[foreign_file])})
     answer = await a.answer(50)
     assert answer["error"]["message"].startswith("file_refused"), answer
     assert not any(m["method"] == file_method for m in fake.seen)
 
 
-@pytest.mark.parametrize("which", ["a_download", "work_file"])
-async def test_the_agents_own_files_and_downloads_go_as_a_copy(files, file_method, which):
+@pytest.fixture(params=["a_download", "work_file"])
+def own_file(request):
+    return request.param
+
+
+async def test_the_agents_own_files_and_downloads_go_as_a_copy(files, file_method, own_file):
     keeper, fake, paths = files
     a = await _agent(keeper)
-    keeper.from_client(a.client, {"id": 51, "method": file_method, "params": _file_call(file_method, paths[which])})
+    keeper.from_client(a.client, {"id": 51, "method": file_method, "params": _file_call(file_method, paths[own_file])})
     assert "result" in await a.answer(51)
     (sent,) = _files_sent(fake, file_method)
-    assert sent.startswith(keeper.staging + "/") and os.path.basename(sent) == os.path.basename(paths[which])
-    assert Path(sent).read_bytes() == Path(paths[which]).read_bytes()
+    assert sent.startswith(keeper.staging + "/") and os.path.basename(sent) == os.path.basename(paths[own_file])
+    assert Path(sent).read_bytes() == Path(paths[own_file]).read_bytes()
 
 
 @pytest.fixture(params=[
