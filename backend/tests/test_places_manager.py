@@ -873,4 +873,4 @@ def test_the_agent_is_told_the_memory_its_place_really_has():
     from app.services.place_template import MEMORY_LIMIT_BYTES
 
     told = Path(__file__).resolve().parents[2] / "docker/omp-bridge/place-prompt.md"
-    assert f"It has {MEMORY_LIMIT_BYTES // 1024**3} GB of memory" in told.read_text(encoding="utf-8")
+    assert f"It has {MEMORY_LIMIT_BYTES / 1024**3:g} GB of memory" in told.read_text(encoding="utf-8")
