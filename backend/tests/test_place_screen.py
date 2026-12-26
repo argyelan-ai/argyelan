@@ -454,10 +454,10 @@ async def test_a_place_that_stops_while_watched_ends_the_exec(rig, stopped):
         await _state(w, "live")
         assert rig.places.kept, "watching an on place keeps it awake"
         rig.places.looks[rig.place] = Look(None if stopped == "gone" else stopped, None)
-        assert (await _state(w, "off"))["reason"] == "computer_off"
-        assert helper.returncode is not None
+        assert (await _state(w, "off"))["reason"] == "computer_off"  # said before the helper's end
         kept = len(rig.places.kept)
         await asyncio.sleep(0.1)
+        assert helper.returncode is not None
         assert len(rig.spawner.helpers) == 1, "nothing starts again while it is off"
         assert len(rig.places.kept) == kept, "an off place is not kept awake"
         # It comes on again (a message started it): the picture comes back.
@@ -641,6 +641,49 @@ async def test_a_helper_that_comes_back_in_the_same_container_keeps_the_picture(
         await rig.spawner.nth(1)
         async with rig.hub.watching(rig.place) as late:
             assert (await _picture(late))[1] == JPEG
+
+
+async def test_who_joins_while_a_stopped_place_still_ends_gets_no_old_picture(rig):
+    rig.spawner.stubborn = True
+    rig.hub._end_wait_s = 1.0
+    async with rig.hub.watching(rig.place) as first:
+        helper = await rig.spawner.nth(0)
+        helper.state()
+        helper.picture()
+        await _picture(first)
+        rig.places.looks[rig.place] = Look("off", None)
+        while not helper.stdin.closed:  # bounded by the wait below
+            await asyncio.wait_for(asyncio.sleep(0.005), WAIT)
+        async with rig.hub.watching(rig.place) as late:  # the old helper is still ending
+            seen = []
+            while not seen or seen[-1].get("screen") != "off":
+                item = await _next(late)
+                assert not isinstance(item, bytes), "a picture of a computer that is off"
+                seen.append(item)
+            assert [i["screen"] for i in seen] == ["off"]
+
+
+async def test_a_pipe_that_breaks_closes_the_channel_and_it_comes_back(rig):
+    async with rig.hub.watching(rig.place) as watcher:
+        helper = await rig.spawner.nth(0)
+        helper.stdout.set_exception(ConnectionResetError("gone"))
+        assert (await _state(watcher, "failed"))["reason"] == "torn"
+        (await rig.spawner.nth(1)).state()
+        await _state(watcher, "live")
+
+
+async def test_a_channel_that_failed_inside_still_ends_its_helper_and_its_watchers(rig, monkeypatch):
+    async def broken(self, proc):
+        raise RuntimeError("a fault of ours")
+
+    monkeypatch.setattr(place_screen._Channel, "_read", broken)
+    async with rig.hub.watching(rig.place) as watcher:
+        await rig.spawner.nth(0)
+        assert (await _state(watcher, "failed"))["reason"] == "internal"
+        await rig.hub.shutdown()
+        while await _next(watcher) is not None:
+            pass
+    assert rig.spawner.alive() == []
 
 
 # ── leaving never blocks the others ─────────────────────────────────────

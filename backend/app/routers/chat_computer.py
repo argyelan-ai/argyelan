@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import mimetypes
 import os
 import stat
@@ -36,6 +37,8 @@ from app.database import get_session, release_session
 from app.routers.chat_commands import _CodedRoute, _no
 from app.services import chat_record, place_screen, places
 from app.services.open_below import open_below
+
+logger = logging.getLogger("mc.chat_computer")
 
 router = APIRouter(
     prefix="/api/v1/chat-record/chats/{chat_id}", tags=["chat-record"], route_class=_CodedRoute
@@ -320,6 +323,8 @@ SCREEN_MESSAGE_CHARS = 256
 #: of ``docs/specs/chat-commands.md``.
 SCREEN_CLOSE = {"chat_gone": 4404, "chat_record_disabled": 4404, "no_computer": 4409}
 _GOING_AWAY = 1001
+_ARCHIVED = json.dumps({"type": "state", "screen": "off", "reason": "chat_archived", "width": None,
+                        "height": None, "page": None, "control": "agent"})
 
 
 async def _screen_of(user: Any, raw_id: str) -> tuple[uuid.UUID | None, str | None, bool]:
@@ -343,9 +348,12 @@ async def _screen_of(user: Any, raw_id: str) -> tuple[uuid.UUID | None, str | No
         return chat.place_id, None, chat.archived_at is not None
 
 
-async def _still_sees(user: Any, chat_id: str, place_id: uuid.UUID) -> bool:
+async def _still_sees(user: Any, chat_id: str, place_id: uuid.UUID) -> str | None:
+    """None while this person may go on watching, else why not."""
     found, refusal, archived = await _screen_of(user, chat_id)
-    return refusal is None and found == place_id and not archived
+    if refusal is not None or found != place_id:
+        return "chat_gone"
+    return "chat_archived" if archived else None
 
 
 def _seen_number(text: str) -> int | None:
@@ -385,8 +393,7 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
         await websocket.close(code=SCREEN_CLOSE[refusal], reason=refusal)
         return
     if archived:  # an archived chat holds no computer that runs
-        await websocket.send_text(json.dumps({"type": "state", "screen": "off", "reason": "chat_archived",
-                                              "width": None, "height": None, "page": None, "control": "agent"}))
+        await websocket.send_text(_ARCHIVED)
         await websocket.close(code=1000)
         return
 
@@ -412,8 +419,9 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
         async def access() -> tuple[int, str]:
             while True:
                 await asyncio.sleep(SCREEN_ACCESS_S)
-                if not await _still_sees(user, chat_id, place_id):
-                    return SCREEN_CLOSE["chat_gone"], "chat_gone"
+                refusal = await _still_sees(user, chat_id, place_id)
+                if refusal is not None:
+                    return SCREEN_CLOSE.get(refusal, 1000), refusal
 
         tasks = [asyncio.create_task(job()) for job in (send, receive, access)]
         try:
@@ -423,10 +431,16 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
         ended = next(iter(done))
-        if ended is tasks[1] or ended.exception() is not None:
+        if ended is tasks[1] or (ended is tasks[0] and ended.exception() is not None):
             return  # the person left, or the socket broke
-        code, reason = ended.result()
+        if ended.exception() is not None:
+            logger.error("chat_screen_failed error=%s", type(ended.exception()).__name__)
+            code, reason = 1011, None  # the view asks again
+        else:
+            code, reason = ended.result()
     try:
+        if reason == "chat_archived":
+            await websocket.send_text(_ARCHIVED)
         await websocket.close(code=code, reason=reason or "")
     except RuntimeError:  # already closed from the other side
         pass

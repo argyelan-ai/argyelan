@@ -308,7 +308,7 @@ async def test_a_chat_that_cannot_be_seen_any_more_closes_the_screen(rig, monkey
 
     async def access(user, chat_id, place_id):
         looked.set()
-        return not gone.is_set()
+        return "chat_gone" if gone.is_set() else None
 
     monkeypatch.setattr(chat_computer, "SCREEN_ACCESS_S", 0.05)
     monkeypatch.setattr(chat_computer, "_still_sees", access)
@@ -325,6 +325,36 @@ async def test_a_chat_that_cannot_be_seen_any_more_closes_the_screen(rig, monkey
             break
         await asyncio.sleep(0.01)
     assert helper.returncode is not None
+
+
+async def test_a_chat_archived_while_watched_says_so(rig, monkeypatch):
+    async def access(user, chat_id, place_id):
+        return "chat_archived"
+
+    monkeypatch.setattr(chat_computer, "SCREEN_ACCESS_S", 0.05)
+    monkeypatch.setattr(chat_computer, "_still_sees", access)
+    ws = await _watch(rig)
+    while True:
+        got = await ws.item()
+        assert isinstance(got, dict), got
+        if got.get("reason") == "chat_archived":
+            break
+    assert got["screen"] == "off"
+    assert (await ws.item())[:2] == ("closed", 1000)
+
+
+async def test_an_access_look_that_fails_closes_with_a_code_the_view_retries(rig, monkeypatch, caplog):
+    async def access(user, chat_id, place_id):
+        raise ConnectionError("no database: secret-dsn")
+
+    monkeypatch.setattr(chat_computer, "SCREEN_ACCESS_S", 0.05)
+    monkeypatch.setattr(chat_computer, "_still_sees", access)
+    ws = await _watch(rig)
+    while not isinstance(got := await ws.item(), tuple):
+        pass
+    assert got[1] == 1011
+    assert "chat_screen_failed" in caplog.text and "ConnectionError" in caplog.text
+    assert "secret-dsn" not in caplog.text
 
 
 # ── backend shutdown ───────────────────────────────────────────────────

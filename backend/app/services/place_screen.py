@@ -314,6 +314,8 @@ class _Channel:
                 await self._task
             except asyncio.CancelledError:
                 pass
+            except Exception as exc:  # noqa: BLE001 — the helper and the watchers still end
+                logger.error("place_screen_fault place=%s error=%s", self.place_id, type(exc).__name__)
         await self._end()
         for w in self.watchers:
             w._close()
@@ -411,12 +413,23 @@ class _Channel:
             while True:
                 done, _ = await asyncio.wait({reader}, timeout=self.hub._keep_s)
                 if done:
-                    code, good = reader.result()
+                    try:
+                        code, good = reader.result()
+                    except Exception as exc:  # noqa: BLE001 — a fault of ours ends this try, not the channel
+                        logger.error("place_screen_fault place=%s error=%s", self.place_id, type(exc).__name__)
+                        code, good = "internal", False
                     logger.info("place_screen_closed place=%s reason=%s", self.place_id, code)
                     return code, good
                 now = await self._look()
                 if now.state != "on" or now.renewed_at != look.renewed_at:
                     logger.info("place_screen_closed place=%s reason=place_%s", self.place_id, now.state)
+                    # Before the helper's end, which may take seconds: who
+                    # joins meanwhile must not get the old screen.
+                    self._forget()
+                    if now.state != "on":
+                        self._not_on(now)
+                    else:
+                        self._say(_state("starting"))
                     return None, True  # said once it has ended: the next look
                 await self._keep()
         finally:
@@ -434,6 +447,8 @@ class _Channel:
                 return "ended", good
             except Broken as exc:
                 return exc.code, good
+            except OSError:  # the pipe itself broke
+                return "torn", good
             good = True
             if kind == "F":
                 self._show(body)

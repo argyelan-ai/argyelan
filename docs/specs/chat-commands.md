@@ -451,7 +451,7 @@ A WebSocket for watching the screen of the chat's own computer: what its browser
 - **Refused after it opened:** the close reason is the code. `4404` `chat_gone`: no such chat, one the person may not
   see, or an id that is no chat id; all three look the same. `4404` `chat_record_disabled`. `4409` `no_computer`. An
   open screen looks again every 15 s whether the person may still see the chat, and closes with `4404` `chat_gone`
-  when not.
+  when not; a chat archived meanwhile gets the `off` state with `chat_archived` and `1000`.
 - **Server → client, text:**
   - `{"type": "state", "screen": "off" | "starting" | "live" | "failed", "reason": null | <code>, "width": <int> | null,
     "height": <int> | null, "page": {"url": "…", "title": "…"} | null, "control": "agent"}` — at the start and whenever
@@ -464,7 +464,8 @@ A WebSocket for watching the screen of the chat's own computer: what its browser
 - **Client → server:** `{"type": "seen", "n": <number of the last picture>}`. The next picture comes only after it;
   in between only the newest picture waits, never a queue. Every other message, binary ones and a `seen` with another
   number, is dropped and has no effect.
-- **Closing:** `1000` after the state of an archived chat; `1001` when the backend stops.
+- **Closing:** `1000` after the state of an archived chat; `1001` when the backend stops; `1011` when MC could not look
+  whether the person may still see the chat (connect again).
 - **The computer:** watching never starts or wakes it. While it is on, an open screen keeps it from falling asleep,
   as an open chat does; that ends within a minute after the last screen closed. All screens of a chat share one
   channel into the computer; it closes when the last screen closes, when the backend stops, and when the computer
@@ -479,6 +480,7 @@ A WebSocket for watching the screen of the chat's own computer: what its browser
 | `starting` | `null` | the channel into the computer opens | "starting" |
 | `live` | `null` or the computer's own code | the screen runs | the picture |
 | `failed` | `ended` | the screen's helper ended | "no picture"; MC tries again by itself |
+| `failed` | `internal` | a fault in MC itself | the same |
 | `failed` | `cannot_start` | the channel could not be opened | the same |
 | `failed` | `torn` · `too_large` · `bad_kind` · `bad_json` · `bad_fields` · `bad_picture` | the computer sent something MC does not take: the channel was closed | the same |
 | `failed` | `computer_unknown` | MC cannot tell now whether the computer is on | the same |
