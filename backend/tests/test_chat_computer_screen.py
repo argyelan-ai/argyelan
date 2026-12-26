@@ -327,6 +327,15 @@ async def test_a_chat_that_cannot_be_seen_any_more_closes_the_screen(rig, monkey
     assert helper.returncode is not None
 
 
+async def test_switched_off_while_watched_says_so_and_not_that_the_chat_is_gone(rig, monkeypatch):
+    ws = await _watch(rig)
+    await ws.state("off")
+    monkeypatch.setattr(chat_computer.chat_record, "enabled", lambda: False)
+    chat = await chat_computer._still_sees(rig.user, str(rig.chat.id), rig.place)
+    assert chat == "chat_record_disabled"
+    await ws.leave()
+
+
 async def test_a_chat_archived_while_watched_says_so(rig, monkeypatch):
     async def access(user, chat_id, place_id):
         return "chat_archived"

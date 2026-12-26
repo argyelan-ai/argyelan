@@ -301,7 +301,7 @@ class _Channel:
         not one that still waits for a watcher's ``seen``."""
         self.picture = None
         for w in self.watchers:
-            w._picture = None
+            w._picture = w._pointer = None
 
     def _point(self, pointer: dict) -> None:
         for w in self.watchers:

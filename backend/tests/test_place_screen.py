@@ -618,6 +618,21 @@ async def test_a_waiting_picture_does_not_go_out_after_off(rig):
         await _nothing_for(w)
 
 
+async def test_a_waiting_pointer_does_not_go_out_after_off(rig):
+    async with rig.hub.watching(rig.place) as w:
+        helper = await rig.spawner.nth(0)
+        helper.state()
+        await _state(w, "live")
+        helper.json({"type": "pointer", "x": 0.5, "y": 0.5, "click": False})
+        while w._pointer is None:
+            await asyncio.wait_for(asyncio.sleep(0.005), WAIT)
+        rig.places.looks[rig.place] = Look("off", None)
+        while w._state is None:
+            await asyncio.wait_for(asyncio.sleep(0.005), WAIT)
+        assert (await _next(w))["screen"] == "off"
+        await _nothing_for(w)
+
+
 async def test_who_joins_after_a_renewal_gets_no_picture_of_the_old_container(rig):
     async with rig.hub.watching(rig.place) as one:
         helper = await rig.spawner.nth(0)

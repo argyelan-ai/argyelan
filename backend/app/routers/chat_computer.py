@@ -351,7 +351,9 @@ async def _screen_of(user: Any, raw_id: str) -> tuple[uuid.UUID | None, str | No
 async def _still_sees(user: Any, chat_id: str, place_id: uuid.UUID) -> str | None:
     """None while this person may go on watching, else why not."""
     found, refusal, archived = await _screen_of(user, chat_id)
-    if refusal is not None or found != place_id:
+    if refusal is not None:
+        return refusal
+    if found != place_id:
         return "chat_gone"
     return "chat_archived" if archived else None
 
@@ -430,9 +432,9 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        ended = next(iter(done))
-        if ended is tasks[1] or (ended is tasks[0] and ended.exception() is not None):
+        if tasks[1] in done or (tasks[0] in done and tasks[0].exception() is not None):
             return  # the person left, or the socket broke
+        ended = tasks[0] if tasks[0] in done else tasks[2]
         if ended.exception() is not None:
             logger.error("chat_screen_failed error=%s", type(ended.exception()).__name__)
             code, reason = 1011, None  # the view asks again
