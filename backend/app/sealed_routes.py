@@ -248,6 +248,10 @@ NO_TOKEN_ROUTES: dict[str, NoTokenRoute] = {
     "/api/v1/vault/stream": NoTokenRoute("own_auth", "login via stream ticket", "authenticate_websocket"),
     "/api/v1/vault/voice-highlight": NoTokenRoute("own_auth", "login via stream ticket", "authenticate_websocket"),
     "/api/v1/vault/voice-display": NoTokenRoute("own_auth", "login via stream ticket", "authenticate_websocket"),
+    "/api/v1/chat-record/chats/{chat_id}/computer/screen": NoTokenRoute(
+        "own_auth", "a viewer's login via stream ticket, as for the chat's entries; watching only",
+        "websocket_user",
+    ),
 }
 
 

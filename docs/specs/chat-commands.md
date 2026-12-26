@@ -387,7 +387,7 @@ nothing to the program.
 
 ### The Files and Computer menu (a chat's own computer, ADR-121)
 
-These four routes need a chat with a computer of its own. A chat that has none (an agent's chat) answers
+These routes need a chat with a computer of its own. A chat that has none (an agent's chat) answers
 **409** `no_computer`; the other access and refusal rules (`chat_gone`, `chat_record_disabled`) are as for the routes
 here. Reading files needs a viewer and works in an archived chat and while the computer is off; the two switches need
 an admin and refuse an archived chat (`chat_archived`).
@@ -436,6 +436,58 @@ so no character of a name can break the header.
   `Content-Security-Policy: default-src 'none'; sandbox`.
 - **404** `file_unknown`: no such file, a folder, a link, a pipe or device, or a name that leaves the folder
   (`..`, an absolute path, an empty part). `path` is URL-decoded before it is checked.
+
+### `WS /computer/screen?ticket=…` — watching the computer's screen
+
+A WebSocket for watching the screen of the chat's own computer: what its browser shows, while the agent works in it.
+**Watching only:** nothing a client sends goes into the computer. Backend: `backend/app/routers/chat_computer.py`,
+`backend/app/services/place_screen.py`.
+
+- **Open:** `POST /api/v1/auth/stream-ticket` with `{"path": "/api/v1/chat-record/chats/<chat>/computer/screen"}`, then
+  open the socket with `?ticket=`. A ticket opens one socket, once. The same right to see as `…/entries` (a viewer,
+  an archived chat too).
+- **Refused before it opens:** close code `4001` (no ticket, a used or unknown one, one for another path) and `4003`
+  (a role below viewer).
+- **Refused after it opened:** the close reason is the code. `4404` `chat_gone`: no such chat, one the person may not
+  see, or an id that is no chat id; all three look the same. `4404` `chat_record_disabled`. `4409` `no_computer`. An
+  open screen looks again every 15 s whether the person may still see the chat, and closes with `4404` `chat_gone`
+  when not; a chat archived meanwhile gets the `off` state with `chat_archived` and `1000`.
+- **Server → client, text:**
+  - `{"type": "state", "screen": "off" | "starting" | "live" | "failed", "reason": null | <code>, "width": <int> | null,
+    "height": <int> | null, "page": {"url": "…", "title": "…"} | null, "control": "agent"}` — at the start and whenever
+    it changes. Only the newest one waits for a slow client. `control` is always `agent` here (taking over comes later).
+    `url` is cut to 2048 characters, `title` to 300, both without control characters; they are text from the computer,
+    shown as text and never as a link or markup.
+  - `{"type": "pointer", "x": 0..1, "y": 0..1, "click": <bool>}` — where the agent points, only when it is known.
+- **Server → client, binary:** 4 bytes picture number (big endian, it grows for the life of the socket's channel and
+  starts again at 1 after `4294967295`), then one JPEG.
+- **Client → server:** `{"type": "seen", "n": <number of the last picture>}`. The next picture comes only after it;
+  in between only the newest picture waits, never a queue. Every other message, binary ones and a `seen` with another
+  number, is dropped and has no effect.
+- **Closing:** `1000` after the state of an archived chat; `1001` when the backend stops; `1011` when MC could not look
+  whether the person may still see the chat (connect again).
+- **The computer:** watching never starts or wakes it. While it is on, an open screen keeps it from falling asleep,
+  as an open chat does; that ends within a minute after the last screen closed. All screens of a chat share one
+  channel into the computer; it closes when the last screen closes, when the backend stops, and when the computer
+  stops, pauses or is renewed, and it comes back by itself once the computer is on again.
+
+| `screen` | `reason` | Meaning | The client shows |
+|---|---|---|---|
+| `off` | `computer_off` | the computer is off, paused, failed or gone | "the computer is off"; the picture comes back by itself when it is on |
+| `off` | `places_disabled` | this installation runs no computers of their own now | the same |
+| `off` | `chat_archived` | the chat is archived; the socket closes | the same |
+| `starting` | `computer_starting` | the computer is starting | "starting" |
+| `starting` | `null` | the channel into the computer opens | "starting" |
+| `live` | `null` or the computer's own code | the screen runs | the picture |
+| `failed` | `ended` | the screen's helper ended | "no picture"; MC tries again by itself |
+| `failed` | `internal` | a fault in MC itself | the same |
+| `failed` | `cannot_start` | the channel could not be opened | the same |
+| `failed` | `torn` · `too_large` · `bad_kind` · `bad_json` · `bad_fields` · `bad_picture` | the computer sent something MC does not take: the channel was closed | the same |
+| `failed` | `computer_unknown` | MC cannot tell now whether the computer is on | the same |
+| `failed` | another code | the computer's own code (lower case letters, digits, `_`) | "no picture" and the code |
+
+What a computer says is never trusted: its messages are checked field by field and made again by MC, and no picture,
+address or title goes into a log.
 
 ## Every refusal
 
