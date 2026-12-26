@@ -559,3 +559,31 @@ async def test_a_real_child_process_speaks_interface_b_and_leaves_nothing_behind
     assert len(procs) == 1 and procs[0].returncode is not None
     with pytest.raises(ProcessLookupError):
         os.kill(procs[0].pid, 0)
+
+
+def test_the_backend_ends_the_screens_when_it_stops():
+    """The lifespan's shutdown calls :func:`place_screen.shutdown` (a full
+    lifespan needs PostgreSQL; what the call does is proven above)."""
+    import inspect
+
+    from app import main
+
+    after_yield = inspect.getsource(main.lifespan).split("    yield\n", 1)[1]
+    assert "_place_screen.shutdown()" in after_yield
+
+
+async def test_the_process_hub_ends_through_shutdown(monkeypatch):
+    spawner = Spawner()
+
+    async def look(_):
+        return Look("on", None)
+
+    async def keep(_):
+        return None
+
+    monkeypatch.setattr(place_screen, "_hub", ScreenHub(spawn=spawner, look=look, keep=keep, name=str,
+                                                        keep_s=0.02, retry_s=(0.01,), end_wait_s=0.05))
+    async with place_screen.hub().watching(uuid.uuid4()):
+        helper = await spawner.nth(0)
+        await place_screen.shutdown()
+    assert helper.returncode is not None

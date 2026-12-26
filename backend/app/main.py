@@ -312,6 +312,13 @@ async def lifespan(app: FastAPI):
             "no seal-failure card, no stop of an unexpected sealed container"
         )
     yield
+    # The screens of chats' computers (place_screen): every `docker exec`
+    # behind an open screen ends with the backend, none is left running.
+    try:
+        from app.services import place_screen as _place_screen
+        await _place_screen.shutdown()
+    except Exception as e:
+        logger.warning("place screens stop failed (non-fatal): %s", e)
     for _sealed_task in (getattr(app.state, "sealed_watch_task", None),
                          getattr(app.state, "sealed_chat_mirror_task", None)):
         if _sealed_task is not None and not _sealed_task.done():

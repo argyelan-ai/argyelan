@@ -5,10 +5,14 @@ is the one the operator sees in **Files** (``/workspace/files`` in the place)
 and it outlives the place. Everything here reads that folder without following
 a link at any part, and every refusal carries a code of
 ``docs/specs/chat-commands.md``.
+
+``WS …/computer/screen`` shows the place's screen to a person who watches
+(``services/place_screen.py``); watching only, nothing goes into the place.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import mimetypes
 import os
 import stat
@@ -22,15 +26,15 @@ from typing import Any, BinaryIO
 from urllib.parse import quote
 
 import anyio
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, WebSocket
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.auth import Role, require_role
+from app.auth import WS_CLOSE_FORBIDDEN, WS_CLOSE_UNAUTHENTICATED, Role, has_role, require_role, websocket_user
 from app.database import get_session, release_session
 from app.routers.chat_commands import _CodedRoute, _no
-from app.services import chat_record, places
+from app.services import chat_record, place_screen, places
 from app.services.open_below import open_below
 
 router = APIRouter(
@@ -304,3 +308,125 @@ async def get_computer_file(path: str, place_id: uuid.UUID = Depends(_seeing)):
     except BaseException:
         handle.close()
         raise
+
+
+# ── the screen ──────────────────────────────────────────────────────────
+
+#: How often an open screen looks again whether its person may still see the chat.
+SCREEN_ACCESS_S = 15.0
+#: The largest client message that is read at all; ``seen`` is a few bytes.
+SCREEN_MESSAGE_CHARS = 256
+#: Close codes after the socket was accepted; the close reason is the code
+#: of ``docs/specs/chat-commands.md``.
+SCREEN_CLOSE = {"chat_gone": 4404, "chat_record_disabled": 4404, "no_computer": 4409}
+_GOING_AWAY = 1001
+
+
+async def _screen_of(user: Any, raw_id: str) -> tuple[uuid.UUID | None, str | None, bool]:
+    """``(place_id, refusal, archived)`` for this person, as for ``…/entries``:
+    a malformed id, an unknown chat and one they may not see are all
+    ``chat_gone``. The connection is closed before the socket runs."""
+    if not chat_record.enabled():
+        return None, "chat_record_disabled", False
+    try:
+        chat_id = uuid.UUID(raw_id)
+    except ValueError:
+        return None, "chat_gone", False
+    from app import database
+
+    async with database.async_session_maker() as s:
+        chat = await chat_record.get_chat(s, user, chat_id)
+        if chat is None:
+            return None, "chat_gone", False
+        if chat.place_id is None:
+            return None, "no_computer", False
+        return chat.place_id, None, chat.archived_at is not None
+
+
+async def _still_sees(user: Any, chat_id: str, place_id: uuid.UUID) -> bool:
+    found, refusal, archived = await _screen_of(user, chat_id)
+    return refusal is None and found == place_id and not archived
+
+
+def _seen_number(text: str) -> int | None:
+    """``{"type": "seen", "n": <int>}``, else None: everything else a client
+    sends is dropped here and goes nowhere."""
+    if len(text) > SCREEN_MESSAGE_CHARS:
+        return None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or doc.get("type") != "seen":
+        return None
+    n = doc.get("n")
+    return n if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 0xFFFFFFFF else None
+
+
+@router.websocket("/computer/screen")
+async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str | None = None) -> None:
+    """Watch the screen of this chat's own computer (interface A,
+    ``docs/specs/chat-commands.md``). A single-use stream ticket for exactly
+    this path; the same right to see as ``…/entries``. Binary frames: 4 bytes
+    picture number (big endian) and a JPEG; text frames: ``state`` and
+    ``pointer``. The client says ``{"type":"seen","n":…}`` before it gets the
+    next picture; nothing else it sends has any effect. Watching never starts
+    a computer that is off."""
+    user = await websocket_user(websocket, ticket=ticket)
+    if user is None:
+        await websocket.close(code=WS_CLOSE_UNAUTHENTICATED)
+        return
+    if not has_role(user, Role.VIEWER):
+        await websocket.close(code=WS_CLOSE_FORBIDDEN)
+        return
+    await websocket.accept()
+    place_id, refusal, archived = await _screen_of(user, chat_id)
+    if refusal is not None:
+        await websocket.close(code=SCREEN_CLOSE[refusal], reason=refusal)
+        return
+    if archived:  # an archived chat holds no computer that runs
+        await websocket.send_text(json.dumps({"type": "state", "screen": "off", "reason": "chat_archived",
+                                              "width": None, "height": None, "page": None, "control": "agent"}))
+        await websocket.close(code=1000)
+        return
+
+    async with place_screen.hub().watching(place_id) as watcher:
+
+        async def send() -> tuple[int, str | None]:
+            while (item := await watcher.next()) is not None:
+                if isinstance(item, bytes):
+                    await websocket.send_bytes(item)
+                else:
+                    await websocket.send_text(json.dumps(item))
+            return _GOING_AWAY, None
+
+        async def receive() -> None:
+            while True:
+                message = await websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    return
+                text = message.get("text")
+                if text is not None and (n := _seen_number(text)) is not None:
+                    watcher.seen(n)
+
+        async def access() -> tuple[int, str]:
+            while True:
+                await asyncio.sleep(SCREEN_ACCESS_S)
+                if not await _still_sees(user, chat_id, place_id):
+                    return SCREEN_CLOSE["chat_gone"], "chat_gone"
+
+        tasks = [asyncio.create_task(job()) for job in (send, receive, access)]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        ended = next(iter(done))
+        if ended is tasks[1] or ended.exception() is not None:
+            return  # the person left, or the socket broke
+        code, reason = ended.result()
+    try:
+        await websocket.close(code=code, reason=reason or "")
+    except RuntimeError:  # already closed from the other side
+        pass
