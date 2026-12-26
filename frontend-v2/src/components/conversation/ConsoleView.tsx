@@ -52,7 +52,7 @@ function Entry({ entry }: { entry: ConsoleCommand }) {
     <div data-console-entry className="flex flex-col gap-1">
       <div className="whitespace-pre-wrap wrap-anywhere text-ui-foreground">{`$ ${maskSecrets(entry.command)}`}</div>
       {cut ? (
-        <Button variant="ghost" size="sm" className="-ml-2.5 self-start touch:-ml-3" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <Button variant="ghost" size="sm" className="-ml-2.5 self-start font-sans touch:-ml-3" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
           {open ? message("less") : c("showAll", { count: lines.length })}
         </Button>
       ) : null}
