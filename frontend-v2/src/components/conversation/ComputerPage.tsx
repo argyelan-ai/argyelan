@@ -101,6 +101,7 @@ export function ComputerPage({ chatId, place, isAdmin }: { chatId: string; place
             {pending !== null ? (
               <div className="flex flex-col gap-2">
                 <p className="text-sm text-ui-foreground">{tc("githubRemoves")}</p>
+                {pending ? null : <p className="text-sm text-ui-foreground">{tc("githubCopies")}</p>}
                 <div className="flex justify-end gap-2">
                   <Button type="button" variant="ghost" onClick={() => setPending(null)}>
                     {common("cancel")}

@@ -383,6 +383,7 @@ async def _empty_used_tables_pg(conn) -> None:
     used = [r[0] for r in await conn.execute(_text(has_rows))]
     if used:
         names = ", ".join(f'"{t}"' for t in used)
+        await conn.execute(_text("SET LOCAL lock_timeout = '60s'"))  # an error, never a job that stands still
         await conn.execute(_text(f"TRUNCATE TABLE {names} RESTART IDENTITY CASCADE"))
 
 
@@ -425,8 +426,10 @@ async def setup_db():
         async with test_engine.begin() as conn:
             await _empty_used_tables_pg(conn)
         yield
-        await _connections_given_back()
-        await test_engine.dispose()
+        try:
+            await _connections_given_back()
+        finally:
+            await test_engine.dispose()
         return
     async with test_engine.begin() as conn:
         await _ensure_pristine_schema(conn)

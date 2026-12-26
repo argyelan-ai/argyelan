@@ -373,10 +373,11 @@ export function ChatRowMenu({
             <motion.div
               key="menu"
               data-testid="chat-row-menu"
-              className={cn(OVERLAY_WINDOW, "fixed z-[100]", onPage && "max-h-[calc(100dvh-16px)] overflow-y-auto")}
+              className={cn(OVERLAY_WINDOW, "fixed z-[100]", onPage && "overflow-y-auto")}
               style={{
                 top: pos.top,
                 left: pos.left,
+                maxHeight: onPage ? `calc(100dvh - ${pos.top + 8}px)` : undefined,
                 width: onPage ? Math.min(PAGE_WIDTH, Math.max(240, window.innerWidth - 16)) : MENU_WIDTH,
               }}
               initial={{ opacity: 0, y: -4, scale: 0.98 }}

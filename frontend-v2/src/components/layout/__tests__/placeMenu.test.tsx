@@ -483,6 +483,18 @@ describe("computer page", () => {
     expect(within(page).queryByText("Installed programs are removed. Files and chat stay.")).toBeNull();
   });
 
+  it("turning GitHub off says what it cannot take back; turning it on does not", async () => {
+    const { rerender } = mount(further, place({ state: "on", github: true }));
+    const page = await openComputer();
+    await userEvent.click(within(page).getByRole("switch", { name: "GitHub access" }));
+    expect(within(page).getByText(en.conversation.computer.githubCopies)).toBeInTheDocument();
+    await userEvent.click(within(page).getByRole("button", { name: "Cancel" }));
+    rerender(place({ state: "on", github: false }));
+    await userEvent.click(within(page).getByRole("switch", { name: "GitHub access" }));
+    expect(within(page).getByText(en.conversation.computer.githubRemoves)).toBeInTheDocument();
+    expect(within(page).queryByText(en.conversation.computer.githubCopies)).toBeNull();
+  });
+
   it("a new chat's switch changes at once without asking", async () => {
     mount(further, place({ state: "new", github: false }));
     const page = await openComputer();

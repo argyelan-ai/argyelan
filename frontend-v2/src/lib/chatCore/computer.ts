@@ -18,6 +18,8 @@ export interface PlaceFileList {
 
 const chatPath = (chatId: string) => `/api/v1/chat-record/chats/${encodeURIComponent(chatId)}`;
 const DOWNLOAD_TIMEOUT_MS = 120_000;
+/** The GitHub switch answers when the new computer is up: at most two tries of 30 s, and Docker's own time. */
+const SWITCH_TIMEOUT_MS = 90_000;
 
 /** Where one file of the chat's own folder is read; every part of the path is
  *  encoded on its own (`a b/é#?.txt` stays two parts and loses nothing). */
@@ -39,11 +41,11 @@ export const listPlaceFiles = (chatId: string, signal?: AbortSignal): Promise<Pl
 
 /** **Turn off now**: stops this chat's computer at once; files and chat stay. */
 export const turnOffComputer = (chatId: string): Promise<void> =>
-  call<unknown>(`${chatPath(chatId)}/computer/off`, { method: "POST" }).then(() => undefined);
+  call<unknown>(`${chatPath(chatId)}/computer/off`, { method: "POST" }, SWITCH_TIMEOUT_MS).then(() => undefined);
 
 /** The chat's GitHub access switch; changing it renews the computer at once. */
 export const setGithubAccess = (chatId: string, on: boolean): Promise<{ on: boolean }> =>
-  call<unknown>(`${chatPath(chatId)}/computer/github`, { method: "POST", body: JSON.stringify({ on }) }).then((raw) => {
+  call<unknown>(`${chatPath(chatId)}/computer/github`, { method: "POST", body: JSON.stringify({ on }) }, SWITCH_TIMEOUT_MS).then((raw) => {
     const answer = (raw ?? {}) as { on?: unknown };
     return { on: typeof answer.on === "boolean" ? answer.on : on };
   });

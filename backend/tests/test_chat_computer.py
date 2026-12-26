@@ -472,3 +472,16 @@ async def test_a_folder_with_very_many_names_is_not_read_whole(rig, monkeypatch)
     monkeypatch.setattr(chat_computer, "islice", counted)
     got = (await rig.client.get(f"{rig.url}/computer/files", headers=rig.auth)).json()
     assert taken == [6] and len(got["files"]) == 5 and got["truncated"] is True
+
+
+async def test_a_big_folder_never_hides_the_file_beside_it(rig, monkeypatch):
+    """`node_modules` comes before `report.pdf` by name; the walk goes level by level."""
+    root = _files(rig)
+    (root / "app" / "node_modules").mkdir(parents=True)
+    for n in range(30):
+        (root / "app" / "node_modules" / f"m{n}.js").write_text("x")
+    (root / "report.pdf").write_text("x")
+    monkeypatch.setattr("app.routers.chat_computer.MAX_SCAN", 10)
+    got = (await rig.client.get(f"{rig.url}/computer/files", headers=rig.auth)).json()
+    assert "report.pdf" in [f["path"] for f in got["files"]]
+    assert got["truncated"] is True

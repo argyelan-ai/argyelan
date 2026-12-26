@@ -13,6 +13,7 @@ import mimetypes
 import os
 import stat
 import uuid
+from collections import deque
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from itertools import islice
@@ -154,59 +155,67 @@ def _usable_name(name: str) -> bool:
     return not any(ord(char) < 32 or ord(char) == 127 for char in name)
 
 
+def _open_folder(root_fd: int, parts: tuple[str, ...]) -> int:
+    """A folder below the root, every part opened relative to the one before
+    it without following a link. The caller closes it."""
+    fd = os.dup(root_fd)
+    for part in parts:
+        try:
+            child = os.open(part, _ROOT_FLAGS, dir_fd=fd)
+        finally:
+            os.close(fd)
+        fd = child
+    return fd
+
+
 def _walk_files(root: Path) -> tuple[list[dict[str, Any]], bool]:
-    """Every regular file below ``root`` (relative POSIX paths), newest first,
-    and whether the walk stopped early. Every folder is opened relative to the
-    one before it with ``O_NOFOLLOW``; links, pipes and devices are skipped."""
+    """Regular files below ``root`` (relative POSIX paths), newest first, and
+    whether some are missing. Level by level, so a folder with thousands of
+    files (``node_modules``) never uses up the walk before the files beside it
+    are seen. Links, pipes and devices are skipped."""
     try:
         root_fd = os.open(root, _ROOT_FLAGS)
     except OSError:
         return [], False
     found: list[tuple[str, int, int]] = []
+    folders: deque[tuple[str, ...]] = deque([()])
     scanned = 0
-    truncated = False
-
-    def walk(dir_fd: int, prefix: tuple[str, ...], depth: int) -> None:
-        nonlocal scanned, truncated
-        try:
-            with os.scandir(dir_fd) as it:  # never more names than may be looked at: a place can make millions
-                names = sorted(entry.name for entry in islice(it, MAX_SCAN + 1 - scanned))
-        except OSError:
-            return
-        for name in names:
-            if truncated:
-                return
-            scanned += 1
-            if scanned > MAX_SCAN:
-                truncated = True
-                return
+    truncated = too_deep = False
+    try:
+        while folders and not truncated:
+            parts = folders.popleft()
             try:
-                st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+                fd = _open_folder(root_fd, parts)
             except OSError:
                 continue
-            if stat.S_ISDIR(st.st_mode):
-                if not _usable_name(name):
-                    continue
-                if depth >= MAX_DEPTH:
-                    truncated = True
-                    continue
-                try:
-                    child = os.open(name, _ROOT_FLAGS, dir_fd=dir_fd)
-                except OSError:
-                    continue
-                try:
-                    walk(child, (*prefix, name), depth + 1)
-                finally:
-                    os.close(child)
-            elif stat.S_ISREG(st.st_mode):
-                if not _usable_name(name):
-                    continue
-                found.append(("/".join((*prefix, name)), st.st_size, st.st_mtime_ns))
-
-    try:
-        walk(root_fd, (), 0)
+            try:
+                with os.scandir(fd) as it:  # never more names than may be looked at: a place can make millions
+                    names = sorted(entry.name for entry in islice(it, MAX_SCAN + 1 - scanned))
+                for name in names:
+                    scanned += 1
+                    if scanned > MAX_SCAN:
+                        truncated = True
+                        break
+                    if not _usable_name(name):
+                        continue
+                    try:
+                        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISREG(st.st_mode):
+                        found.append(("/".join((*parts, name)), st.st_size, st.st_mtime_ns))
+                    elif stat.S_ISDIR(st.st_mode):
+                        if len(parts) < MAX_DEPTH:
+                            folders.append((*parts, name))
+                        else:
+                            too_deep = True
+            except OSError:
+                continue
+            finally:
+                os.close(fd)
     finally:
         os.close(root_fd)
+    truncated = truncated or too_deep
 
     found.sort(key=lambda row: (-row[2], row[0]))
     if len(found) > MAX_FILES:

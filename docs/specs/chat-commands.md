@@ -421,7 +421,7 @@ first. Links are never followed and never listed.
 
 - **200** `{"files": [{"path": "notes.txt", "size": 12, "modified": "2026-12-26T10:00:00+00:00"}, …],
   "truncated": false}` — `path` is relative to the files folder with `/`; `size` in bytes; `modified` in UTC.
-  At most 500 files, looking at no more than 5000 entries and 12 folder levels; `truncated` is true when the walk
+  At most 500 files, looking at no more than 5000 entries and 12 folder levels, upper levels first; `truncated` is true when the walk
   stopped early or more than 500 files exist. A missing files folder is an empty list.
 - Paths that are not UTF-8 or contain control characters are left out.
 
