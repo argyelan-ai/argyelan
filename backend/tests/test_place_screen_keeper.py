@@ -1154,15 +1154,58 @@ async def test_the_person_gets_in_only_after_every_session_is_detached():
     assert await asyncio.wait_for(cut, WAIT) == 1
 
 
-async def test_a_cut_does_not_hang_on_a_browser_that_does_not_answer(monkeypatch):
+async def test_a_cut_the_browser_does_not_confirm_has_failed_and_can_be_asked_again(monkeypatch):
+    """It must not hang, and it must not say "closed" either: the agent may
+    still be attached, so no person may be let in."""
     monkeypatch.setattr(keeper_mod, "DETACH_WAIT_S", 0.2)
     keeper = keeper_mod.Keeper(max_tabs=3)
-    SlowDetach(keeper)
+    fake = SlowDetach(keeper)
     keeper.screen = "live"
     await _agent(keeper)
     t0 = time.monotonic()
-    assert await keeper.cut() == 1
+    with pytest.raises(keeper_mod.CdpError, match="cut_unconfirmed"):
+        await keeper.cut()
     assert time.monotonic() - t0 < 2.0
+    assert keeper.door_open is False
+    fake.release()
+    assert await keeper.cut() == 0
+
+
+async def test_a_cut_also_waits_for_a_connection_that_ended_just_before_it():
+    keeper = keeper_mod.Keeper(max_tabs=3)
+    fake = SlowDetach(keeper)
+    keeper.screen = "live"
+    a = await _agent(keeper)
+    keeper.close_client(a.client)  # the agent hung up by itself
+    cut = asyncio.get_running_loop().create_task(keeper.cut())
+    await asyncio.sleep(0.1)
+    assert not cut.done()
+    fake.release()
+    assert await asyncio.wait_for(cut, WAIT) == 0
+
+
+async def test_the_control_socket_says_that_a_cut_was_not_confirmed(browser):
+    keeper, _ = browser
+
+    class NoCut:
+        async def cut(self):
+            raise keeper_mod.CdpError(keeper_mod.CUT_UNCONFIRMED)
+
+    folder = tempfile.mkdtemp(prefix="pk", dir="/tmp")
+    path = os.path.join(folder, "c.sock")
+    control = keeper_mod.Control(keeper, None, NoCut(), path)
+    await control.open()
+    try:
+        reader, writer = await asyncio.open_unix_connection(path)
+        writer.write(b'{"op":"door","open":false}\n')
+        assert json.loads(await reader.readline()) == {"type": "error", "reason": "cut_unconfirmed"}
+        writer.write(b'{"op":"state"}\n')
+        assert json.loads(await reader.readline())["type"] == "state"  # the line stays usable
+        writer.close()
+    finally:
+        control.server.close()
+        os.unlink(path)
+        os.rmdir(folder)
 
 
 # ── a connection that does not read ─────────────────────────────────────

@@ -112,6 +112,8 @@ STAGING_KEEP_S = 3600.0
 #: screen the door stays bound and answers this.
 PERSON_HAS_CONTROL = "person_has_control"
 DOOR_TAKEN = "door_taken"
+#: The browser did not confirm that the agent is out: nobody may take over.
+CUT_UNCONFIRMED = "cut_unconfirmed"
 
 #: The methods an agent may send (one per line, ``#`` comments). Root's file
 #: in the image; the copy next to this program in the repository.
@@ -328,6 +330,7 @@ class Keeper:
         self.allowed = load_allowed(_allow_file()) if allowed is None else allowed
         self._said: set[str] = set()  # refusals already in the log
         self._session_target: dict[str, str] = {}
+        self._leaving: set[str] = set()  # told to detach, not confirmed yet
         self.browser_target: str | None = None  # the browser's own target id
         self.transport: Callable[[bytes], None] | None = None
         self._next = 0
@@ -367,6 +370,7 @@ class Keeper:
         self.clients.clear()
         self._owner.clear()
         self._session_target.clear()
+        self._leaving.clear()
         self.targets.clear()
         self.front = None
         self._layout.clear()
@@ -761,24 +765,36 @@ class Keeper:
         if self.transport is None:
             return []
         loop = asyncio.get_running_loop()
+        self._leaving.update(sessions)
         return [loop.create_task(self._detach(s)) for s in reversed(sessions)]  # children first, the root last
 
     async def _detach(self, session: str, parent: str | None = None) -> None:
-        with contextlib.suppress(Exception):
-            await self.call("Target.detachFromTarget", {"sessionId": session}, session=parent, timeout=DETACH_WAIT_S)
+        with contextlib.suppress(asyncio.TimeoutError, OSError):
+            with contextlib.suppress(CdpError):  # it answered: no such session, so gone too
+                await self.call("Target.detachFromTarget", {"sessionId": session}, session=parent,
+                                timeout=DETACH_WAIT_S)
+            self._leaving.discard(session)
 
     # -- the agent door -----------------------------------------------------
 
     async def cut(self) -> int:
         """Every agent connection closed, and done only when the browser has
         detached each of its sessions: before that the agent could still
-        catch what the person sends."""
+        catch what the person sends. Also those of a connection that ended
+        by itself just before. A browser that does not say so in time is a
+        cut that failed (``cut_unconfirmed``): the door stays closed and no
+        person may be let in; a second cut asks again."""
         self.door_open = False
         agents = [c for c in self.clients if c.kind == "agent"]
+        again = list(self._leaving)
         waits = [t for client in agents for t in self.close_client(client)]
+        waits += [asyncio.get_running_loop().create_task(self._detach(s)) for s in again]
         if waits:
             await asyncio.wait(waits, timeout=DETACH_WAIT_S + 1.0)
         self._changed()
+        if self._leaving:
+            logger.error("cut_unconfirmed sessions=%d", len(self._leaving))
+            raise CdpError(CUT_UNCONFIRMED)
         return len(agents)
 
     # -- the pointer --------------------------------------------------------
@@ -1151,14 +1167,15 @@ class Door:
         """Nobody new gets in (the listener stays bound and answers 503
         ``person_has_control``), then every agent connection is closed and
         its sessions detached."""
-        n = await self.keeper.cut()
-        if self.writers:
-            await asyncio.sleep(CLOSE_GRACE_S)  # each one's close frame first (1001, "going away")
-        for w in list(self.writers):
-            with contextlib.suppress(Exception):
-                w.close()
-        self.writers.clear()
-        return n
+        try:
+            return await self.keeper.cut()
+        finally:
+            if self.writers:
+                await asyncio.sleep(CLOSE_GRACE_S)  # each one's close frame first (1001, "going away")
+            for w in list(self.writers):
+                with contextlib.suppress(Exception):
+                    w.close()
+            self.writers.clear()
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if not self.keeper.door_open:
@@ -1407,8 +1424,11 @@ class Control:
                         except OSError:
                             reply = {"type": "error", "reason": DOOR_TAKEN}
                     elif req.get("open") is False:
-                        n = await self.door.cut()
-                        reply = {"type": "door", "door": "closed", "cut": n}
+                        try:
+                            n = await self.door.cut()
+                            reply = {"type": "door", "door": "closed", "cut": n}
+                        except CdpError as exc:
+                            reply = {"type": "error", "reason": str(exc)}
                     else:
                         reply = {"type": "error", "reason": "bad_request"}
                 else:

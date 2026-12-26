@@ -61,7 +61,7 @@ One long-lived `docker exec -i -u screen <place> place-screen` per watched place
 
 MC asks the keeper to hand over. The keeper cuts the agent's connection, refuses new ones, and only then lets the person's input in. Text goes in over CDP as whole text, not key by key. "I'm done" reverses the order. Both changes are told to the agent. No input is logged or stored.
 
-The cut ends the agent's connections, and **waits** until every one of their sessions is detached before the person's input goes in (at most 5 s each). A call that was accepted before the cut, but waited for the screen or for a file copy, checks the door again right before it acts, and does nothing after a cut; so does a message already read from a socket.
+The cut ends the agent's connections, and **waits** until every one of their sessions is detached before the person's input goes in (at most 5 s each). If the browser does not confirm it in that time, the cut has failed (`cut_unconfirmed`): the door stays closed, nobody is let in, and a second cut asks again. A call that was accepted before the cut, but waited for the screen or for a file copy, checks the door again right before it acts, and does nothing after a cut; so does a message already read from a socket.
 
 What ends with the session, measured through the real cut: scripts for new documents, request interception, extra request headers, user agent, time zone, locale, media and touch emulation, scripts turned off, CSP bypass, screencast, drag and file chooser interception. Two things stay until the page loads again: a binding is a dead function, and a changed window size stays. What the agent must not leave is not allowed at all: frozen pages, a fake offline state, ignored input, browser-wide permissions, a second debugger.
 
