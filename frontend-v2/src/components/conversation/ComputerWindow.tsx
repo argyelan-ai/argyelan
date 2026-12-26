@@ -4,10 +4,12 @@ import { useEffect } from "react";
 import { useTranslations } from "next-intl";
 import { Dialog, usePhone } from "@/components/foundation/Overlay";
 import { TabPanel, Tabs } from "@/components/foundation/Tabs";
+import type { TimelineItem } from "@/lib/chatCore/timeline";
 import type { ChatPlace } from "@/lib/chatCore/types";
 import { closeComputer, openComputer, useComputerWindow } from "@/lib/chatCore/computerWindow";
 import { ChatFilesPage } from "./ChatFilesPage";
 import { ComputerPage } from "./ComputerPage";
+import { ConsoleView } from "./ConsoleView";
 import { ScreenView } from "./ScreenView";
 import { usePlaceFiles } from "./usePlaceFiles";
 
@@ -17,12 +19,14 @@ export function ComputerWindow({
   turnEnd,
   running,
   isAdmin,
+  items = [],
 }: {
   chatId: string;
   place: ChatPlace | null;
   turnEnd: number;
   running: boolean;
   isAdmin: boolean;
+  items?: TimelineItem[];
 }) {
   const t = useTranslations("conversation");
   const ts = useTranslations("conversation.screen");
@@ -41,9 +45,10 @@ export function ComputerWindow({
 
   if (!place || !win) return null;
 
-  const items = [
+  const tabs = [
     { value: "screen", label: ts("tab") },
     { value: "files", label: tf("title") },
+    { value: "console", label: ts("console") },
   ];
 
   return (
@@ -56,9 +61,9 @@ export function ComputerWindow({
       className={phone ? undefined : "w-[960px]"}
     >
       <Tabs
-        items={items}
+        items={tabs}
         value={win.tab}
-        onValueChange={(value) => openComputer(chatId, value === "files" ? "files" : "screen")}
+        onValueChange={(value) => openComputer(chatId, value === "files" ? "files" : value === "console" ? "console" : "screen")}
         label={t("computer.title")}
         variant="segment"
         className="flex flex-col gap-4"
@@ -71,6 +76,9 @@ export function ComputerWindow({
         </TabPanel>
         <TabPanel value="files" className="flex flex-col gap-4">
           <ChatFilesPage chatId={chatId} files={files} reload={files.reload} />
+        </TabPanel>
+        <TabPanel value="console" className="flex flex-col gap-4">
+          <ConsoleView items={items} active={win.tab === "console"} />
         </TabPanel>
       </Tabs>
     </Dialog>

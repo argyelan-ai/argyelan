@@ -16,6 +16,7 @@ export function ScreenCard({ chatId, on }: { chatId: string; on: boolean }) {
   const { frame, state, pointer, connection } = useScreen(chatId, active);
   if (!active || state?.screen !== "live" || !frame || connection === "closed") return null;
   const live = connection === "open"; // else the last picture of a line that is gone
+  const stale = connection === "lost";
   return (
     <button
       type="button"
@@ -26,7 +27,7 @@ export function ScreenCard({ chatId, on }: { chatId: string; on: boolean }) {
       <span className="relative block w-full overflow-hidden rounded-lg bg-ui-background">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={frame} alt={t("screenAlt")} className={cn("block h-auto w-full", !live && "opacity-40")} />
-        {pointer ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
+        {pointer && !stale ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
       </span>
       <span className="flex w-full items-center gap-1.5 px-0.5 text-xs">
         {live ? (

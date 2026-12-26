@@ -17,7 +17,7 @@ export type ScreenViewProps =
   | ({ chatId: string; active: boolean } & Placed)
   | ({ frame: string | null; state: ScreenState | null; pointer: ScreenPointer | null; connection: ScreenConnection } & Placed);
 
-function AddressLine({ url, label, notSecure, edge }: { url: string; label: string; notSecure: string; edge?: boolean }) {
+function AddressLine({ url, label, notSecure, edge, dimmed }: { url: string; label: string; notSecure: string; edge?: boolean; dimmed?: boolean }) {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -29,7 +29,7 @@ function AddressLine({ url, label, notSecure, edge }: { url: string; label: stri
   const host = parsed.host;
   const path = parsed.pathname;
   return (
-    <div data-testid="screen-address-line" className={cn("flex min-w-0 items-center gap-1.5 py-2 text-xs", edge ? "px-8" : "px-3")}>
+    <div data-testid="screen-address-line" className={cn("flex min-w-0 items-center gap-1.5 py-2 text-xs", edge ? "px-8" : "px-3", dimmed && "opacity-40")}>
       {secure ? (
         <IconLock data-testid="screen-lock" role="img" aria-label={label} stroke={STROKE} className="size-3.5 shrink-0 text-ui-muted-foreground" />
       ) : (
@@ -174,7 +174,7 @@ function ScreenSurface({ frame, state, pointer, connection, running, edge }: Scr
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-full w-full", dimmed && "opacity-40")} />
-                {pointer ? <PointerDot pointer={pointer} testId="screen-fullscreen-pointer" /> : null}
+                {pointer && !dimmed ? <PointerDot pointer={pointer} testId="screen-fullscreen-pointer" /> : null}
               </div>
             </div>
           ) : (
@@ -192,12 +192,12 @@ function ScreenSurface({ frame, state, pointer, connection, running, edge }: Scr
 
   return (
     <div className="flex w-full flex-col">
-      {state?.page ? <AddressLine url={state.page.url} label={t("addressLocked")} notSecure={t("notSecure")} edge={edge} /> : null}
+      {state?.page ? <AddressLine url={state.page.url} label={t("addressLocked")} notSecure={t("notSecure")} edge={edge} dimmed={dimmed} /> : null}
       {showPicture ? (
         <div className="relative w-full overflow-hidden bg-ui-background">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-auto w-full", dimmed && "opacity-40")} />
-          {pointer ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
+          {pointer && !dimmed ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
         </div>
       ) : null}
       <div className={cn("flex items-center gap-2 py-2", edge ? "px-8" : "px-3")}>

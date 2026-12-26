@@ -183,12 +183,31 @@ export const wholeChange = (file: FileChange): LineDiff | null => {
   return one ? lineDiff(one) : null;
 };
 
+/** Terminal control sequences, and each rewritten line in its last state. */
+// eslint-disable-next-line no-control-regex
+const ESCAPES = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[ -/]*[0-~])/g;
+// eslint-disable-next-line no-control-regex
+const CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+export function terminalText(value: string): string {
+  return value
+    .replace(ESCAPES, "")
+    .replace(CONTROLS, "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      if (!line.includes("\r")) return line;
+      const parts = line.split("\r");
+      for (let i = parts.length - 1; i >= 0; i -= 1) if (parts[i]) return parts[i];
+      return "";
+    })
+    .join("\n");
+}
+
 /** Test totals from the runner's own summary line; `null` unless the line is
  *  unmistakable and every test passed. */
 export function testSummary(output: string | null | undefined): { passed: number; total: number } | null {
   if (!output) return null;
-  // eslint-disable-next-line no-control-regex
-  const plain = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const plain = terminalText(output);
   const vitest = [...plain.matchAll(/^\s*Tests\s+(\d+) passed \((\d+)\)\s*$/gm)];
   if (vitest.length === 1 && vitest[0][1] === vitest[0][2]) return { passed: +vitest[0][1], total: +vitest[0][2] };
   const pytest = [...plain.matchAll(/^(?:=+ )?(\d+) passed(?:, \d+ warnings?)? in [\d.]+s\b.*$/gm)];

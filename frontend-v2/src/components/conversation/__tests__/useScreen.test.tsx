@@ -381,7 +381,23 @@ it("a new line counts only once it has said something", async () => {
   await act(async () => again.onopen?.(new Event("open")));
   expect(result.current.connection).toBe("lost");
   await act(async () => again.onmessage?.(new MessageEvent("message", { data: stateMessage() })));
+  expect(result.current.connection).toBe("lost");
+  await act(async () => again.onmessage?.(new MessageEvent("message", { data: frame(6) })));
   expect(result.current.connection).toBe("open");
+});
+
+it("a screen that went off while the line was lost is off, not lost", async () => {
+  const { result } = renderHook(() => useScreen("chat-1", true));
+  await flush();
+  await act(async () => {
+    FakeWebSocket.instances[0].onmessage?.(new MessageEvent("message", { data: stateMessage() }));
+    FakeWebSocket.instances[0].onmessage?.(new MessageEvent("message", { data: frame(5) }));
+    FakeWebSocket.instances[0].drop();
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  await act(async () => FakeWebSocket.instances[1].onmessage?.(new MessageEvent("message", { data: stateMessage("off") })));
+  expect(result.current.connection).toBe("open");
+  expect(result.current.frame).toBeNull();
 });
 
 it("drops the picture when the screen goes off", async () => {
