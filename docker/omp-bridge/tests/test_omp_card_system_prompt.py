@@ -129,6 +129,29 @@ def test_sealed_command_is_unchanged_by_a_card(fleet, monkeypatch, tmp_path):
         "--append-system-prompt=", f"--system-prompt={prompt}"]
 
 
+# ── 3b. a chat's own computer (ADR-121) ──────────────────────────────────────
+
+def test_the_agent_of_a_place_is_told_about_its_computer(fleet, monkeypatch):
+    """Without it the model takes its computer for a sandbox and says it has
+    none. A card lying in the home must not take its place."""
+    _card(fleet)
+    monkeypatch.setenv("MC_PLACE", "1")
+    assert acp_client.default_command() == [
+        "omp", "acp", f"--append-system-prompt={ROOT / 'place-prompt.md'}"]
+
+
+def test_what_a_place_is_told_names_the_real_ways():
+    """The words an agent acts on must be the ones that work."""
+    text = (ROOT / "place-prompt.md").read_text(encoding="utf-8")
+    for way in ("mc install", "/workspace/files", "GitHub access"):
+        assert way in text, way
+
+
+def test_the_image_ships_what_a_place_is_told():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY place-prompt.md      /opt/omp-bridge/place-prompt.md" in dockerfile
+
+
 # ── 4. no double card under ACP ──────────────────────────────────────────────
 
 def test_acp_context_prefix_never_inlines_a_card(tmp_path):
