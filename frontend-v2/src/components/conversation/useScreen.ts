@@ -73,12 +73,10 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       if (stopped || ws !== sock || handled === sock) return;
       handled = sock;
       ws = null;
-      if (sock.readyState === 1) {
-        try {
-          sock.close(1000);
-        } catch {
-          // already gone
-        }
+      try {
+        sock.close(1000); // also one that is still opening: nobody listens to it any more
+      } catch {
+        // already gone
       }
       if (code !== undefined && FINAL_CLOSE_CODES.has(code)) {
         setConnection("closed");

@@ -5,7 +5,7 @@
  * message field. It knows a chat id and nothing of agents or programs.
  * Reachable only through the development page `/conversation` for now.
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { IconChevronLeft, IconWifi, IconWifiOff, IconX } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
@@ -202,7 +202,9 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
     0,
   );
   const running = chat.timeline.items.some((item) => item.type === "turn" && item.turn?.status === "running");
-  const screen = place?.state === "on" && running ? <ScreenCard chatId={chatId} on /> : null;
+  // One element for as long as it is the same: Thread is not drawn anew for every letter typed.
+  const watchable = place?.state === "on" && running;
+  const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on /> : null), [watchable, chatId]);
   const shown = typeof actions === "function" ? actions({ place, turned }) : actions;
   const files = (e: React.DragEvent) => [...e.dataTransfer.types].includes("Files");
 

@@ -76,7 +76,7 @@ function ScreenSurface({ frame, state, pointer, connection, running, edge }: Scr
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setNatural(null);
+    if (!frame) setNatural(null); // a new picture has the size of the last one
   }, [frame]);
 
   useEffect(() => {
@@ -131,7 +131,7 @@ function ScreenSurface({ frame, state, pointer, connection, running, edge }: Scr
 
   const phase = state?.screen ?? null;
   const showPicture = !!frame && (phase === null || phase === "live");
-  const dimmed = connection === "lost";
+  const dimmed = connection === "lost" || connection === "closed";
 
   const rememberNatural = (image: HTMLImageElement) => {
     if (image.naturalWidth > 0 && image.naturalHeight > 0) {
@@ -152,9 +152,9 @@ function ScreenSurface({ frame, state, pointer, connection, running, edge }: Scr
   let status: string;
   if (phase === "off") status = t("off");
   else if (phase === "failed") status = t("failed");
-  else if (phase === "starting") status = t("starting");
-  else if (connection === "closed" && phase === null) status = t("closed");
+  else if (connection === "closed") status = t("closed"); // for good: no picture may look live
   else if (connection === "lost") status = t("lost");
+  else if (phase === "starting") status = t("starting");
   else if (phase === "live") status = t(running ? "watching" : "live");
   else status = t("connecting");
 

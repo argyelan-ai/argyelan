@@ -33,6 +33,11 @@ export function ComputerWindow({
   const files = usePlaceFiles(chatId, filesActive, turnEnd);
 
   useEffect(() => () => closeComputer(), [chatId]);
+  // Without a computer there is no window, and none may come back by itself.
+  const gone = !place && !!win;
+  useEffect(() => {
+    if (gone) closeComputer();
+  }, [gone]);
 
   if (!place || !win) return null;
 

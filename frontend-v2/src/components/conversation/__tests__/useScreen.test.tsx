@@ -343,6 +343,16 @@ it("closes the socket and revokes the picture on unmount and when inactive", asy
   expect(revokeObjectURL).toHaveBeenCalledWith("blob:screen-2");
 });
 
+it("closes a socket that failed while it was still opening", async () => {
+  const { unmount } = renderHook(() => useScreen("c1", true));
+  await flush();
+  const sock = FakeWebSocket.instances[0];
+  sock.readyState = 0;
+  act(() => sock.onerror?.(new Event("error")));
+  expect(sock.closed).toBe(true);
+  unmount();
+});
+
 it("keeps the last picture when the connection is lost", async () => {
   const { result } = renderHook(() => useScreen("chat-1", true));
   await flush();

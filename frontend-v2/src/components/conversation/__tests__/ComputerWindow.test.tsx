@@ -139,6 +139,16 @@ describe("ComputerWindow", () => {
     await waitFor(() => expect(probe.getByTestId("probe")).toHaveTextContent("closed"));
   });
 
+  it("does not come back by itself after the computer was gone", async () => {
+    openComputer("c1", "screen");
+    const { rerender } = renderWindow({ chatId: "c1" });
+    await screen.findByRole("dialog");
+    rerender({ chatId: "c1", place: null, turnEnd: 0, running: false, isAdmin: true });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    rerender({ chatId: "c1", place: place(), turnEnd: 0, running: false, isAdmin: true });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("a non-admin sees no switches; an admin does", async () => {
     openComputer("c1", "screen");
     renderWindow({ isAdmin: false });

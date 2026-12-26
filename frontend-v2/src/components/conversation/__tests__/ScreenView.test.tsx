@@ -73,7 +73,7 @@ describe("ScreenView states", () => {
       expect(picture).toHaveClass("opacity-40");
     });
 
-    it(`shows the closed text without a state and the state text with one in ${locale}`, () => {
+    it(`shows the closed text, except where the state says why there is no picture, in ${locale}`, () => {
       show({ frame: null, state: null, pointer: null, connection: "closed" }, locale);
       expect(screen.getByTestId("screen-status")).toHaveTextContent(catalog.conversation.screen.closed);
       cleanup();
@@ -83,7 +83,7 @@ describe("ScreenView states", () => {
       cleanup();
 
       show({ frame: "blob:live", state: state(), pointer: null, connection: "closed" }, locale);
-      expect(screen.getByTestId("screen-status")).toHaveTextContent(catalog.conversation.screen.live);
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(catalog.conversation.screen.closed);
     });
   }
 });
@@ -183,6 +183,33 @@ describe("ScreenView details", () => {
     fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.fullscreen }));
     fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.closeFullscreen }));
     expect(screen.queryByTestId("screen-fullscreen")).toBeNull();
+  });
+
+  it("a lost or closed connection is said before an older state, and no picture looks live", () => {
+    show({ frame: null, state: state({ screen: "starting" }), pointer: null, connection: "lost" });
+    expect(screen.getByTestId("screen-status")).toHaveTextContent(en.conversation.screen.lost);
+    cleanup();
+    show({ frame: "blob:old", state: state(), pointer: null, connection: "closed" });
+    expect(screen.getByTestId("screen-status")).toHaveTextContent(en.conversation.screen.closed);
+    expect(screen.getByRole("img", { name: en.conversation.screen.screenAlt })).toHaveClass("opacity-40");
+  });
+
+  it("keeps the measured size from one picture to the next in full screen", () => {
+    const props = (frame: string) => ({ frame, state: state({ width: null, height: null }), pointer: { x: 0.5, y: 0.5, click: false }, connection: "open" as const });
+    const ui = (frame: string) => (
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView {...props(frame)} />
+      </NextIntlClientProvider>
+    );
+    const { rerender } = render(ui("blob:1"));
+    const picture = screen.getByRole("img", { name: en.conversation.screen.screenAlt });
+    Object.defineProperty(picture, "naturalWidth", { value: 1280 });
+    Object.defineProperty(picture, "naturalHeight", { value: 800 });
+    fireEvent.load(picture);
+    fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.fullscreen }));
+    expect(screen.getByTestId("screen-fullscreen-pointer")).toBeInTheDocument();
+    rerender(ui("blob:2"));
+    expect(screen.getByTestId("screen-fullscreen-pointer")).toBeInTheDocument();
   });
 
   it("keeps Escape for itself while full screen: the window underneath does not hear it", () => {
