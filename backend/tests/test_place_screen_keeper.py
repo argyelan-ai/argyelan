@@ -403,7 +403,10 @@ time.sleep(60)
 """
 
 _FAKE_FFMPEG = r"""#!/bin/sh
+# the same screen twice, then a change
 printf '\377\330\377\340xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\377\331'
+printf '\377\330\377\340xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\377\331'
+printf '\377\330\377\340yy\377\331'
 exec sleep 60
 """
 
@@ -465,14 +468,14 @@ def _read_until(proc, count: int) -> list[tuple[str, bytes]]:
 def test_the_helper_speaks_interface_b_and_ends_when_stdin_closes(helper_rig):
     folder, env = helper_rig
     proc = _helper(env)
-    got = _read_until(proc, 6)
+    got = _read_until(proc, 7)
     kinds = [k for k, _ in got]
     states = [json.loads(b) for k, b in got if k == "J" and json.loads(b)["type"] == "state"]
     assert all(s["screen"] in ("starting", "live", "failed") for s in states), "off is not in interface B"
     first_live = next(s for s in states if s["screen"] == "live")
     assert first_live["width"] is None, "no size before there is a picture"
     assert states[-1]["width"] == 1280 and states[-1]["page"] == {"url": "https://example.org/", "title": "Example"}
-    assert ("F", JPEG) in got and kinds.index("F") < len(kinds)
+    assert [b for k, b in got if k == "F"] == [JPEG, b"\xff\xd8\xff\xe0yy\xff\xd9"], "only changes"
     pointer = next(json.loads(b) for k, b in got if k == "J" and json.loads(b)["type"] == "pointer")
     assert pointer == {"type": "pointer", "x": 0.5, "y": 0.25, "click": True}
     proc.stdin.close()
@@ -500,7 +503,8 @@ def test_the_helper_splits_a_stream_into_whole_pictures():
 
 def test_the_helper_grabs_at_most_five_pictures_a_second_and_only_changes():
     cmd = helper_mod.ffmpeg_command(1280, 800)
-    assert cmd[cmd.index("-framerate") + 1] == "5" and "mpdecimate" in cmd[cmd.index("-vf") + 1]
+    assert cmd[cmd.index("-framerate") + 1] == "5"
+    assert "mpdecimate" not in " ".join(cmd), "it holds a still screen back: no first picture"
     assert cmd[cmd.index("-i") + 1] == ":1" and "-nostdin" in cmd
 
 

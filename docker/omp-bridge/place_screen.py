@@ -8,7 +8,7 @@ and to tell what changes, and writes to stdout:
     1 byte kind (``F`` a JPEG picture, ``J`` JSON) + 4 bytes length + content
 
 - **A picture only when the screen changed,** at most :data:`FPS` a second
-  (ffmpeg grabs the display and drops frames that do not differ).
+  (ffmpeg grabs the display; a picture equal to the last one is dropped).
 - **State** (``J``): ``{"type":"state","screen":"starting|live|failed",
   "reason","width","height","page":{"url","title"}}``; width and height
   only with a picture. **Pointer** (``J``): ``{"type":"pointer","x","y",
@@ -24,6 +24,7 @@ Standard library only, plus ffmpeg from the image.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -99,10 +100,13 @@ def split_jpegs(buffer: bytearray) -> list[bytes]:
 
 
 def ffmpeg_command(width: int, height: int) -> list[str]:
+    """:data:`FPS` pictures a second. What did not change is dropped here
+    (:meth:`Helper.pump`), not by ffmpeg: its ``mpdecimate`` holds a picture
+    until the next one differs, so a still page never showed (measured)."""
     binary = os.environ.get("PLACE_SCREEN_FFMPEG") or shutil.which("ffmpeg") or "ffmpeg"
     return [binary, "-nostdin", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0",
             "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", DISPLAY,
-            "-vf", "mpdecimate", "-fps_mode", "vfr", "-c:v", "mjpeg", "-q:v", str(QUALITY),
+            "-c:v", "mjpeg", "-q:v", str(QUALITY),
             "-f", "image2pipe", "-"]
 
 
@@ -207,12 +211,17 @@ class Helper:
 
     def pump(self, grab: subprocess.Popen) -> None:
         buffer = bytearray()
+        last = b""
         while not self.done.is_set():
             chunk = grab.stdout.read1(65536) if hasattr(grab.stdout, "read1") else grab.stdout.read(65536)
             if not chunk:
                 break
             buffer += chunk
             for jpeg in split_jpegs(buffer):
+                digest = hashlib.sha256(jpeg).digest()
+                if digest == last:
+                    continue  # the same screen encodes to the same bytes
+                last = digest
                 first = self.pictures == 0
                 self.pictures += 1
                 self.out.message(b"F", jpeg)
