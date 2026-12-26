@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from app.egress_proxy.binding import PLACEHOLDER_TOKEN
+from app.services.harness_compat import OMP_STREAM_IDLE_TIMEOUT_ENV
 from app.services.sealed_workloads import is_credential_name
 
 #: The five the image's root needs for MC's own ``docker exec -u 0`` (§6, §8);
@@ -60,6 +61,10 @@ def place_env(model_id: str, extra: Mapping[str, str] | None = None) -> dict[str
         "MC_AGENT_TOKEN": PLACEHOLDER_TOKEN,
         "OPENAI_API_KEY": PLACEHOLDER_TOKEN,
         "OMP_DRIVER": "acp",
+        # As every omp agent (``compose_renderer._agent_env_overrides``): without
+        # it the daemon asks before each command, and the first one waits for good.
+        "OMP_ACP_PERMISSIONS": "yolo",
+        **OMP_STREAM_IDLE_TIMEOUT_ENV,
         "OMP_IMAGE_COUNT_BUDGET": str(IMAGE_BUDGET),
         "OMP_DEFAULT_CWD": WORK_TARGET,
         "AGENT_NAME": "place",

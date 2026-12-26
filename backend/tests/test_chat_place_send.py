@@ -1028,3 +1028,22 @@ async def test_a_send_given_up_by_its_browser_stops_waiting(rig):
         assert (await _row(rig.chat.id, mid)).state is None and rig.daemon.prompts(mid) == []
     await rig.manager.hand_over_waiting()
     assert rig.daemon.prompts(mid) == [mid]
+
+
+async def test_a_chat_whose_computer_never_ran_can_be_written_to(rig):
+    """The view opens a chat only when its program confirms message ids; before
+    the first start nobody has said so. Found on the first real run."""
+    from app.services import chat_place
+
+    chat_place._said.clear()
+    before = (await rig.client.get(f"{rig.url}/entries", headers=rig.auth)).json()["state"]
+    assert before["capabilities"]["messageIds"] is True and before["capabilities"]["open"] is True
+
+
+async def test_what_the_place_itself_said_counts_once_it_ran(rig, monkeypatch):
+    from app.services import acp_chat_transport, chat_place
+
+    chat_place._said.clear()
+    monkeypatch.setattr(acp_chat_transport, "read_acp_chat_state", lambda agent: {"messageIds": False})
+    said = (await rig.client.get(f"{rig.url}/entries", headers=rig.auth)).json()["state"]
+    assert said["capabilities"]["messageIds"] is False
