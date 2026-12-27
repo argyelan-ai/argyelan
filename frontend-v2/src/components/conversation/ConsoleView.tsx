@@ -82,7 +82,7 @@ export function ConsoleView({ items, active, more = false }: { items: TimelineIt
   }, [result]);
   return (
     <div ref={scroller} onScroll={onScroll} data-console className="flex max-h-[70vh] flex-col gap-3 overflow-x-hidden overflow-y-auto hairline rounded-xl bg-ui-card p-3 font-mono text-xs leading-relaxed">
-      {result.cut || more ? <p className="text-ui-muted-foreground">{c("cut")}</p> : null}
+      {result.cut || more ? <p className="text-ui-muted-foreground">{c(result.cut ? "cut" : "part")}</p> : null}
       {result.commands.length ? (
         result.commands.map((entry) => <Entry key={entry.key} entry={entry} />)
       ) : more ? null : (

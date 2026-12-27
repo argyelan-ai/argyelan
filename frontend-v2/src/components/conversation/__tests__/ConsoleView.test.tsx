@@ -11,6 +11,7 @@ const i18n = vi.hoisted(() => ({
     en: {
       "conversation.console.empty": "No commands yet.",
       "conversation.console.cut": "Older commands are in the conversation.",
+      "conversation.console.part": "Only commands from the loaded part of the conversation are shown here.",
       "conversation.console.exitCode": "Exit code {code}",
       "conversation.console.showAll": "Show all {count} lines",
       "conversation.message.less": "Show less",
@@ -22,6 +23,7 @@ const i18n = vi.hoisted(() => ({
     de: {
       "conversation.console.empty": "Noch keine Befehle.", // lang-de-ok
       "conversation.console.cut": "Ältere Befehle stehen im Gespräch.", // lang-de-ok
+      "conversation.console.part": "Hier stehen nur die Befehle aus dem geladenen Teil des Gesprächs.", // lang-de-ok
       "conversation.console.exitCode": "Exit-Code {code}", // lang-de-ok
       "conversation.console.showAll": "Alle {count} Zeilen anzeigen", // lang-de-ok
       "conversation.message.less": "Weniger anzeigen", // lang-de-ok
@@ -138,14 +140,14 @@ describe("ConsoleView", () => {
     expect(screen.getByText("Ältere Befehle stehen im Gespräch.")).toBeTruthy(); // lang-de-ok
   });
 
-  it("says that older commands are missing while the conversation is not fully loaded", () => {
+  it("says that it only knows the loaded part of the conversation", () => {
     const { rerender } = render(<ConsoleView active more items={[turn([step("c")])]} />);
-    expect(screen.getByText("Older commands are in the conversation.")).toBeTruthy();
+    expect(screen.getByText("Only commands from the loaded part of the conversation are shown here.")).toBeTruthy();
     rerender(<ConsoleView active more items={[]} />);
-    expect(screen.getByText("Older commands are in the conversation.")).toBeTruthy();
+    expect(screen.getByText("Only commands from the loaded part of the conversation are shown here.")).toBeTruthy();
     expect(screen.queryByText("No commands yet.")).toBeNull();
     rerender(<ConsoleView active items={[turn([step("c")])]} />);
-    expect(screen.queryByText("Older commands are in the conversation.")).toBeNull();
+    expect(screen.queryByText("Only commands from the loaded part of the conversation are shown here.")).toBeNull();
   });
 
   it("computes nothing while another tab is shown", () => {
