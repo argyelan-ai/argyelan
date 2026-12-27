@@ -121,6 +121,12 @@ export function useFocusReturn(open: boolean, root: React.RefObject<HTMLElement 
   }, [open]);
 }
 
+/** The computer runs: there can be a browser to take over. */
+const awake = (place: ChatPlace) => place.state === "on" || place.state === "starting";
+/** The computer rests and the next message wakes it: not when it is broken,
+ *  switched off, gone, or its disk has no room for it to start. */
+const asleep = (place: ChatPlace) => (place.state === "paused" || place.state === "off" || place.state === "new") && place.disk !== "low";
+
 function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatPlace; isAdmin: boolean }) {
   const t = useTranslations("conversation");
   return (
@@ -360,7 +366,8 @@ function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = 
             active={win.tab === "screen"}
             running={running}
             mayRestart={isAdmin}
-            asleep={place.state !== "on" && place.state !== "starting"}
+            awake={awake(place)}
+            asleep={asleep(place)}
             layout="panel"
             fullscreen={{ open: fullscreen, onOpenChange: setFullscreen, trigger: fullscreenButton }}
             onPicture={setPicture}
@@ -401,7 +408,8 @@ export function ComputerScreenStrip({ chatId, place, running, isAdmin }: { chatI
         active
         running={running}
         mayRestart={isAdmin}
-        asleep={place.state !== "on" && place.state !== "starting"}
+        awake={awake(place)}
+        asleep={asleep(place)}
         fit="30cqh"
         actions={
           <>

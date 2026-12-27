@@ -142,6 +142,23 @@ describe("pageMayAsk: whether a page could ask for a password", () => {
     expect(pageMayAsk("<meta http-equiv='refresh' content='0;url=x'>")).toBe(true);
   });
 
+  // Each of these hides a field or a way away from a look at the parsed page.
+  it("yes for a field in a declarative shadow root (the parser does not attach it)", () => {
+    expect(pageMayAsk('<div><template shadowrootmode="open"><input type="password"></template></div>')).toBe(true);
+  });
+  it("yes for a link of an image map", () => {
+    expect(pageMayAsk('<img src="m.png" usemap="#m"><map name="m"><area href="login.html"></map>')).toBe(true);
+  });
+  it("yes for an SVG link", () => {
+    expect(pageMayAsk('<svg><a xlink:href="login.html"><text>Go</text></a></svg>')).toBe(true);
+  });
+  it("yes for a base that sends even a # link away", () => {
+    expect(pageMayAsk('<base href="https://example.org/"><a href="#">c</a>')).toBe(true);
+  });
+  it("still no for its own style sheet and an in-page link", () => {
+    expect(pageMayAsk('<link rel="stylesheet" href="style.css"><h1>Hi</h1><a href="#top">up</a><svg><use href="#a"/></svg>')).toBe(false);
+  });
+
   it("yes when the page cannot be read at all", () => {
     const real = globalThis.DOMParser;
     try {

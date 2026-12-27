@@ -16,12 +16,20 @@ const LIVE = {
   pointer: null,
   connection: "open" as const,
 };
-const drawn = vi.hoisted(() => ({ live: false }));
+const drawn = vi.hoisted(() => ({ live: false, off: false }));
+const OFF = {
+  frame: null,
+  state: { screen: "off" as const, reason: null, width: 1280, height: 800, page: null, control: "agent" as const },
+  pointer: null,
+  connection: "open" as const,
+  send: { take: () => {}, done: () => {}, input: () => {} },
+};
 
 vi.mock("../useScreen", () => ({
   useScreen: (chatId: string, active: boolean) => {
     screenCalls.push({ chatId, active });
     if (drawn.live) return LIVE;
+    if (drawn.off) return OFF;
     return { frame: null, state: null, pointer: null, connection: "closed" as const };
   },
 }));
@@ -95,6 +103,7 @@ beforeEach(() => {
   window.localStorage.clear();
   screenCalls.length = 0;
   drawn.live = false;
+  drawn.off = false;
   setPhone(false);
 });
 
@@ -370,4 +379,40 @@ describe("on a phone", () => {
     await screen.findByRole("region", { name: en.conversation.computer.title });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: en.conversation.computer.title })).toBeNull());
   });
+});
+
+describe("what the screen line says of a computer that is not awake", () => {
+  // Only a resting computer is woken by the next message; nothing is taken
+  // over where no computer runs.
+  const CASES: { name: string; place: Partial<ChatPlace>; says: "asleep" | "off"; take: boolean }[] = [
+    { name: "paused", place: { state: "paused" }, says: "asleep", take: false },
+    { name: "off", place: { state: "off" }, says: "asleep", take: false },
+    { name: "new", place: { state: "new" }, says: "asleep", take: false },
+    { name: "off with a full disk", place: { state: "off", disk: "low" }, says: "off", take: false },
+    { name: "failed", place: { state: "failed" }, says: "off", take: false },
+    { name: "disabled", place: { state: "disabled" }, says: "off", take: false },
+    { name: "gone", place: { state: "gone" }, says: "off", take: false },
+    { name: "on", place: { state: "on" }, says: "off", take: true },
+    { name: "starting", place: { state: "starting" }, says: "off", take: true },
+  ];
+  for (const locale of ["en", "de"] as const) {
+    const words = (locale === "de" ? de : en).conversation.screen;
+    for (const c of CASES) {
+      for (const where of ["panel", "phone strip"] as const) {
+        it(`${c.name}, ${where} (${locale})`, () => {
+          drawn.off = true;
+          setPhone(where === "phone strip");
+          openComputer("c1", "screen");
+          const at = place(c.place);
+          render(
+            <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
+              {where === "panel" ? <ComputerWindow chatId="c1" place={at} turnEnd={0} running={false} isAdmin /> : <ComputerScreenStrip chatId="c1" place={at} running={false} isAdmin />}
+            </NextIntlClientProvider>,
+          );
+          expect(screen.getByTestId("screen-status")).toHaveTextContent(words[c.says]);
+          expect(screen.queryAllByRole("button", { name: words.take })).toHaveLength(c.take ? 1 : 0);
+        });
+      }
+    }
+  }
 });

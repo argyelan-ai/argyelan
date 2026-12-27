@@ -353,7 +353,7 @@ describe("a computer that is not awake", () => {
   const renderAsleep = (locale: "en" | "de", asleep: boolean) =>
     render(
       <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
-        <ScreenView chatId="chat-1" active asleep={asleep} actions={<button type="button">x</button>} />
+        <ScreenView chatId="chat-1" active awake={!asleep} asleep={asleep} actions={<button type="button">x</button>} />
       </NextIntlClientProvider>,
     );
 
@@ -370,6 +370,16 @@ describe("a computer that is not awake", () => {
       setScreen({ frame: null, state: { screen: "off", page: null } });
       renderAsleep(locale, false);
       expect(screen.getByRole("button", { name: words.take })).toBeInTheDocument();
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(words.off);
+      // Broken, switched off or gone: not awake, but no message wakes it.
+      cleanup();
+      setScreen({ frame: null, state: { screen: "off", page: null } });
+      render(
+        <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
+          <ScreenView chatId="chat-1" active awake={false} actions={<button type="button">x</button>} />
+        </NextIntlClientProvider>,
+      );
+      expect(screen.queryByRole("button", { name: words.take })).toBeNull();
       expect(screen.getByTestId("screen-status")).toHaveTextContent(words.off);
     });
   }

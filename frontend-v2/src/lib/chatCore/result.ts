@@ -151,8 +151,12 @@ export function markdownStill(md: string): PageStill {
 /** What can ask for typed words: a field, a form, an editable spot. */
 const ASKS = "form, input:not([type=hidden]), textarea, select, [contenteditable]:not([contenteditable=false])";
 /** What can change the page after it is read, or lead to another one: then
- *  nobody can tell from the source whether a field will come. */
-const MOVES = "script, iframe, frame, object, embed, meta[http-equiv], a[href]:not([href^='#'])";
+ *  nobody can tell from the source whether a field will come. A template may
+ *  be a declarative shadow root the parser does not attach (its field stays
+ *  unseen); a base can send even a `#` link away; any element with a link
+ *  (also an image map's area and an SVG link, in any namespace) leads on, but
+ *  a style sheet's link does not. */
+const MOVES = "script, iframe, frame, object, embed, meta[http-equiv], template, base, [*|href]:not([href^='#']):not(link)";
 
 /**
  * Whether a page may ask for typed words (where a person could be tempted to

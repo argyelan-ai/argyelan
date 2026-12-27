@@ -151,6 +151,18 @@ describe("a result opens in the computer's Result tab", () => {
       expect(panel.querySelector('[data-region="result-view"] iframe')?.getAttribute("sandbox")).toBe("allow-scripts");
       // The path is the one below the files folder.
       expect(files.minted).toEqual(["w/index.html"]);
+      // The card says it is shown beside, only while the Result tab shows it.
+      const card = screen.getByRole("button", { name: openName(words, "Weather") });
+      const region = card.closest('[data-region="result-card"]')!;
+      expect(card).toHaveAttribute("aria-current", "true");
+      expect(region).toHaveTextContent(words.result.shownBeside);
+      fireEvent.click(within(panel).getByRole("tab", { name: words.computerFiles.title }));
+      await tick();
+      expect(card).not.toHaveAttribute("aria-current");
+      expect(region).not.toHaveTextContent(words.result.shownBeside);
+      fireEvent.click(within(panel).getByRole("tab", { name: words.computer.result }));
+      await tick();
+      expect(card).toHaveAttribute("aria-current", "true");
 
       fireEvent.click(screen.getByRole("button", { name: openName(words, "notes.md") }));
       await tick();
@@ -361,6 +373,27 @@ describe("the head's button opens and closes the computer", () => {
     expect(within(panel).getByRole("tab", { selected: true })).toHaveAccessibleName(en.conversation.computerFiles.title);
     expect(within(panel).queryByRole("tab", { name: en.conversation.computer.result })).toBeNull();
     expect(watched).toEqual([]);
+  });
+
+  it("a turn still running is not the newest result: its file may be half written", async () => {
+    files.bodies.set("w/index.html", blob(PAGE));
+    server.state = state(1, { place: place() });
+    server.write("m1", said("make a page", "x1"), { turn: "T1" });
+    server.write("t1", turn("ended", { message: "x1", ended_at: stamp(20) }), { turn: "T1" });
+    write("e1", "/workspace/files/w/index.html", "T1");
+    server.write("a1", answer("Done."), { turn: "T1" });
+    server.write("m2", said("another one", "x2"), { turn: "T2" });
+    server.write("t2", turn("running", { message: "x2" }), { turn: "T2" });
+    write("e2", "/workspace/files/w/draft.html", "T2");
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    await tick();
+    const panel = screen.getByRole("complementary");
+    expect(within(panel).getByRole("tab", { selected: true })).toHaveAccessibleName(en.conversation.computer.result);
+    expect(within(panel).getByTestId("result-name")).toHaveTextContent("index.html");
   });
 
   it("Esc closes it and the button says so", async () => {
