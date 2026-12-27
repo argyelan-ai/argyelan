@@ -427,6 +427,36 @@ describe("the head's button opens and closes the computer", () => {
   });
 });
 
+describe("PC: the head's button and the open screen", () => {
+  const button = () => screen.queryByTestId("computer-toggle");
+
+  it("the screen beside the chat counts as open; the button shuts it and brings it back", async () => {
+    vi.setSystemTime(Date.parse(stamp(60)) + 60 * 60_000); // the screen card rests: nothing watches
+    files.bodies.set("w/index.html", blob(PAGE));
+    chatWithResults();
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    await tick();
+    fireEvent.click(within(screen.getByRole("complementary", { name: en.conversation.computer.title })).getByRole("tab", { name: en.conversation.screen.tab }));
+    await tick();
+    expect(button()).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(button()!);
+    await tick();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(button()).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button()!);
+    await tick();
+    await tick();
+    const panel = screen.getByRole("complementary", { name: en.conversation.computer.title });
+    expect(within(panel).getByRole("tab", { selected: true })).toHaveAccessibleName(en.conversation.screen.tab);
+    expect(button()).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByTestId("computer-strip")).toBeNull();
+  });
+});
+
 describe("phone: the head's button always brings the sheet back", () => {
   const button = () => screen.queryByTestId("computer-toggle");
   // The operator's way (live 2026-12-27): sheet, Screen tab (only a strip is
