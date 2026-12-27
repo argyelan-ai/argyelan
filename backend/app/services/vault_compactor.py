@@ -221,6 +221,10 @@ class _InboxHandler(FileSystemEventHandler):
             self._schedule(Path(event.dest_path))
 
     def _schedule(self, path: Path):
+        # An envelope is written as ``.tmp`` and renamed: only the finished
+        # ``.md`` is one (as in ``compact``). Reading the draft raced its writer.
+        if path.suffix != ".md":
+            return
         loop = self.compactor._loop
         if loop is None or loop.is_closed():
             return

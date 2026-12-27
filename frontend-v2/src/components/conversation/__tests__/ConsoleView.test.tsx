@@ -138,6 +138,16 @@ describe("ConsoleView", () => {
     expect(screen.getByText("Ältere Befehle stehen im Gespräch.")).toBeTruthy(); // lang-de-ok
   });
 
+  it("says that older commands are missing while the conversation is not fully loaded", () => {
+    const { rerender } = render(<ConsoleView active more items={[turn([step("c")])]} />);
+    expect(screen.getByText("Older commands are in the conversation.")).toBeTruthy();
+    rerender(<ConsoleView active more items={[]} />);
+    expect(screen.getByText("Older commands are in the conversation.")).toBeTruthy();
+    expect(screen.queryByText("No commands yet.")).toBeNull();
+    rerender(<ConsoleView active items={[turn([step("c")])]} />);
+    expect(screen.queryByText("Older commands are in the conversation.")).toBeNull();
+  });
+
   it("computes nothing while another tab is shown", () => {
     const items = [turn([step("c")])];
     const { rerender, container } = render(<ConsoleView active={false} items={items} />);

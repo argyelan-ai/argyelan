@@ -66,7 +66,8 @@ const Entry = memo(function Entry({ entry }: { entry: ConsoleCommand }) {
   );
 }, (a, b) => FIELDS.every((field) => a.entry[field] === b.entry[field]));
 
-export function ConsoleView({ items, active }: { items: TimelineItem[]; active: boolean }) {
+/** `more`: the conversation has older entries that are not loaded, so this list may not be all. */
+export function ConsoleView({ items, active, more = false }: { items: TimelineItem[]; active: boolean; more?: boolean }) {
   const c = useTranslations("conversation.console");
   const result = useMemo(() => (active ? commandsOf(items) : { commands: [], cut: false }), [active, items]);
   const scroller = useRef<HTMLDivElement>(null);
@@ -81,10 +82,10 @@ export function ConsoleView({ items, active }: { items: TimelineItem[]; active: 
   }, [result]);
   return (
     <div ref={scroller} onScroll={onScroll} data-console className="flex max-h-[70vh] flex-col gap-3 overflow-x-hidden overflow-y-auto hairline rounded-xl bg-ui-card p-3 font-mono text-xs leading-relaxed">
-      {result.cut ? <p className="text-ui-muted-foreground">{c("cut")}</p> : null}
+      {result.cut || more ? <p className="text-ui-muted-foreground">{c("cut")}</p> : null}
       {result.commands.length ? (
         result.commands.map((entry) => <Entry key={entry.key} entry={entry} />)
-      ) : (
+      ) : more ? null : (
         <p className="text-ui-muted-foreground">{c("empty")}</p>
       )}
     </div>

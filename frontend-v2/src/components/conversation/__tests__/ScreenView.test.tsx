@@ -65,6 +65,19 @@ describe("ScreenView states", () => {
       expect(screen.getByTestId("screen-status")).toHaveTextContent(catalog.conversation.screen.failed);
     });
 
+    it(`says what to do about a screen that failed in ${locale}`, () => {
+      const said = (reason: string | null) => {
+        show({ frame: null, state: state({ screen: "failed", page: null, reason }), pointer: null, connection: "open" }, locale);
+        const text = screen.getByTestId("screen-status").textContent;
+        cleanup();
+        return text;
+      };
+      const texts = catalog.conversation.screen;
+      for (const reason of ["door_taken", "display_taken", "display_open"]) expect(said(reason)).toContain(texts.refusedDoorTaken);
+      for (const reason of ["display_failed", "browser_cannot_start", "browser_not_answering", "browser_keeps_ending"]) expect(said(reason)).toContain(texts.failedStart);
+      for (const reason of [null, "grab_failed", "anything_new"]) expect(said(reason)).toContain(texts.failed);
+    });
+
     it(`shows a lost connection and keeps the dimmed picture in ${locale}`, () => {
       show({ frame: "blob:last", state: state(), pointer: null, connection: "lost" }, locale);
       expect(screen.getByTestId("screen-status")).toHaveTextContent(catalog.conversation.screen.lost);
