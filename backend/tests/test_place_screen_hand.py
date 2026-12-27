@@ -17,6 +17,8 @@ import tempfile
 
 import pytest
 
+from app.routers import chat_computer
+
 from tests.test_place_screen_keeper import (
     BRIDGE,
     WAIT,
@@ -328,7 +330,8 @@ async def test_text_stops_at_once_when_control_ends(rig):
     ("ArrowLeft", [], ["Left"]),
     ("PageDown", [], ["Next"]),
     ("a", ["ctrl"], ["Control_L", "a"]),
-    ("v", ["ctrl", "shift"], ["Control_L", "Shift_L", "v"]),
+    ("z", ["shift", "ctrl"], ["Control_L", "Shift_L", "z"]),
+    ("ArrowRight", ["ctrl", "shift"], ["Control_L", "Shift_L", "Right"]),
 ], ids=lambda c: "+".join([*c[1], c[0]]))
 def key_case(request):
     return request.param
@@ -358,6 +361,46 @@ async def test_each_key_of_the_list_is_pressed_and_let_go_on_the_display(rig, ke
 ], ids=lambda e: json.dumps(e, sort_keys=True)[:60])
 def wrong_input(request):
     return request.param
+
+
+#: Shortcuts of the browser that open what a person must not reach (the
+#: inspector, the task manager, clearing data, tabs and windows), and every
+#: other combination outside the table.
+@pytest.fixture(params=[("c", ["ctrl", "shift"]), ("Escape", ["shift"]), ("Delete", ["ctrl", "shift"]),
+                        ("v", ["ctrl", "shift"]), ("Escape", ["ctrl"]), ("PageUp", ["ctrl"]),
+                        ("PageDown", ["ctrl", "shift"]), ("Backspace", ["shift"]), ("Enter", ["ctrl", "shift"]),
+                        ("a", ["ctrl", "shift"]), ("x", ["shift"]), ("z", [])],
+                ids=lambda c: "+".join([*c[1], c[0]]))
+def forbidden_shortcut(request):
+    return request.param
+
+
+async def test_a_shortcut_outside_the_table_is_refused_by_the_keeper_and_dropped_by_mc(rig, forbidden_shortcut):
+    key, mods = forbidden_shortcut
+    event = {"type": "key", "key": key, "mods": mods}
+    await rig.ask({"op": "take"})
+    assert await rig.put(event) == {"type": "error", "reason": "bad_input"}
+    assert rig.inputs() == []
+    assert chat_computer._client_message(json.dumps(event)) is None
+
+
+def _table() -> set:
+    named = ["Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+             "Home", "End", "PageUp", "PageDown"]
+    arrows = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
+    return ({(k, ()) for k in named} | {(k, ("ctrl",)) for k in "acvxz"} | {("z", ("ctrl", "shift"))}
+            | {(k, ("shift",)) for k in ["Tab", "Enter", *arrows, "Home", "End", "PageUp", "PageDown"]}
+            | {(k, ("ctrl",)) for k in [*arrows, "Home", "End", "Backspace", "Delete", "Enter", "Tab"]}
+            | {(k, ("ctrl", "shift")) for k in [*arrows, "Home", "End", "Tab"]})
+
+
+def test_the_keeper_and_mc_allow_the_same_keys_exactly():
+    assert set(keeper_mod.KEY_COMBOS) == _table()
+    assert set(chat_computer.SCREEN_KEY_COMBOS) == _table()
+    for key, mods in _table():
+        for order in (list(mods), list(reversed(mods))):
+            event = {"type": "key", "key": key, "mods": order}
+            assert keeper_mod.checked_input(event) == chat_computer._client_message(json.dumps(event))
 
 
 async def test_input_outside_the_interface_is_refused_and_never_sent(rig, wrong_input):

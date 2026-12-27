@@ -1671,6 +1671,20 @@ KEYS: dict[str, str] = {
     "ArrowLeft": "Left", "ArrowUp": "Up", "ArrowRight": "Right", "ArrowDown": "Down", "Home": "Home",
     "End": "End", "PageUp": "Prior", "PageDown": "Next", "a": "a", "c": "c", "v": "v", "x": "x", "z": "z",
 }
+#: Every key with its modifiers
+#: (sorted), exactly these and nothing else: no shortcut of the browser that
+#: opens the inspector (ctrl+shift+c), the task manager (shift+Escape),
+#: clearing data (ctrl+shift+Delete), tabs or windows. MC holds the
+#: same table (a test compares them).
+KEY_COMBOS: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
+    {(k, ()) for k in ("Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp",
+                       "ArrowDown", "Home", "End", "PageUp", "PageDown")}
+    | {(k, ("ctrl",)) for k in ("a", "c", "v", "x", "z")} | {("z", ("ctrl", "shift"))}
+    | {(k, ("shift",)) for k in ("Tab", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End",
+                                 "PageUp", "PageDown")}
+    | {(k, ("ctrl",)) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Backspace",
+                                "Delete", "Enter", "Tab")}
+    | {(k, ("ctrl", "shift")) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Tab")})
 _MODS = {"ctrl": "Control_L", "shift": "Shift_L"}
 _BUTTONS = {"left": 1, "middle": 2, "right": 3}
 
@@ -1710,12 +1724,12 @@ def checked_input(event: Any) -> dict:
         return {"type": "text", "text": text}
     if kind == "key":
         key, mods = event.get("key"), event.get("mods", [])
-        if key not in KEYS or not isinstance(mods, list) or len(mods) > 2 or len(set(map(str, mods))) != len(mods) \
-                or not all(m in _MODS for m in mods):
+        if not isinstance(key, str) or not isinstance(mods, list) or not all(isinstance(m, str) for m in mods):
             raise CdpError("bad_input")
-        if len(key) == 1 and "ctrl" not in mods:
-            raise CdpError("bad_input")  # a letter is text; only its ctrl shortcut is a key
-        return {"type": "key", "key": key, "mods": list(mods)}
+        combo = (key, tuple(sorted(mods)))
+        if combo not in KEY_COMBOS:
+            raise CdpError("bad_input")  # a letter alone is text; a shortcut outside the table is not a key
+        return {"type": "key", "key": key, "mods": list(combo[1])}
     raise CdpError("bad_input")
 
 

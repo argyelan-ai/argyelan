@@ -321,9 +321,20 @@ SCREEN_ACCESS_S = 15.0
 #: The largest client message that is read at all: a ``text`` event of
 #: 4000 characters, written out as JSON.
 SCREEN_MESSAGE_CHARS = 32768
-#: The keys a person may press (interface A); letters only with ctrl.
-SCREEN_KEYS = frozenset({"Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp",
-                         "ArrowDown", "Home", "End", "PageUp", "PageDown", "a", "c", "v", "x", "z"})
+#: The keys a person may press (interface A). Every key with its modifiers
+#: (sorted), exactly these and nothing else: no shortcut of the browser that
+#: opens the inspector (ctrl+shift+c), the task manager (shift+Escape),
+#: clearing data (ctrl+shift+Delete), tabs or windows. The keeper holds the
+#: same table (a test compares them).
+SCREEN_KEY_COMBOS: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
+    {(k, ()) for k in ("Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp",
+                       "ArrowDown", "Home", "End", "PageUp", "PageDown")}
+    | {(k, ("ctrl",)) for k in ("a", "c", "v", "x", "z")} | {("z", ("ctrl", "shift"))}
+    | {(k, ("shift",)) for k in ("Tab", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End",
+                                 "PageUp", "PageDown")}
+    | {(k, ("ctrl",)) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Backspace",
+                                "Delete", "Enter", "Tab")}
+    | {(k, ("ctrl", "shift")) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Tab")})
 SCREEN_TEXT_CHARS = 4000
 SCREEN_WHEEL = 2000
 #: Reasons of interface A for a refused take, done or input.
@@ -424,12 +435,12 @@ def _client_message(text: str) -> dict | None:
         return {"type": "text", "text": typed}
     if kind == "key":
         key, mods = doc.get("key"), doc.get("mods", [])
-        if key not in SCREEN_KEYS or not isinstance(mods, list) or len(mods) > 2 or not all(
-                m in ("ctrl", "shift") for m in mods) or len(set(mods)) != len(mods):
+        if not isinstance(key, str) or not isinstance(mods, list) or not all(isinstance(m, str) for m in mods):
             return None
-        if len(key) == 1 and "ctrl" not in mods:
+        combo = (key, tuple(sorted(mods)))
+        if combo not in SCREEN_KEY_COMBOS:
             return None
-        return {"type": "key", "key": key, "mods": list(mods)}
+        return {"type": "key", "key": key, "mods": list(combo[1])}
     return None
 
 

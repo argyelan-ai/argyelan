@@ -481,7 +481,9 @@ Backend: `backend/app/routers/chat_computer.py`, `backend/app/services/place_scr
     a dialog's field), umlauts and emoji included.
   - `{"type": "key", "key": "Enter" | "Tab" | "Backspace" | "Delete" | "Escape" | "ArrowLeft" | "ArrowRight" |
     "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp" | "PageDown" | "a" | "c" | "v" | "x" | "z", "mods": ["ctrl" |
-    "shift"]}` — letters only with `ctrl`. A dialog the page left open is answered with its buttons, Enter or Escape.
+    "shift"]}` — only these combinations: a named key alone; `ctrl` with a, c, v, x, z; `ctrl`+`shift`+z; `shift`
+    with Tab, Enter, arrows, Home, End, PageUp, PageDown; `ctrl` with arrows, Home, End, Backspace, Delete, Enter,
+    Tab; `ctrl`+`shift` with arrows, Home, End, Tab. Anything else is dropped. A dialog the page left open is answered with its buttons, Enter or Escape.
   - Input counts only while `control` is `"you"`. Every other message, binary ones, a `seen` with another number and
     anything malformed, is dropped and has no effect.
 - **A line that drops while in control:** every key and button is let go at once; the agent stays out, and the same
