@@ -344,10 +344,10 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
 
 function LiveScreen({ chatId, active, ...placed }: { chatId: string; active: boolean } & Placed) {
   const screen = useScreen(chatId, active);
-  return <ScreenSurface key={chatId} {...screen} {...placed} />; // a draft belongs to its chat
+  return <ScreenSurface {...screen} {...placed} />;
 }
 
 export function ScreenView(props: ScreenViewProps) {
-  if ("chatId" in props) return <LiveScreen {...props} />;
+  if ("chatId" in props) return <LiveScreen key={props.chatId} {...props} />; // picture, line and draft belong to one chat
   return <ScreenSurface {...props} />;
 }
