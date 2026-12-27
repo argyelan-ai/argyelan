@@ -455,14 +455,16 @@ computer is fine. Backend: `backend/app/routers/chat_result_view.py`, shared par
 
 Serves the minted page and its siblings. The token carries the person (and their token version), the chat, the
 place and the page's folder; it lives 600 s and allows 600 requests. While it lives, every request checks again
-(cached 10 s) that the person may still see the chat and that the chat still has that place — a logout, a
-deactivated person or a lost right ends it at once. Files are opened from `/` with `O_NOFOLLOW` at every step:
+(cached 10 s) that the person may still see the chat and that the chat still has that place — after a logout, a
+deactivation or a lost right nothing more is served; a file this person's own browser already loaded may stay in its
+cache until the token would have ended. Files are opened from `/` with `O_NOFOLLOW` at every step:
 no link, folder link, pipe, device or hidden name is served, and an encoded `..` stays refused.
 
 - **200/206** the bytes. Every answer has `Content-Security-Policy: sandbox allow-scripts; …` (no
   `allow-same-origin`: the page runs in an opaque origin and cannot read the app's storage or cookies;
   `connect-src 'none'`, `form-action 'none'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
-  `Cache-Control: private, no-store`. An HTML page gets the preview guard script first.
+  `Cache-Control: private, max-age=…` (never longer than the token still lives; errors: `no-store`). An HTML page gets
+  the preview guard script first.
 - **403** a bad, expired or foreign token, or access gone; **404** an unknown file; **405** any method but GET;
   **429** the request budget is used up. The token is redacted from backend and Caddy logs.
 
