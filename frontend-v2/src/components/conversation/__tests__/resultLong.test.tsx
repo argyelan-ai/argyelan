@@ -150,3 +150,43 @@ describe("the same file name in two folders", () => {
     expect(within(list).getAllByRole("button").map((b) => b.textContent?.replace(/\d\d:\d\d/, ""))).toEqual(["b/index.txt", "a/index.txt"]);
   });
 });
+
+describe("round 2", () => {
+  it("a steered turn that ends without a further step reads the folder again, and the file gets its card", async () => {
+    server.state = state(1, { place: place() });
+    server.write("m1", said("run it", "x1"), { turn: "T1", ts: stamp(1) });
+    server.write("t1", turn("running", { message: "x1" }), { turn: "T1", ts: stamp(1) });
+    server.write("c1", command("python make.py", "running"), { turn: "T1", ts: stamp(2) });
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    server.write("m2", said("also a chart", "x2", { steered: true }), { turn: "T1", ts: stamp(10) });
+    await tick();
+    // The script works on for a while after the message: what was read meanwhile does not have the file yet.
+    await tick(2500);
+    const reads = listing.calls;
+    listing.files = [file("late.txt", stamp(15))];
+    server.write("t1", turn("ended", { message: "x1", ended_at: stamp(20) }), { turn: "T1" });
+    await tick();
+    await tick(2100);
+    await tick();
+    expect(listing.calls).toBeGreaterThan(reads);
+    expect(screen.getByRole("button", { name: "Open late.txt" })).toBeInTheDocument();
+  });
+
+  it("an unreadable folder: the card shows every line, no 'more' that could not open anything", async () => {
+    listing.fails = true;
+    server.state = state(1, { place: place() });
+    server.write("m1", said("make six", "x1"), { turn: "T1" });
+    server.write("t1", turn("ended", { message: "x1", ended_at: stamp(20) }), { turn: "T1" });
+    for (let n = 0; n < 6; n++)
+      server.write(`e${n}`, { kind: "tool", tool_kind: "edit", name: "write", title: "write", status: "done", result: "ok", input: { path: `/workspace/files/n${n}.txt`, content: "x" }, locations: [`/workspace/files/n${n}.txt`] } as never, { turn: "T1" });
+    server.write("a1", answer("Six."), { turn: "T1" });
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    const card = document.querySelector('[data-region="result-card"]') as HTMLElement;
+    expect(card.querySelectorAll("li")).toHaveLength(5);
+    expect(within(card).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+});

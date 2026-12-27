@@ -32,10 +32,12 @@ export const ChatResultsContext = createContext<ChatResults | null>(null);
 export const useChatResults = () => useContext(ChatResultsContext);
 
 // "and 496 more" on a card: the choice in the Result tab opens as soon as it is there.
-const asked = new Set<string>();
+// A wish nobody could meet soon is dropped: the choice never opens unasked later.
+const ASK_MS = 2000;
+const asked = new Map<string, number>();
 const askers = new Set<() => void>();
 export function askChoice(chatId: string): void {
-  asked.add(chatId);
+  asked.set(chatId, Date.now());
   for (const f of askers) f();
 }
 /** Calls `open` once for each time the choice of this chat was asked for. */
@@ -44,7 +46,10 @@ export function useChoiceAsked(chatId: string, open: () => void): void {
   opener.current = open;
   useEffect(() => {
     const look = () => {
-      if (asked.delete(chatId)) opener.current();
+      const at = asked.get(chatId);
+      if (at === undefined) return;
+      asked.delete(chatId);
+      if (Date.now() - at <= ASK_MS) opener.current();
     };
     look();
     askers.add(look);
@@ -58,7 +63,7 @@ export function useChatResultsState(chatId: string, items: readonly TimelineItem
   const known = list ?? last ?? null;
   const files = known?.files ?? null;
   const truncated = known?.truncated ?? false;
-  const lastEnd = items.reduce<string | null>((last, i) => (i.type === "turn" && i.turn?.status !== "running" && i.turn?.ended_at ? i.turn.ended_at : last), null);
+  const lastEnd = items.reduce<string | null>((last, i) => (i.type === "turn" && i.turn?.status !== "running" && (i.filesUntil ?? i.turn?.ended_at) ? (i.filesUntil ?? i.turn!.ended_at!) : last), null);
   useEffect(() => {
     if (!hasPlace || !lastEnd) return;
     const timer = setTimeout(reload, AFTER_END_READ_MS);

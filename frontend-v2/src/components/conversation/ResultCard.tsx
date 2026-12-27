@@ -15,7 +15,7 @@
  * task previews wait for a tap (`HtmlPreview`). A picture is drawn from its
  * bytes with the type of its name; a drawing (SVG) or a PDF shows its kind.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { IconBrowser, IconFile, IconFileText, IconFileTypePdf, IconPhoto, IconVector, type Icon } from "@tabler/icons-react";
 import { Skeleton } from "@/components/foundation/Indicators";
@@ -150,7 +150,13 @@ interface ResultCardProps {
 export function ResultCard({ chatId, paths, version, changes }: ResultCardProps) {
   const t = useTranslations("conversation.result");
   const [main, ...others] = paths;
-  const names = useChatResults()?.names;
+  const results = useChatResults();
+  const names = results?.names;
+  // Only what the choice knows can be left to it: else every line stays on the card.
+  const all = results?.all;
+  const known = useMemo(() => new Set(all?.map((r) => r.path) ?? []), [all]);
+  const short = others.length > LISTED && known.size > 1 && others.every((p) => known.has(p));
+  const listed = short ? others.slice(0, LISTED) : others;
   const nameFor = (p: string) => names?.get(p) ?? nameOf(p);
   const label = nameFor(main);
   const [ref, near] = useNear<HTMLDivElement>();
@@ -190,7 +196,7 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
       </div>
       {others.length ? (
         <ul className="pointer-events-none relative hairline-t py-1">
-          {others.slice(0, LISTED).map((path) => (
+          {listed.map((path) => (
             <li key={path} className="flex items-center gap-2.5 py-0.5 pr-1.5 pl-3.5">
               <KindIcon path={path} className="size-4 shrink-0 text-ui-muted-foreground" />
               <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>{path}</span>
@@ -199,7 +205,7 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
           ))}
         </ul>
       ) : null}
-      {others.length > LISTED ? (
+      {short ? (
         <div className="pointer-events-none relative flex items-center pt-0.5 pb-1.5 pr-1.5 pl-3.5">
           <LineButton
             className="pointer-events-auto text-xs text-ui-muted-foreground hover:text-ui-foreground"

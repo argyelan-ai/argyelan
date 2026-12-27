@@ -74,6 +74,17 @@ describe("the choice between a chat's results", () => {
     expect(document.activeElement).toBe(within(list).getAllByRole("button")[2]);
   });
 
+  it("a wish for the choice that could not be met is dropped, not kept for later", async () => {
+    const { askChoice } = await import("../chatResults");
+    const now = Date.now();
+    askChoice("c1");
+    vi.spyOn(Date, "now").mockReturnValue(now + 10_000);
+    view(ALL);
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    vi.restoreAllMocks();
+  });
+
   it("a clean list shows the position beside the name, in both languages", async () => {
     const deView = view(ALL, "b.md", false, "de");
     expect(await screen.findByTestId("result-position")).toHaveTextContent("1 von 3"); // lang-de-ok
