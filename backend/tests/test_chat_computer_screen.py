@@ -12,7 +12,9 @@ into it from another thread.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import uuid
 
 import pytest
@@ -20,13 +22,14 @@ import pytest
 from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
 from app.routers import chat_computer
-from app.services import place_screen, stream_tickets
+from app.services import place_control, place_screen, stream_tickets
 from app.services.place_screen import ScreenHub
 from app.utils import utcnow
 from tests.place_fakes import row
 from tests.test_chat_core_read import _user
 from tests.test_chat_core_write import _db
 from tests.test_chat_place_send import make_rig
+from tests.test_place_control import FakeKeeper
 from tests.test_place_screen import JPEG, Spawner
 
 WAIT = 3.0
@@ -99,6 +102,28 @@ async def rig(tmp_path, monkeypatch, make_agent, client, fake_redis):
     r.hub = ScreenHub(spawn=r.spawner, keep_s=0.05, retry_s=(0.05,), end_wait_s=0.05)
     monkeypatch.setattr(place_screen, "hub", lambda: r.hub)
     r.path = f"{r.url}/computer/screen"
+    r.keeper = FakeKeeper()
+    r.redis = fake_redis
+
+    async def redis_get():
+        return await fake_redis.get(place_control.KEY + str(r.place))
+
+    r.redis_get = redis_get
+    r.access = "ok"
+
+    async def keep(_):
+        return None  # the channel keeps it awake already; no second writer on SQLite
+
+    async def lang(user_id):
+        return "en"
+
+    async def access(user_id, chat_id, place_id):
+        return r.access
+
+    r.control = place_control.Control(ask=r.keeper, redis=_redis, look=place_screen.look_place, keep=keep,
+                                      say=place_control.say_as_person, access=access, lang=lang,
+                                      notify=r.hub.poke, send=r.hub.input)
+    monkeypatch.setattr(place_control, "control", lambda: r.control)
 
     async def ticket(user=None, path=None) -> str:
         return await stream_tickets.issue_ticket(user_id=str((user or r.user).id), token_version=0,
@@ -280,20 +305,22 @@ async def test_nothing_a_client_sends_reaches_the_helper_and_only_seen_counts(ri
         pass
     n = int.from_bytes(got[:4], "big")
     helper.picture(JPEG + b"2")
-    for text in ('{"type":"take"}', '{"type":"done"}', '{"type":"text","text":"rm -rf /"}',
-                 '{"type":"key","key":"Enter","mods":[]}',
+    for text in ('{"type":"text","text":"rm -rf /"}', '{"type":"key","key":"Enter","mods":[]}',
                  '{"type":"mouse","kind":"down","x":0.5,"y":0.5,"button":0}',
                  '{"type":"seen","n":"%d"}' % n, '{"type":"seen","n":true}', '{"type":"seen","n":%d}' % (n + 1),
-                 "not json", "[1,2]", '{"type":"seen","n":%d,"pad":"%s"}' % (n, "x" * 5000)):
+                 "not json", "[1,2]", '{"type":"seen","n":%d,"pad":"%s"}' % (n, "x" * 40000)):
         ws.send(text)
     ws.send(data=b"\x00binary input")
-    with pytest.raises(asyncio.TimeoutError):
-        await asyncio.wait_for(ws._out.get(), 0.2)  # no picture before a right "seen"
+    early = []
+    with contextlib.suppress(asyncio.TimeoutError):
+        while True:
+            early.append(await asyncio.wait_for(ws.item(), 0.2))
+    assert early == [{"type": "refused", "op": "input", "reason": "not_allowed"}], "no picture before a right seen"
     ws.send('{"type":"seen","n":%d}' % n)
     while not isinstance(got := await ws.item(), bytes):
         pass
     assert got[4:] == JPEG + b"2"
-    assert helper.stdin.written == []
+    assert helper.stdin.written == [] and rig.keeper.asked == []
     assert _docker_starts(rig) == _docker_starts(rig)[:1], "nothing was started by the client"
     await ws.leave()
 
@@ -378,3 +405,166 @@ async def test_backend_shutdown_closes_every_screen(rig):
         pass
     assert got[1] == 1001
     assert helper.returncode is not None and rig.spawner.alive() == []
+
+
+# ── taking over (ADR-122 §5) ────────────────────────────────────────────
+
+MARKER = "Zebrafink-Grün-7731"
+
+
+async def _live(rig, ws) -> "object":
+    helper = await rig.spawner.nth(0)
+    helper.state()
+    await ws.state("live")
+    return helper
+
+
+async def _control(ws, want: str) -> dict:
+    while True:
+        got = await ws.item()
+        assert not isinstance(got, tuple), got
+        if isinstance(got, dict) and (got.get("type") == "refused" or got.get("control") == want):
+            return got
+
+
+async def _take(rig, ws, helper) -> None:
+    ws.send('{"type":"take"}')
+    for _ in range(100):
+        if rig.keeper.person:
+            break
+        await asyncio.sleep(0.01)
+    helper.state(control="person")  # what the keeper then says through the helper
+    assert (await _control(ws, "you"))["control"] == "you"
+
+
+async def _viewer_who_sees(rig):
+    viewer, _ = await _user("viewer")
+    async with _db() as s:
+        chat = await s.get(Chat, rig.chat.id)
+        chat.owner_user_id = None  # a chat every viewer may see
+        s.add(chat)
+        await s.commit()
+    return viewer
+
+
+async def test_a_viewer_may_watch_but_not_take_over(rig):
+    await _on(rig)
+    viewer = await _viewer_who_sees(rig)
+    ws = await _watch(rig, viewer)
+    helper = await _live(rig, ws)
+    for text, op in (('{"type":"take"}', "take"), ('{"type":"done"}', "done"),
+                     ('{"type":"text","text":"x"}', "input")):
+        ws.send(text)
+        assert await _control(ws, "-") == {"type": "refused", "op": op, "reason": "not_allowed"}
+    assert rig.keeper.asked == [] and helper.stdin.written == []
+    await ws.leave()
+
+
+async def test_take_type_and_give_back_through_the_socket(rig):
+    await _on(rig)
+    ws = await _watch(rig)
+    other, _ = await _user("admin")
+    async with _db() as s:
+        chat = await s.get(Chat, rig.chat.id)
+        chat.owner_user_id = None  # both may write in it
+        s.add(chat)
+        await s.commit()
+    two = await _watch(rig, other)
+    helper = await _live(rig, ws)
+    await two.state("live")
+    await _take(rig, ws, helper)
+    assert (await _control(two, "other"))["control"] == "other"
+    text = "Grüße 🦊 " + MARKER
+    ws.send(json.dumps({"type": "text", "text": text}))
+    ws.send('{"type":"key","key":"Enter","mods":[]}')
+    two.send('{"type":"text","text":"from the other one"}')
+    two.send('{"type":"take"}')
+    assert await _control(two, "-") == {"type": "refused", "op": "input", "reason": "other_has_control"}
+    assert await _control(two, "-") == {"type": "refused", "op": "take", "reason": "other_has_control"}
+    for _ in range(100):
+        if len(helper.stdin.written) == 2:
+            break
+        await asyncio.sleep(0.01)
+    lines = [json.loads(b) for b in helper.stdin.written]
+    assert lines == [{"op": "input", "event": {"type": "text", "text": text}},
+                     {"op": "input", "event": {"type": "key", "key": "Enter", "mods": []}}]
+    ws.send('{"type":"done"}')
+    for _ in range(200):
+        if not rig.keeper.person and await rig.redis_get() is None:
+            break
+        await asyncio.sleep(0.01)
+    helper.state(control="agent")
+    assert (await _control(ws, "agent"))["control"] == "agent"
+    assert rig.keeper.asked == ["take", "done"]
+    async with _db() as s:
+        from sqlmodel import select
+
+        from app.models.chat_record import ChatSentMessage
+
+        said = (await s.exec(select(ChatSentMessage).where(ChatSentMessage.chat_id == rig.chat.id))).all()
+    told = [m for m in said if m.text == "I'm done in the browser."]
+    assert len(told) == 1 and told[0].user_id == rig.user.id, "a normal message of that person"
+    assert rig.daemon.prompts(told[0].message_id), "the agent got it as every message"
+    ws.send('{"type":"done"}')  # once more: nothing more is said
+    await asyncio.sleep(0.1)
+    async with _db() as s:
+        again = (await s.exec(select(ChatSentMessage).where(ChatSentMessage.chat_id == rig.chat.id))).all()
+    assert len([m for m in again if m.text == "I'm done in the browser."]) == 1
+    await ws.leave()
+    await two.leave()
+
+
+async def test_the_holder_who_comes_back_has_control_again(rig):
+    await _on(rig)
+    ws = await _watch(rig)
+    helper = await _live(rig, ws)
+    await _take(rig, ws, helper)
+    await ws.leave()
+    assert rig.keeper.person, "the line dropped: the agent stays out"
+    back = await _watch(rig)
+    helper = await rig.spawner.nth(1)
+    helper.state(control="person")
+    assert (await _control(back, "you"))["control"] == "you"
+    back.send('{"type":"text","text":"again"}')
+    for _ in range(100):
+        if helper.stdin.written:
+            break
+        await asyncio.sleep(0.01)
+    assert json.loads(helper.stdin.written[0])["event"]["text"] == "again"
+    await back.leave()
+
+
+async def test_nothing_typed_is_written_to_a_log_the_history_or_the_database(rig, caplog):
+    """Sabotage 5: a marker word typed, then every log, the record in Redis,
+    the history and every text column of the database are searched."""
+    caplog.set_level(logging.DEBUG)
+    await _on(rig)
+    ws = await _watch(rig)
+    helper = await _live(rig, ws)
+    ws.send(json.dumps({"type": "text", "text": MARKER}))  # before the take: refused
+    await _control(ws, "-")
+    await _take(rig, ws, helper)
+    ws.send(json.dumps({"type": "text", "text": MARKER}))
+    ws.send(json.dumps({"type": "text", "text": MARKER * 300}))  # too long: dropped
+    ws.send(json.dumps({"type": "key", "key": MARKER, "mods": []}))  # not a key: dropped
+    helper.json({"type": "refused", "op": "input", "reason": "not_in_control"})
+    assert await _control(ws, "-") == {"type": "refused", "op": "input", "reason": "failed"}
+    ws.send('{"type":"done"}')
+    for _ in range(200):
+        if await rig.redis_get() is None and not rig.keeper.person:
+            break
+        await asyncio.sleep(0.01)
+    await ws.leave()
+    assert any(MARKER in b.decode() for b in helper.stdin.written), "the marker did reach the place"
+    assert caplog.records and MARKER not in caplog.text and "Zebrafink" not in caplog.text
+    for key in await rig.redis.keys("*"):
+        value = (await rig.redis.dump(key))
+        assert b"Zebrafink" not in (value or b""), key
+    assert not [c for c in rig.docker.calls if "Zebrafink" in json.dumps(c, default=str)]
+    from sqlalchemy import text as sql
+
+    async with _db() as s:
+        tables = (await s.exec(sql("SELECT name FROM sqlite_master WHERE type='table'"))).all()
+        for (table,) in tables:
+            rows = (await s.exec(sql(f'SELECT * FROM "{table}"'))).all()
+            assert not [r for r in rows if "Zebrafink" in repr(tuple(r))], table

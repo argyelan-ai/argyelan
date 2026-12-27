@@ -64,6 +64,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 # The sealed-place watch (ADR-110 PR 5) is a lifespan loop over docker; a
 # test drives sealed_places.watch_once itself.
 os.environ.setdefault("MC_SEALED_WATCH", "0")
+# The control reaper of place_control: a test drives Control.tick itself.
+os.environ.setdefault("MC_PLACE_CONTROL", "0")
 for _key in ("HOME_HOST", "MC_REPO_PATH"):
     os.environ.setdefault(f"MC_TEST_ORIGINAL_{_key}", os.environ.get(_key, ""))
 _REAL_HOME = Path.home()

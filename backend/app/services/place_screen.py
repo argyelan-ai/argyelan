@@ -6,9 +6,10 @@ long-lived ``docker exec -i -u screen <place> place-screen`` per watched place, 
 ``docker_gateway``. No port and no network go into the place (ADR-121 §4).
 
 Interface B, the helper's stdout: 1 byte kind (``F`` picture, ``J`` JSON),
-4 bytes length (big endian), then the content. stdin: JSON lines, but in
-this step **nothing is ever written to it**; it stays open and its end tells
-the helper to stop. stderr is not read: it may hold what the place shows.
+4 bytes length (big endian), then the content. stdin: JSON lines; only the
+input of the person who has control (``place_control.py``, ADR-122 §5) is
+ever written to it, ``{"op":"input","event":…}``, and its end tells the
+helper to stop. stderr is not read: it may hold what the place shows.
 
 - **Hostile input.** Everything from the place is checked before it passes:
   the kind, the length (:data:`MAX_FRAME`; a JSON message
@@ -187,13 +188,21 @@ def _checked(doc: Any) -> dict[str, Any]:
             if not isinstance(page, dict):
                 raise Broken("bad_fields")
             page = {"url": _text(page.get("url", ""), URL_CHARS), "title": _text(page.get("title", ""), TITLE_CHARS)}
+        # what the keeper says: a person has control or the agent (interface
+        # A says it per person, ``place_control.view``)
         return {"type": "state", "screen": screen, "reason": reason, "width": _size(doc.get("width")),
-                "height": _size(doc.get("height")), "page": page}
+                "height": _size(doc.get("height")), "page": page,
+                "control": "person" if doc.get("control") == "person" else "agent"}
     if kind == "pointer":
         click = doc.get("click", False)
         if not isinstance(click, bool):
             raise Broken("bad_fields")
         return {"type": "pointer", "x": _share(doc.get("x")), "y": _share(doc.get("y")), "click": click}
+    if kind == "refused":
+        reason = doc.get("reason")
+        if doc.get("op") != "input" or not (isinstance(reason, str) and _CODE.fullmatch(reason)):
+            raise Broken("bad_fields")
+        return {"type": "refused", "op": "input", "reason": reason}
     raise Broken("bad_fields")
 
 
@@ -209,12 +218,15 @@ class Watcher:
         self._state: dict | None = None
         self._pointer: dict | None = None
         self._picture: bytes | None = None
+        self._note: dict | None = None  # the keeper refused a person's input
         self._out: int | None = None  # the number of the picture not yet seen
         self._closed = False
         self._ready = asyncio.Event()
 
     def _offer(self, *, state: dict | None = None, pointer: dict | None = None,
-               picture: bytes | None = None) -> None:
+               picture: bytes | None = None, note: dict | None = None) -> None:
+        if note is not None:
+            self._note = note
         if state is not None:
             self._state = state
         if pointer is not None:
@@ -232,7 +244,7 @@ class Watcher:
             self._ready.set()
 
     def _sendable(self) -> bool:
-        return (self._closed or self._state is not None or self._pointer is not None
+        return (self._closed or self._state is not None or self._pointer is not None or self._note is not None
                 or (self._picture is not None and self._out is None))
 
     def seen(self, n: int) -> None:
@@ -247,6 +259,8 @@ class Watcher:
             self._ready.clear()
             if self._state is not None:
                 item, self._state = self._state, None
+            elif self._note is not None:
+                item, self._note = self._note, None
             elif self._pointer is not None:
                 item, self._pointer = self._pointer, None
             elif self._picture is not None and self._out is None:
@@ -319,6 +333,27 @@ class _Channel:
     def _point(self, pointer: dict) -> None:
         for w in self.watchers:
             w._offer(pointer=pointer)
+
+    def poke(self) -> None:
+        """Who has control changed: each watcher gets the state again."""
+        if self.state is not None:
+            for w in self.watchers:
+                w._offer(state=self.state)
+
+    def input(self, event: dict) -> bool:
+        """One event of the person with control to the helper, in order.
+        False: no helper runs, or it does not read (nothing is kept)."""
+        proc = self.proc
+        if proc is None or proc.returncode is not None or proc.stdin is None:
+            return False
+        transport = getattr(proc.stdin, "transport", None)
+        if transport is not None and transport.get_write_buffer_size() > MAX_JSON * 16:
+            return False
+        try:
+            proc.stdin.write(json.dumps({"op": "input", "event": event}, ensure_ascii=False).encode() + b"\n")
+        except Exception:  # noqa: BLE001 — a pipe that broke; never what was in it
+            return False
+        return True
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -484,11 +519,15 @@ class _Channel:
                 self._show(body)
             elif body["type"] == "pointer":
                 self._point(body)
+            elif body["type"] == "refused":
+                for w in self.watchers:
+                    w._offer(note=body)
             else:
                 if body["screen"] == "off":
                     self._forget()  # no picture of a browser that is gone
                 width, height, page = body["width"], body["height"], body["page"]
-                self._say(_state(body["screen"], body["reason"], width=width, height=height, page=page))
+                self._say({**_state(body["screen"], body["reason"], width=width, height=height, page=page),
+                           "control": body["control"]})
 
 
 # ── the hub ─────────────────────────────────────────────────────────────
@@ -543,6 +582,15 @@ class ScreenHub:
         self._channels: dict[uuid.UUID, _Channel] = {}
         self._lock = asyncio.Lock()
         self._closed = False
+
+    def poke(self, place_id: uuid.UUID) -> None:
+        channel = self._channels.get(place_id)
+        if channel is not None:
+            channel.poke()
+
+    def input(self, place_id: uuid.UUID, event: dict) -> bool:
+        channel = self._channels.get(place_id)
+        return channel is not None and channel.input(event)
 
     def running(self, place_id: uuid.UUID) -> bool:
         """Is an exec open for this place now."""
