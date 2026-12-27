@@ -14,8 +14,8 @@ import { useScreen, type ScreenAsking, type ScreenConnection, type ScreenSend } 
 
 const STROKE = 1.75;
 const FULLSCREEN_PADDING = 32;
-/** Free above and below the picture in full screen: the cross, and the buttons. */
-const FULLSCREEN_BARS = 120;
+/** Free above and below the picture in full screen: the cross; two lines and the buttons. */
+const FULLSCREEN_BARS = 160;
 
 export type ScreenViewProps =
   | ({ chatId: string; active: boolean } & Placed)
