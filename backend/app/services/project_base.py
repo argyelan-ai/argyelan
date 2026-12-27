@@ -1,0 +1,360 @@
+"""GitHub projects for the chat (ADR-124): what GitHub says of the connected
+repositories, and MC's own base of each one a chat was started on.
+
+A base is a bare repository in ``<MC home>/project-bases/<repo id>.git``. It
+holds the newest commit of each branch a chat asked for, without history, and
+no container ever sees it. It is fetched with MC's own key, which git gets from
+the backend's credential helper for github.com only: the address never carries
+it (:func:`address`), nor does the base.
+
+A copy for a chat is made from the base (:func:`make_copy`) with an environment
+that has no key at all.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+import uuid
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.log_redaction import redact_secrets
+from app.models.repo import Repo
+from app.services.git_harden import hardened_argv, hardened_env
+from app.services.git_service import GitService
+
+logger = logging.getLogger("mc.projects")
+
+_NAME = re.compile(r"[\w-][\w.-]*/[\w.-]+", re.ASCII)
+#: What GitHub says a repository takes, with its whole history (kilobytes).
+MAX_KB = 2 * 1024 * 1024
+#: Branches shown per project, the main one always among them.
+MAX_BRANCHES = 20
+#: Branches looked at: GitHub sorts branches by name only, MC by date.
+_ASKED_BRANCHES = 100
+_REPOS_PER_QUESTION = 20
+LIST_WAIT_S = 10.0
+FETCH_WAIT_S = 600.0
+COPY_WAIT_S = 300
+#: How long GitHub's answer for the list is new enough not to ask again.
+FRESH_S = 60
+
+
+class Unreachable(Exception):
+    """GitHub gave no usable answer; ``reason`` is for MC's log."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class CopyFailed(Exception):
+    """The base could not be copied; ``reason`` is for MC's log."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class Said:
+    """What GitHub says of one repository."""
+
+    main: str
+    public: bool
+    kb: int
+    #: ``{"name", "at"}``, newest first.
+    branches: list[dict[str, Any]]
+
+
+def address(full_name: str) -> str:
+    """Where a project is fetched from. Built from its name alone: a stored
+    address could carry a key."""
+    if not _NAME.fullmatch(full_name) or full_name.endswith(("/.", "/..")):
+        raise Unreachable("bad_name")
+    return f"https://github.com/{full_name}.git"
+
+
+def usable_branch(name: str) -> bool:
+    """A name git takes for a branch (``git check-ref-format``), whoever wrote it."""
+    return (0 < len(name) <= 255 and not re.search(r"[\x00-\x20\x7f~^:?*\[\\]|\.\.|@\{|//", name)
+            and not any(part.startswith(".") or part.endswith((".", ".lock")) for part in name.split("/"))
+            and not name.startswith("/") and not name.endswith("/"))
+
+
+def utc(raw: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    return at.astimezone(timezone.utc) if at.tzinfo else None
+
+
+def _why(stderr: str) -> str:
+    """The last line of git's or gh's complaint, for the log."""
+    lines = stderr.splitlines()
+    return redact_secrets(re.sub(r"//[^/@\s]*@", "//", lines[-1] if lines else ""))[:200]
+
+
+# ── what GitHub says ─────────────────────────────────────────────────────
+
+_WANTED = """nameWithOwner isPrivate diskUsage
+defaultBranchRef { name target { ... on Commit { committedDate } } }
+refs(refPrefix: "refs/heads/", first: %d) { nodes { name target { ... on Commit { committedDate } } } }"""
+
+
+def _question(names: list[str]) -> str:
+    parts = []
+    for i, full_name in enumerate(names):
+        address(full_name)  # only a name of the known shape goes into the question
+        owner, _, name = full_name.partition("/")
+        parts.append(f"r{i}: repository(owner: {json.dumps(owner)}, name: {json.dumps(name)}) "
+                     f"{{ {_WANTED % _ASKED_BRANCHES} }}")
+    return "query { " + " ".join(parts) + " }"
+
+
+def _said(raw: Any) -> Said | None:
+    """``None``: not there, not for MC's key, or without a commit."""
+    main = raw.get("defaultBranchRef") if isinstance(raw, dict) else None
+    if not isinstance(main, dict) or not main.get("name"):
+        return None
+    found = {n["name"]: utc((n.get("target") or {}).get("committedDate"))
+             for n in [*((raw.get("refs") or {}).get("nodes") or []), main]}
+    # The merge queue's own passing branches are nobody's work.
+    names = [n for n in found if n == main["name"] or not n.startswith("gh-readonly-queue/")]
+    names.sort(key=lambda n: (found[n] is not None, found[n] or 0), reverse=True)
+    if main["name"] not in names[:MAX_BRANCHES]:
+        names = [*names[:MAX_BRANCHES - 1], main["name"]]
+    return Said(main=main["name"], public=raw.get("isPrivate") is not True, kb=int(raw.get("diskUsage") or 0),
+                branches=[{"name": n, "at": found[n].isoformat() if found[n] else None} for n in names[:MAX_BRANCHES]])
+
+
+class Github:
+    """The two things MC asks GitHub for: what a project is, and its files."""
+
+    def __init__(self) -> None:
+        self._git = GitService()
+
+    async def look(self, names: list[str], *, wait: float = LIST_WAIT_S) -> dict[str, Said | None]:
+        """What GitHub says of each name; ``None``: it knows none such."""
+        found: dict[str, Said | None] = {}
+        for at in range(0, len(names), _REPOS_PER_QUESTION):
+            some = names[at:at + _REPOS_PER_QUESTION]
+            try:
+                code, out, err = await self._git.run("gh", "api", "graphql", "-f", f"query={_question(some)}",
+                                                     timeout=wait)
+            except (OSError, TimeoutError) as exc:
+                raise Unreachable(f"github_{type(exc).__name__}") from None
+            try:  # one repository that is gone: exit code 1, and the others are in the answer
+                data = json.loads(out).get("data")
+            except (ValueError, AttributeError):
+                data = None
+            if not isinstance(data, dict):
+                raise Unreachable(f"github_answer rc={code} {_why(err)}")
+            for i, name in enumerate(some):
+                found[name] = _said(data.get(f"r{i}"))
+        return found
+
+    async def fetch(self, full_name: str, base: Path, branch: str) -> None:
+        """The newest commit of ``branch`` into ``base``, nothing else."""
+        # Another process may have ended in the middle: the caller holds the
+        # repository's lock, so a lock file of git's here is nobody's.
+        for left in [*base.glob("*.lock"), *base.glob("refs/**/*.lock")]:
+            left.unlink(missing_ok=True)
+        try:
+            code, _out, err = await self._git.run(
+                "git", "fetch", "--quiet", "--depth", "1", "--no-tags", "--no-recurse-submodules",
+                "--no-write-fetch-head", address(full_name), f"+refs/heads/{branch}:{kept_as(branch)}",
+                cwd=str(base), timeout=FETCH_WAIT_S)
+        except (OSError, TimeoutError) as exc:
+            raise Unreachable(f"fetch_{type(exc).__name__}") from None
+        if code != 0:
+            raise Unreachable(f"fetch rc={code} {_why(err)}")
+
+
+# ── the list ─────────────────────────────────────────────────────────────
+
+
+def _known_key(repo_id: uuid.UUID) -> str:
+    return f"mc:chat-project:{repo_id}"
+
+
+_FRESH_KEY = "mc:chat-projects:fresh"
+
+
+def can_be_chosen(repo: Repo) -> bool:
+    return bool(repo.is_active and repo.source != "scratch" and not repo.full_name.startswith("scratch/")
+                and _NAME.fullmatch(repo.full_name))
+
+
+async def known(redis: Any, repo_id: uuid.UUID) -> Said | None:
+    """What GitHub last said of it, however long ago."""
+    try:
+        return Said(**json.loads(await redis.get(_known_key(repo_id))))
+    except Exception:  # noqa: BLE001 — nothing known, or no Redis
+        return None
+
+
+async def remember(redis: Any, repo_id: uuid.UUID, said: Said) -> None:
+    try:
+        await redis.set(_known_key(repo_id), json.dumps(asdict(said)))
+    except Exception:  # noqa: BLE001 — only the next look without GitHub knows less
+        logger.debug("project %s: not remembered", repo_id)
+
+
+def _newest(project: dict[str, Any]) -> str:
+    return max((b["at"] or "" for b in project["branches"]), default="")
+
+
+async def listed(github: Github, redis: Any, repos: Iterable[Repo]) -> list[dict[str, Any]]:
+    """The projects to choose from, the one worked on last first. Without
+    GitHub as it last said; :class:`Unreachable` when nothing is known of any."""
+    repos = [r for r in repos if can_be_chosen(r)]
+    if not repos:
+        return []
+    of = {r.id: await known(redis, r.id) for r in repos}
+    try:
+        fresh = bool(await redis.exists(_FRESH_KEY))
+    except Exception:  # noqa: BLE001
+        fresh = False
+    if not fresh or None in of.values():
+        try:
+            found = await github.look([r.full_name for r in repos])
+        except Unreachable as exc:
+            logger.warning("project_list_not_fresh reason=%s", exc.reason)
+            if not any(of.values()):
+                raise
+        else:
+            of = {r.id: found[r.full_name] for r in repos}
+            for repo_id, said in of.items():
+                if said is not None:
+                    await remember(redis, repo_id, said)
+            try:
+                await redis.set(_FRESH_KEY, "1", ex=FRESH_S)
+            except Exception:  # noqa: BLE001
+                pass
+    short = [r.full_name.partition("/")[2] for r in repos]
+    projects = [{"id": str(r.id), "name": shown_name(r.full_name, whole=short.count(r.full_name.partition("/")[2]) > 1),
+                 "public": said.public, "main": said.main, "branches": said.branches}
+                for r in repos if (said := of[r.id]) is not None]
+    return sorted(projects, key=_newest, reverse=True)
+
+
+def shown_name(full_name: str, *, whole: bool = False) -> str:
+    return full_name if whole else full_name.rpartition("/")[2]
+
+
+# ── the base ─────────────────────────────────────────────────────────────
+
+
+def bases_root() -> Path:
+    from app.services.fs_roots import mc_home
+
+    return mc_home() / "project-bases"
+
+
+def kept_as(branch: str) -> str:
+    """The branch's name in the base. Not its own: ``a`` and ``a/b`` can both
+    have been branches of a project, one after the other, never at once."""
+    return f"refs/heads/b-{hashlib.sha1(branch.encode()).hexdigest()}"
+
+
+#: For what MC does with its own files: no key, nobody's configuration. Paths
+#: that a case-blind disk would take for ``.git`` are refused on every system
+#: (the containers write to the Mac's disk).
+_CLEAN = {"PATH": os.environ.get("PATH", os.defpath), "HOME": "/nonexistent", "LC_ALL": "C",
+          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "3",
+          "GIT_CONFIG_KEY_0": "core.protectHFS", "GIT_CONFIG_VALUE_0": "true",
+          "GIT_CONFIG_KEY_1": "core.protectNTFS", "GIT_CONFIG_VALUE_1": "true",
+          "GIT_CONFIG_KEY_2": "core.logAllRefUpdates", "GIT_CONFIG_VALUE_2": "false"}
+
+
+def _git(folder: Path, *args: str) -> str:
+    try:
+        done = subprocess.run(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=COPY_WAIT_S)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise CopyFailed(f"git_{args[0]}_{type(exc).__name__}") from None
+    if done.returncode != 0:
+        raise CopyFailed(f"git_{args[0]} rc={done.returncode} {_why(done.stderr.decode(errors='replace'))}")
+    return done.stdout.decode(errors="replace").strip()
+
+
+def make_copy(base: Path, full_name: str, branch: str, into: Path) -> tuple[str, datetime | None]:
+    """``branch`` as the base holds it, checked out in the new folder ``into``:
+    a repository of its own that names GitHub as its origin and carries neither
+    a key nor a trace of the base. Returns its commit and that commit's date.
+    Submodules are not followed. Raises :class:`CopyFailed`."""
+    origin = f"refs/remotes/origin/{branch}"
+    into.mkdir(mode=0o755)
+    _git(into, "init", "--quiet", "--template=")
+    _git(into, "fetch", "--quiet", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
+         str(base), f"+{kept_as(branch)}:{origin}")
+    sha = _git(into, "rev-parse", "--verify", f"{origin}^{{commit}}")
+    # Names of branches come from outside: they only ever stand inside a ref.
+    _git(into, "update-ref", f"refs/heads/{branch}", sha)
+    _git(into, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
+    for key, value in (("remote.origin.url", address(full_name)),
+                       ("remote.origin.fetch", f"+refs/heads/{branch}:{origin}"),
+                       (f"branch.{branch}.remote", "origin"), (f"branch.{branch}.merge", f"refs/heads/{branch}")):
+        _git(into, "config", key, value)
+    at = utc(_git(into, "show", "--no-patch", "--format=%cI", sha))
+    # Last: from here on the folder holds what the project's authors wrote.
+    _git(into, "reset", "--quiet", "--hard")
+    return sha, at
+
+
+class Bases:
+    """MC's bases. :meth:`refresh` only under the repository's lock."""
+
+    def __init__(self, root: Callable[[], Path] = bases_root, github: Github | None = None) -> None:
+        self._root, self.github = root, github or Github()
+
+    def folder(self, repo_id: uuid.UUID) -> Path:
+        return self._root() / f"{repo_id}.git"
+
+    async def refresh(self, repo: Repo, branch: str, *, heard: Callable[[Said], Awaitable[None]]) -> None:
+        """The newest state of ``branch``. ``heard``: what GitHub says of the
+        project, told before anything is fetched."""
+        said = (await self.github.look([repo.full_name], wait=LIST_WAIT_S * 2))[repo.full_name]
+        if said is None:
+            raise Unreachable("not_on_github")
+        await heard(said)
+        if said.kb > MAX_KB:
+            raise Unreachable(f"too_large kb={said.kb}")
+        base = self.folder(repo.id)
+        await asyncio.to_thread(self._make, base)
+        await self.github.fetch(repo.full_name, base, branch)
+
+    @staticmethod
+    def _make(base: Path) -> None:
+        base.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:  # also one whose making broke off: it is made whole
+            _git(base, "init", "--quiet", "--bare", "--template=")
+        except CopyFailed as exc:
+            raise Unreachable(exc.reason) from None
+
+    async def holds(self, repo_id: uuid.UUID, branch: str) -> bool:
+        def look() -> bool:
+            base = self.folder(repo_id)
+            if not base.is_dir():
+                return False
+            try:
+                return bool(_git(base, "rev-parse", "--verify", f"{kept_as(branch)}^{{commit}}"))
+            except CopyFailed:
+                return False
+
+        return await asyncio.to_thread(look)
+
+    async def drop(self, repo_id: uuid.UUID) -> None:
+        """A base no copy can be made from: the next fetch makes it anew."""
+        await asyncio.to_thread(shutil.rmtree, self.folder(repo_id), True)

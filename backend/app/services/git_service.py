@@ -88,6 +88,14 @@ class GitService:
 
     async def _run_cmd(self, *args: str, cwd: str | None = None) -> str:
         """Execute a shell command, return stdout."""
+        returncode, stdout, err = await self.run(*args, cwd=cwd)
+        if returncode != 0:
+            raise RuntimeError(f"Git command failed: {' '.join(args)} → {err}")
+        return stdout
+
+    async def run(self, *args: str, cwd: str | None = None, timeout: float | None = None) -> tuple[int, str, str]:
+        """The same, with its exit code, stdout and stderr as they are.
+        ``timeout``: ended after so many seconds (``TimeoutError``)."""
         await self._ensure_git_auth()
         env = None
         if self._token:
@@ -109,11 +117,14 @@ class GitService:
             cwd=cwd,
             env=env,
         )
-        stdout, stderr = await proc.communicate()
-        if proc.returncode != 0:
-            err = stderr.decode().strip()
-            raise RuntimeError(f"Git command failed: {' '.join(args)} → {err}")
-        return stdout.decode().strip()
+        try:
+            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
+        except BaseException:
+            if timeout is not None and proc.returncode is None:
+                proc.kill()
+                await proc.wait()
+            raise
+        return proc.returncode, stdout.decode().strip(), stderr.decode().strip()
 
     # ── Repo Creation ──────────────────────────────────────────────
 
