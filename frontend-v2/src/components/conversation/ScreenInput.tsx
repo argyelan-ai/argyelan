@@ -203,7 +203,8 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
     const button = buttonOf(event.button);
     const point = pointFor(event.clientX, event.clientY);
     if (!button || !point) return;
-    const clicks = pressed.current?.button === button ? pressed.current.clicks : 1;
+    if (pressed.current?.button !== button) return; // pressed somewhere else, or let go already
+    const { clicks } = pressed.current;
     pressed.current = null;
     input({ type: "mouse", kind: "up", x: point.x, y: point.y, button, clicks });
   };

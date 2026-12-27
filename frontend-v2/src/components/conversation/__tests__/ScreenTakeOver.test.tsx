@@ -265,7 +265,7 @@ describe("ScreenTakeOver layer and keyboard", () => {
     }
   });
 
-  it("empties keyboard text when control ends", () => {
+  it("keeps the text while nothing would arrive, and sends it afterwards", () => {
     const input = vi.fn();
     const view = render(
       <NextIntlClientProvider locale="en" messages={en}>
@@ -280,7 +280,23 @@ describe("ScreenTakeOver layer and keyboard", () => {
         <ScreenKeyboard input={input} active={false} />
       </NextIntlClientProvider>,
     );
-    expect(screen.getByRole("textbox", { name: en.conversation.screen.keyboardText })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: en.conversation.screen.keyboardText })).toHaveValue("abc");
+    expect(screen.getByRole("button", { name: en.conversation.screen.insert })).toBeDisabled();
+    expect(input).not.toHaveBeenCalled();
+  });
+
+  it("a lost line: no layer, no button that does nothing, and one row of buttons in full screen", () => {
+    setScreen({ state: { control: "you", screen: "live" }, connection: "lost" });
+    renderLive();
+    expect(screen.queryByTestId("screen-input")).toBeNull();
+    expect(screen.getByRole("button", { name: en.conversation.screen.done })).toBeDisabled();
+    expect(screen.getByTestId("screen-status")).toHaveTextContent(en.conversation.screen.lostYou);
+    cleanup();
+    setScreen({ state: { control: "you", screen: "live" }, connection: "open" });
+    renderLive();
+    fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.fullscreen }));
+    expect(screen.getAllByRole("button", { name: en.conversation.screen.done })).toHaveLength(1);
+    expect(screen.getByTestId("screen-fullscreen")).toHaveTextContent(en.conversation.screen.passwordHint);
   });
 
   it("hides the agent dot while the person is in control", () => {

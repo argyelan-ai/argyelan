@@ -90,7 +90,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const interactive = !!send;
   const control = state?.control ?? "agent";
   const inControl = interactive && control === "you";
-  const canInput = inControl && asking !== "done";
+  const canInput = inControl && asking !== "done" && connection === "open";
 
   useEffect(() => {
     const coarse =
@@ -184,10 +184,10 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const showKeyboard = !!send && inControl && touch;
 
   let status: string;
-  if (phase === "off") status = t("off");
+  if (connection === "lost") status = interactive && control === "you" ? t("lostYou") : t("lost");
+  else if (phase === "off") status = t("off");
   else if (phase === "failed") status = t("failed");
   else if (connection === "closed") status = t("closed"); // for good: no picture may look live
-  else if (connection === "lost") status = interactive && control === "you" ? t("lostYou") : t("lost");
   else if (interactive && control === "you") status = t("you");
   else if (interactive && control === "other") status = t("other");
   else if (phase === "starting") status = t("starting");
@@ -226,7 +226,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
         </Button>
       ) : null}
       {showDone && send ? (
-        <Button variant="primary" size="sm" disabled={asking === "done"} onClick={send.done}>
+        <Button variant="primary" size="sm" disabled={asking === "done" || connection !== "open"} onClick={send.done}>
           {asking === "done" ? t("givingBack") : t("done")}
         </Button>
       ) : null}
@@ -273,16 +273,17 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
             {keyboardOpen && inControl && send ? (
               // At the top: the phone's own keyboard comes from below.
               <div className="absolute inset-x-0 top-0 z-20 mx-auto max-w-lg">
-                <ScreenKeyboard input={send.input} active={inControl} />
+                <ScreenKeyboard input={send.input} active={canInput} />
               </div>
             ) : null}
           </div>
           <div data-testid="screen-fullscreen-buttons" className="flex min-h-11 shrink-0 flex-col items-center justify-center gap-2 text-sm">
             {refusedMessage ? (
               <p role="alert" className="text-center text-ui-destructive">{refusedMessage}</p>
-            ) : dimmed ? (
+            ) : dimmed || inControl ? (
               <p role="status" className="text-center text-ui-foreground">{status}</p>
             ) : null}
+            {inControl ? <p className="text-center text-xs text-ui-muted-foreground">{t("passwordHint")}</p> : null}
             {showTake || showDone ? <div className="flex items-center justify-center gap-2">{takeoverButtons()}</div> : null}
           </div>
         </div>,
@@ -307,7 +308,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
         <p role="status" data-testid="screen-status" className="min-w-0 basis-full text-sm text-ui-muted-foreground md:flex-1 md:basis-0">
           {status}
         </p>
-        {takeoverButtons()}
+        {fullscreen ? null : takeoverButtons()}
         {showPicture ? (
           <Button ref={triggerRef} variant="ghost" size="sm" onClick={() => {
               setKeyboardOpen(false); // it would lie on the picture there
@@ -328,7 +329,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       ) : null}
       {keyboardOpen && inControl && send && !fullscreen ? (
         <div className={cn("pb-2", edge ? "px-8" : "px-3")}>
-          <ScreenKeyboard input={send.input} active={inControl} />
+          <ScreenKeyboard input={send.input} active={canInput} />
         </div>
       ) : null}
       {overlay}

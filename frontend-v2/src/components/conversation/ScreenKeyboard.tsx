@@ -1,22 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/foundation/Button";
 import { textMessages, type ScreenInputMessage, type ScreenKeyName } from "@/lib/chatCore/screenInput";
 
 type ScreenKeyboardProps = {
   input: (message: ScreenInputMessage) => void;
+  /** False while nothing would arrive: the text stays until it can be sent. */
   active?: boolean;
 };
 
 export function ScreenKeyboard({ input, active = true }: ScreenKeyboardProps) {
   const t = useTranslations("conversation.screen");
   const [text, setText] = useState("");
-
-  useEffect(() => {
-    if (!active) setText("");
-  }, [active]);
 
   const insert = () => {
     for (const message of textMessages(text)) input(message);
@@ -52,13 +49,13 @@ export function ScreenKeyboard({ input, active = true }: ScreenKeyboardProps) {
           onChange={(event) => setText(event.target.value)}
           className="min-h-16 min-w-0 flex-1 resize-none rounded-md bg-ui-background p-2 text-base text-ui-foreground hairline"
         />
-        <Button variant="primary" size="sm" onClick={insert}>
+        <Button variant="primary" size="sm" disabled={!active} onClick={insert}>
           {t("insert")}
         </Button>
       </div>
       <div className="grid grid-cols-4 gap-1 sm:grid-cols-8">
         {keys.map(({ key, symbol, label }) => (
-          <Button key={key} variant="outline" size="sm" className="px-0" aria-label={label} title={label} onClick={() => press(key)}>
+          <Button key={key} variant="outline" size="sm" className="px-0" disabled={!active} aria-label={label} title={label} onClick={() => press(key)}>
             <span aria-hidden>{symbol}</span>
           </Button>
         ))}

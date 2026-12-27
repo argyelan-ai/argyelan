@@ -286,6 +286,33 @@ describe("useScreen control", () => {
     expect(sentOf(again)).toEqual([down(0.5, 0.5)]);
   });
 
+  it("says that nobody answered instead of waiting for ever", async () => {
+    const { result, ws } = await start();
+    await giveControl(ws, "agent");
+    act(() => result.current.send.take());
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(result.current.asking).toBeNull();
+    expect(result.current.refused).toEqual({ op: "take", reason: "failed" });
+  });
+
+  it("sends no click for an older picture that is still shown", async () => {
+    const { result, ws } = await start();
+    await giveControl(ws, "you");
+    const picture = new Uint8Array([0, 0, 0, 1, 0xff, 0xd8, 0xff, 0xe0]).buffer;
+    await act(async () => {
+      ws.onmessage?.(new MessageEvent("message", { data: picture }));
+      ws.onclose?.(new CloseEvent("close", { code: 1006 }));
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    const again = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    await giveControl(again, "you");
+    act(() => result.current.send.input(down(0.5, 0.5)));
+    expect(again.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "mouse")).toEqual([]);
+    await act(async () => again.onmessage?.(new MessageEvent("message", { data: picture })));
+    act(() => result.current.send.input(down(0.5, 0.5)));
+    expect(again.sent.map((line) => JSON.parse(line)).filter((m) => m.type === "mouse")).toEqual([down(0.5, 0.5)]);
+  });
+
   it("a refused input does not end the wait for an answer to done", async () => {
     const { result, ws } = await start();
     await giveControl(ws, "you");

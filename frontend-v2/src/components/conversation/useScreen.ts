@@ -35,6 +35,8 @@ const DELAYS_MS = [1_000, 2_000, 5_000, 10_000] as const;
 const FINAL_CLOSE_CODES = new Set([1000, 4003, 4404, 4409]);
 const MOVE_MS = 50;
 const WHEEL_MS = 50;
+/** Taking over may have to start the browser first; after this nobody answers any more. */
+const ANSWER_MS = 30_000;
 
 const screenPath = (chatId: string) => `/api/v1/chat-record/chats/${encodeURIComponent(chatId)}/computer/screen`;
 
@@ -53,6 +55,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
   const wsRef = useRef<WebSocket | null>(null);
   const stateRef = useRef<ScreenState | null>(null);
   const askingRef = useRef<ScreenAsking>(null);
+  const openRef = useRef(false); // this line has shown what is there now: a click on an older picture hits something else
   const pendingMoveRef = useRef<MoveMessage | null>(null);
   const moveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastMoveSentRef = useRef<number | null>(null);
@@ -79,7 +82,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
   }, []);
 
   const inputAllowed = useCallback(
-    () => socketOpen() && stateRef.current?.control === "you" && askingRef.current !== "done",
+    () => socketOpen() && openRef.current && stateRef.current?.control === "you" && askingRef.current !== "done",
     [socketOpen],
   );
 
@@ -205,6 +208,16 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
     [flushMove, flushWheel, sendJson, socketOpen],
   );
 
+  useEffect(() => {
+    if (!asking) return;
+    const timer = setTimeout(() => {
+      askingRef.current = null;
+      setAsking(null);
+      setRefused({ op: asking, reason: "failed" });
+    }, ANSWER_MS);
+    return () => clearTimeout(timer);
+  }, [asking]);
+
   const take = useCallback(() => request("take"), [request]);
   const done = useCallback(() => request("done"), [request]);
   const send = useMemo<ScreenSend>(() => ({ take, done, input }), [take, done, input]);
@@ -221,6 +234,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       askingRef.current = null;
       setAsking(null);
       setRefused(null);
+      openRef.current = false;
       stateRef.current = null;
       wsRef.current = null;
       setFrame(null);
@@ -241,6 +255,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
     askingRef.current = null;
     setAsking(null);
     setRefused(null);
+    openRef.current = false;
     stateRef.current = null;
     wsRef.current = null;
     setFrame(null);
@@ -269,6 +284,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       handled = sock;
       ws = null;
       if (wsRef.current === sock) wsRef.current = null;
+      openRef.current = false;
       stateRef.current = null; // who has control is said anew on the next line
       clearQueue();
       askingRef.current = null;
@@ -313,6 +329,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
       // on the screen is an old one. A kept picture waits for a frame.
       const heard = () => {
         attempt = 0;
+        openRef.current = true;
         setConnection("open");
       };
       sock.onerror = () => drop(sock);

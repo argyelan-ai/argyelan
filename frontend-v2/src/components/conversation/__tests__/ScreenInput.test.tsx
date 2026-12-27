@@ -89,6 +89,9 @@ describe("ScreenInput", () => {
 
   it("sends an outside release at the nearest edge and suppresses the context menu", () => {
     const { input, el } = setup();
+    fireEvent(el, pointer("pointerup", { clientX: 150, clientY: 75 }));
+    expect(input).not.toHaveBeenCalled(); // pressed somewhere else: nothing to let go
+    fireEvent(el, pointer("pointerdown", { clientX: 150, clientY: 75 }));
     fireEvent(el, pointer("pointerup", { clientX: 500, clientY: 20, button: 0, detail: 1 }));
     expect(input).toHaveBeenLastCalledWith({
       type: "mouse",
