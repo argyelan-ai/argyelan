@@ -29,7 +29,7 @@ import { browserPlatform } from "./dictationPlatform";
 import { useDictation } from "./useDictation";
 import { useSpeechPrefs } from "@/lib/speechPrefs";
 import { usePhone } from "@/components/foundation/Overlay";
-import { ComposerMenu, PlanPill } from "./ComposerMenu";
+import { ComposerMenu, PlanPill, WaitPill, type Wait } from "./ComposerMenu";
 import { Model } from "./ModelRow";
 import { usePlan, type Plan } from "./usePlan";
 import type { Draft } from "./useDraft";
@@ -204,6 +204,17 @@ function Files({ draft, chat }: { draft: Draft; chat: ChatSnapshot }) {
   );
 }
 
+/** The desktop's place for "only when it is done", beside plan mode. */
+function WaitSwitch({ wait }: { wait: Wait }) {
+  const t = useTranslations("conversation.composer");
+  return (
+    <Button variant="ghost" size="sm" className="@max-[10rem]:px-0 @max-[10rem]:touch:px-0" aria-pressed={wait.on} title={t("waitFirst")} onClick={wait.toggle}>
+      <IconClockUp aria-hidden className="hidden @max-[36rem]:block" stroke={STROKE} />
+      <span className="@max-[36rem]:sr-only">{t("waitFirst")}</span>
+    </Button>
+  );
+}
+
 function PlanSwitch({ plan }: { plan: Plan }) {
   const t = useTranslations("conversation.composer");
   const modes = useTranslations("chat.mode");
@@ -282,12 +293,20 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   const something = draft.text.trim() !== "" || draft.files.length > 0 || draft.quotes.length > 0;
   const stopping = work !== null && chat.stopping === work;
   const locked = runs && can?.queue === "no";
+  /** The next message waits for the end of what runs instead of steering. Only
+   *  for that one message, and only while something runs. */
+  const [waitOn, setWaitOn] = useState(false);
+  useEffect(() => {
+    if (!runs) setWaitOn(false);
+  }, [runs]);
 
   // An open question comes first. What this view cannot answer is said, but it
   // is no reason to hold a text back.
   const open = items.flatMap((i) => (i.type === "turn" ? i.waiting : []));
   const ask = open.find((w) => isAnswerable(w.request)) ?? null;
   const free = ask && draft.files.length === 0 ? freeField(ask.request) : null;
+  // While a question is open the line above the field decides what the text is.
+  const wait: Wait | null = runs && can?.steer === "yes" && !ask && !locked ? { on: waitOn, toggle: () => setWaitOn((on) => !on) } : null;
   /** The question the text in the field was begun for. */
   const { aim, setAim, clear } = draft;
   const aimed = aim && chat.store.loaded ? [...chat.store.entries.values()].find((e) => e.key === aim.key)?.event : null;
@@ -406,6 +425,9 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   /** The agent waits for something the field does not answer: a message is
    *  taken, but goes out later. */
   const later = canSend && !ask && open.length > 0;
+  /** It will wait for the end of what runs: chosen, or the program takes nothing earlier. */
+  const toEnd = canSend && !later && !textFor && runs && (!!wait?.on || can?.steer === "no");
+  const steers = canSend && !later && !textFor && !!wait && !wait.on;
   /** Nothing was ever said here: the greeting stands above. */
   const begins = chat.store.loaded && !items.length && !chat.outbox.length;
   const canStop = work !== null && can?.cancel !== "no";
@@ -482,7 +504,8 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   const send = () => {
     if (!canSend) return;
     if (textFor === "answer") return void answer();
-    session.send(text, draft.ready);
+    session.send(text, draft.ready, { wait: !!wait?.on });
+    setWaitOn(false);
     setMention(null);
     setCommand(null);
     draft.clear();
@@ -693,7 +716,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
             e.target.value = "";
           }} />
           {phone && !dictating ? (
-            <ComposerMenu onAttach={can?.attachments?.length === 0 ? undefined : () => picker.current?.click()} onCommands={openCommands} plan={plan} />
+            <ComposerMenu onAttach={can?.attachments?.length === 0 ? undefined : () => picker.current?.click()} onCommands={openCommands} plan={plan} wait={wait} />
           ) : can?.attachments?.length === 0 ? null : (
             <Button variant="ghost" size="icon" aria-label={t("composer.attach")} title={t("composer.attach")} onClick={() => picker.current?.click()}><IconPlus aria-hidden stroke={STROKE} /></Button>
           )}
@@ -705,6 +728,8 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
           ) : (
             <>
           {!plan ? null : !phone ? <PlanSwitch plan={plan} /> : plan.on ? <PlanPill plan={plan} /> : null}
+          {/* At the desk it shows up once something is typed: then it is a choice. */}
+          {!wait ? null : !phone ? (something || wait.on ? <WaitSwitch wait={wait} /> : null) : wait.on ? <WaitPill wait={wait} /> : null}
           <Model session={session} chat={chat} tight={!!plan?.on} />
           <span className="flex-1" />
           <MicButton dict={dict} />
@@ -713,8 +738,8 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
               {stopping ? <Spinner /> : <IconPlayerStopFilled aria-hidden className="size-3.5" />}
             </Button>
           ) : (
-            <Button variant={canSend && !later ? "primary" : "secondary"} size="icon" aria-label={t(later ? "composer.sendLater" : "composer.send")} title={t(later ? "composer.sendLater" : "composer.send")} disabled={!canSend} onClick={send} className={cn("rounded-full", !canSend && "bg-ui-muted text-ui-muted-foreground disabled:opacity-100")}>
-              {answering ? <Spinner /> : later ? <IconClockUp aria-hidden stroke={STROKE} /> : <IconArrowUp aria-hidden stroke={2} />}
+            <Button variant={canSend && !later ? "primary" : "secondary"} size="icon" aria-label={t(later ? "composer.sendLater" : toEnd ? "composer.sendWait" : steers ? "composer.sendSteer" : "composer.send")} title={t(later ? "composer.sendLater" : toEnd ? "composer.sendWait" : steers ? "composer.sendSteer" : "composer.send")} disabled={!canSend} onClick={send} className={cn("rounded-full", !canSend && "bg-ui-muted text-ui-muted-foreground disabled:opacity-100")}>
+              {answering ? <Spinner /> : later || toEnd ? <IconClockUp aria-hidden stroke={STROKE} /> : <IconArrowUp aria-hidden stroke={2} />}
             </Button>
           )}
             </>

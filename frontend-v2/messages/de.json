@@ -6938,7 +6938,11 @@
       "withdrawn": "Du hast diese Nachricht zurückgezogen. Die Aufzeichnungen des Agenten zeigen, dass sie trotzdem lief.",
       "found": "Mit dem Stopp zurückgenommen",
       "seen": "Gesehen, entfernen",
-      "stoppedBefore": "Gestoppt, bevor der Agent sie hatte"
+      "stoppedBefore": "Gestoppt, bevor der Agent sie hatte",
+      "steering": "Unterwegs zum Agenten",
+      "steeredNext": "Angekommen · wirkt ab dem nächsten Schritt",
+      "steered": "Angekommen",
+      "late": "Wartet bis zum Ende. Früher nimmt dieses Programm nichts an."
     },
     "reason": {
       "no_connection": "keine Verbindung",
@@ -7065,7 +7069,11 @@
       "escAgain": "Nochmals Esc stoppt den Agenten",
       "placeholderEmpty": "Worum geht's?",
       "removeQuote": "Zitat entfernen",
-      "stopOpen": "Stopp nicht bestätigt: Niemand kann sagen, ob er angekommen ist"
+      "stopOpen": "Stopp nicht bestätigt: Niemand kann sagen, ob er angekommen ist",
+      "waitFirst": "Erst wenn fertig",
+      "waitEnd": "Wieder sofort senden",
+      "sendWait": "Senden, geht hinaus, wenn der Agent fertig ist",
+      "sendSteer": "Senden, der Agent liest sie beim nächsten Schritt"
     },
     "dictation": {
       "mic": "Diktieren",

@@ -96,7 +96,7 @@ function cleaned(raw: unknown): EntryEvent {
     case "message":
       if (text === null || (raw.role !== "user" && raw.role !== "assistant")) break;
       // Said to come from somebody nobody knows: then it was not the operator.
-      return { ...base, ...recorded(raw), kind, role: raw.role, text, ...(raw.role === "user" ? { origin: whoOf(raw) } : {}), message: str(raw.message), incomplete: raw.incomplete === true, attachments: attachments(raw.attachments) };
+      return { ...base, ...recorded(raw), kind, role: raw.role, text, ...(raw.role === "user" ? { origin: whoOf(raw) } : {}), message: str(raw.message), ...(raw.role === "user" && raw.steered === true ? { steered: true } : {}), incomplete: raw.incomplete === true, attachments: attachments(raw.attachments) };
     case "thinking":
       if (text === null) break;
       return { ...base, kind, text };
@@ -154,7 +154,7 @@ const levelsOf = (options: unknown) => {
   const row = objects(options).find((o) => o.category === "thought_level");
   return objects(row?.choices).flatMap((c) => (str(c.value) ? [{ value: c.value as string, name: str(c.name) ?? (c.value as string) }] : []));
 };
-const QUEUE_STATE = ["accepted", "queued", "starting", "handed_over", "lost"] as const satisfies readonly QueuedMessage["state"][];
+const QUEUE_STATE = ["accepted", "queued", "starting", "handed_over", "steering", "lost"] as const satisfies readonly QueuedMessage["state"][];
 const PLACE_STATE = ["new", "starting", "on", "paused", "off", "failed", "disabled", "gone"] as const satisfies readonly ChatPlace["state"][];
 
 const place = (v: unknown): ChatPlace | null => {
@@ -201,6 +201,7 @@ export function cleanState(raw: unknown): ChatStateDoc | null {
       ? {
           cancel: (["yes", "turn-boundary", "no"] as const).find((w) => w === capabilities.cancel),
           queue: (["native", "adapter", "no"] as const).find((w) => w === capabilities.queue),
+          steer: (["yes", "no"] as const).find((w) => w === capabilities.steer),
           messageIds: capabilities.messageIds === true,
           open: capabilities.open === true,
           attachmentLimits: isObject(capabilities.attachmentLimits) ? { bytes: num(capabilities.attachmentLimits.bytes), count: num(capabilities.attachmentLimits.count) } : null,

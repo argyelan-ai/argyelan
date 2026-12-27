@@ -8,7 +8,7 @@ import Link from "next/link";
 import { loginHref } from "@/lib/loginReturn";
 import { memo, useContext, useState, type MouseEvent } from "react";
 import { useTranslations } from "next-intl";
-import { IconAlertCircle, IconClock, IconRefresh, IconTrash, IconX } from "@tabler/icons-react";
+import { IconAlertCircle, IconCheck, IconClock, IconRefresh, IconTrash, IconX } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { Spinner } from "@/components/foundation/Indicators";
 import { useNow } from "@/hooks/useNow";
@@ -239,10 +239,14 @@ export const SentMessage = memo(function SentMessage({ item, kept, resent, retry
   else if (status.kind === "queued")
     line = (
       <>
-        <span className="flex items-center gap-1.5"><IconClock aria-hidden className="size-3.5" stroke={STROKE} />{kept ? t("message.kept") : status.down ? t("message.down") : status.held ? <Held since={status.held.since} /> : t("message.queued")}</span>
+        {/* The sign stands in the text: with two lines it stays beside the first. */}
+        <span><IconClock aria-hidden className="mr-1.5 inline size-3.5 align-[-0.2em]" stroke={STROKE} />{kept ? t("message.kept") : status.down ? t("message.down") : status.held ? <Held since={status.held.since} /> : status.late ? t("message.late") : t("message.queued")}</span>
         {may && named ? <LineButton disabled={taking} onClick={takeBack}>{t("message.takeBack")}</LineButton> : null}
       </>
     );
+  // Into the work that runs: there is nothing to take back any more.
+  else if (status.kind === "steering") line = <span className="flex items-center gap-1.5"><Spinner className="size-3" /> {t("message.steering")}</span>;
+  else if (status.kind === "steered") line = <span><IconCheck aria-hidden className="mr-1.5 inline size-3.5 align-[-0.2em]" stroke={STROKE} />{t(status.read ? "message.steered" : "message.steeredNext")}</span>;
   else if (status.kind === "starting" || status.kind === "accepted")
     // It can hang here for ever (the program never starts): there is a way out.
     line = (
@@ -288,21 +292,24 @@ export const SentMessage = memo(function SentMessage({ item, kept, resent, retry
       </>
     );
   }
-  const agentHas = !retrying && (status.kind === "sent" || status.kind === "empty" || (status.kind === "broken" && status.code !== "mode_not_set"));
+  const agentHas = !retrying && (status.kind === "sent" || status.kind === "steered" || status.kind === "empty" || (status.kind === "broken" && status.code !== "mode_not_set"));
   const toggleActions = (e: MouseEvent<HTMLDivElement>) => {
     if (agentHas && !ignoresTap(e)) setActionsOpen((wasOpen) => !wasOpen);
   };
-  const tone = status.kind === "lost" ? (status.stopped || resent || seen ? "pale" : "failed") : status.kind === "queued" ? "pale" : undefined;
+  const arrived = status.kind === "steered" && !retrying;
+  const tone = status.kind === "lost" ? (status.stopped || resent || seen ? "pale" : "failed") : status.kind === "queued" || status.kind === "steering" ? "pale" : undefined;
   return (
     <article data-message={item.messageId ?? item.key} data-phase={status.kind} className={ARTICLE}>
       {/* The same frame before and after the agent has it: another one would load its pictures again. */}
       {/* With nothing below it the row stands in the gap to the answer: hidden, it is no hole. */}
-      <div className={cn("group/said flex max-w-[85%] min-w-0 flex-col items-end gap-1", agentHas && !line && !item.differs && !item.withdrawn && "-mb-6")} onClick={toggleActions}>
+      {/* "Arrived" belongs to the bubble: the row of actions below it is hidden until a tap. */}
+      <div className={cn("group/said flex max-w-[85%] min-w-0 flex-col items-end gap-1", agentHas && (!line || arrived) && !item.differs && !item.withdrawn && "-mb-6")} onClick={toggleActions}>
         <Bubble text={item.text} cut={item.cut} attachments={item.attachments} tone={tone} className="max-w-full" />
+        {arrived ? <div role="status" className="flex w-max max-w-full items-center justify-end text-right text-xs text-ui-muted-foreground touch:min-h-11">{line}</div> : null}
         {agentHas ? <MessageActions text={item.text} at={item.at.ts} side="right" shown={actionsOpen} copy={!item.cut} /> : null}
       </div>
       <div className="max-w-[85%] text-right text-balance"><RecordHints differs={item.differs} withdrawn={item.withdrawn} /></div>
-      {line ? <Line stacked={status.kind === "lost" || status.kind === "broken" || status.kind === "empty"}>{line}</Line> : null}
+      {line && !arrived ? <Line stacked={status.kind === "lost" || status.kind === "broken" || status.kind === "empty" || (status.kind === "queued" && !!status.late)}>{line}</Line> : null}
     </article>
   );
 });

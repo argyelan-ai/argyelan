@@ -58,6 +58,8 @@ export interface OutboxItem {
   to?: "field" | "bin" | "chat";
   /** Whose it is, when it is not the operator's. */
   from?: Origin;
+  /** The operator chose: it waits for the end of what runs, it does not steer. */
+  wait?: boolean;
   /** `text` is only its beginning. */
   cut?: boolean;
   /** What came back with one stop goes into the field together, in its order. */
