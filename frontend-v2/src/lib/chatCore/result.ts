@@ -104,6 +104,60 @@ export function newestResults(turns: readonly { key: string; files: readonly Fil
   return out;
 }
 
+/** A file of the chat's files folder as the folder lists it (path below it). */
+export interface ListedFile {
+  path: string;
+  modified: string;
+}
+
+/** A finished turn with its start, its end and the files it wrote. */
+export interface TurnSpan {
+  key: string;
+  start: string | null;
+  end: string | null;
+  files: readonly FileChange[];
+}
+
+/** How long after a turn's end a file may still be its own (a slow disk). */
+const AFTER_END_MS = 2000;
+
+/**
+ * The files a turn made without writing them itself (a command: `cp`, a
+ * script): each showable file of the folder joins the turn whose time holds
+ * its last change, or ends just before it while the next has not begun (turns
+ * can follow each other within milliseconds: never before a turn's start).
+ * Files the turn wrote itself are not counted twice. A file changed later
+ * outside any turn belongs to none.
+ */
+export function withListed(turns: readonly TurnSpan[], listing: readonly ListedFile[] | null): { key: string; files: FileChange[] }[] {
+  const out = turns.map((t) => ({ key: t.key, files: [...t.files] }));
+  if (!listing?.length) return out;
+  const spans = turns.map((t) => ({ start: t.start ? Date.parse(t.start) : NaN, end: t.end ? Date.parse(t.end) : NaN }));
+  for (const file of listing) {
+    if (resultKind(file.path) === null || file.path.split("/").some((part) => part.startsWith("."))) continue;
+    const at = Date.parse(file.modified);
+    if (Number.isNaN(at)) continue;
+    let owner = spans.findIndex((s) => s.start <= at && at <= s.end);
+    if (owner < 0) owner = spans.findIndex((s, i) => s.end < at && at <= s.end + AFTER_END_MS && !(spans[i + 1]?.start <= at));
+    if (owner < 0) continue;
+    const full = FILES_ROOT + file.path;
+    if (!out[owner].files.some((f) => filesPath(f.path) === file.path)) out[owner].files.push({ path: full, edits: [] });
+  }
+  return out;
+}
+
+/** Every result of the chat, newest first, with the end of the turn that made it. */
+export function allResults(turns: readonly TurnSpan[], listing: readonly ListedFile[] | null): { path: string; at: string | null }[] {
+  const joined = withListed(turns, listing);
+  const owners = newestResults(joined);
+  const out: { path: string; at: string | null }[] = [];
+  for (let i = joined.length - 1; i >= 0; i--) {
+    const mine = owners.get(joined[i].key);
+    if (mine) for (const path of mine.split("\n")) out.push({ path, at: turns[i].end });
+  }
+  return out;
+}
+
 export interface PageStill {
   title: string | null;
   heading: string | null;

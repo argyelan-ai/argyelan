@@ -523,6 +523,53 @@ function resultLong(id) {
   return c;
 }
 
+/**
+ * Files a command made (`cp`, a script), not a write: the turns record no
+ * change of them, only the folder knows them, by their time. The copy is the
+ * shape of a real recorded turn (`cp a b && cmp && ls`).
+ */
+function resultFromCommands(id) {
+  const c = add(id, "Wetter mit Kopien"); // lang-de-ok: German sample chat
+  c.setState({ place: { ...PLACE, state: "paused" } });
+  const now = Date.now();
+  const page = RESULT_PAGE([["Mo", 9], ["Di", 11], ["Mi", 8], ["Do", 13], ["Fr", 12]], 1).replace('<script src="app.js"></script>', "");
+  const report = RESULT_PAGE([["Sa", 7], ["So", 6]], 1).replace('<script src="app.js"></script>', "").replace("13° am Donnerstag", "7° am Samstag").replace("<title>Wetter der Woche", "<title>Wochenende");
+  const ok = (more) => ({ status: "done", result: "ok", ...more });
+  const write = (path, content) => tool("edit", `write: ${path.split("/").pop()}`, ok({ name: "write", locations: [path], input: { path, content } }));
+  const run = (command, result) => tool("execute", `$ ${command}`, ok({ result }));
+  const starts = {};
+  const turnOf = (name, start, question, steps, answer) => {
+    starts[name] = start;
+    const at = { ts: stamp(start), turn: name };
+    c.put(`turn:${name}`, { kind: "turn", status: "ended", trigger: "message", message: name, ended_at: stamp(start + 40_000), reason: "completed" }, at);
+    c.put(`msg:${name}`, userMessage(name, question, []), at);
+    steps.forEach((step, i) => c.put(`${name}:s${i}`, step, { ts: stamp(start + (i + 1) * 5000), turn: name }));
+    c.put(`${name}:a`, say(answer), { ts: stamp(start + 38_000), turn: name });
+  };
+  turnOf("c1", now - 3_600_000, "Mach mir eine Seite mit dem Wetter dieser Woche.", [write("/workspace/files/wetter.html", page)], "Die Seite ist fertig."); // lang-de-ok: German sample chat
+  turnOf("c2", now - 2_400_000, "Mach mir eine Kopie mit anderem Namen.", [ // lang-de-ok: German sample chat
+    run("cp /workspace/files/wetter.html /workspace/files/wetter-kopie.html && cmp -s /workspace/files/wetter.html /workspace/files/wetter-kopie.html && ls -l /workspace/files/wetter.html /workspace/files/wetter-kopie.html", "-rw-r--r-- 1 agent agent 15721 wetter-kopie.html\n-rw-r--r-- 1 agent agent 15721 wetter.html\n"),
+  ], "Kopie erstellt: [wetter-kopie.html](files/wetter-kopie.html), inhaltlich gleich wie `wetter.html`."); // lang-de-ok: German sample chat
+  turnOf("c3", now - 1_500_000, "Zeichne die Temperaturen als Bild.", [ // lang-de-ok: German sample chat
+    run("python3 /workspace/files/zeichne.py", "saved /workspace/files/temperaturen.png"),
+  ], "Das Bild liegt bei den Dateien: temperaturen.png."); // lang-de-ok: German sample chat
+  turnOf("c4", now - 600_000, "Schreib noch einen Bericht fürs Wochenende und leg eine Sicherung davon an.", [ // lang-de-ok: German sample chat
+    write("/workspace/files/wochenende.html", report),
+    run("cp /workspace/files/wochenende.html /workspace/files/wochenende-sicherung.html", ""),
+  ], "Der Bericht ist fertig, die Sicherung liegt daneben."); // lang-de-ok: German sample chat
+  const inTurn = (name) => starts[name] + 20_000;
+  c.placeFiles = {
+    "wetter.html": { body: page, at: inTurn("c1") },
+    "style.css": { body: RESULT_CSS, at: inTurn("c1") },
+    "wetter-kopie.html": { body: page, at: inTurn("c2") },
+    "zeichne.py": { body: "# draws the chart", at: inTurn("c3") },
+    "temperaturen.png": { mime: "image/png", body: CHART, at: inTurn("c3") },
+    "wochenende.html": { body: report, at: inTurn("c4") },
+    "wochenende-sicherung.html": { body: report, at: inTurn("c4") + 1000 },
+  };
+  return c;
+}
+
 function long(id, turns = 150) {
   const c = add(id, `A very long title that does not fit on a phone and has to end in three dots, ${"really ".repeat(8)}`);
   for (let n = 0; n < turns; n++) {
@@ -617,6 +664,7 @@ function reset() {
   resultLong("result-long");
   recordedResult("rec-result");
   for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question", "background", "unanswered"]) steering(`steer-${moment}`, moment);
+  resultFromCommands("result-cmd");
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
@@ -792,7 +840,7 @@ async function computer(req, res, chat, [what, ...path], raw) {
   if (!own) return json(res, 409, { detail: { reason: "no_computer" } });
   const files = chat.placeFiles ?? PLACE_FILES;
   if (what === "files" && !path.length) {
-    const list = Object.entries(files).map(([name, f]) => ({ path: name, size: f.body.length, modified: new Date(Date.now() - f.age * 60_000).toISOString() }));
+    const list = Object.entries(files).map(([name, f]) => ({ path: name, size: f.body.length, modified: new Date(f.at ?? Date.now() - f.age * 60_000).toISOString() }));
     return json(res, 200, { files: list, truncated: chat.placeTruncated === true });
   }
   if (what === "files") {
@@ -825,6 +873,7 @@ async function computer(req, res, chat, [what, ...path], raw) {
 // ── the screen of a chat's computer ───────────────────────────────────────
 
 const SCREEN_A = readFileSync(join(HERE, "fixtures/screen-a.jpg"));
+const CHART = readFileSync(join(HERE, "fixtures/chart.png"));
 const SCREEN_B = readFileSync(join(HERE, "fixtures/screen-b.jpg"));
 const SCREEN_LIVE = {
   type: "state",

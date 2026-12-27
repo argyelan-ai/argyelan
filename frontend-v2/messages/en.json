@@ -7425,7 +7425,12 @@
       },
       "passwordHint": "The agent built this page. Don't enter passwords here.",
       "shownBeside": "open on the right",
-      "shownOpen": "open"
+      "shownOpen": "open",
+      "pickTitle": "{count} results in this chat",
+      "pickName": "{name}, one of {count} results. Switch",
+      "pickOf": "Result {at} of {count}",
+      "older": "Older result",
+      "newer": "Newer result"
     }
   },
   "errorPage": {

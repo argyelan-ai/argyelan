@@ -7425,7 +7425,12 @@
       },
       "passwordHint": "Diese Seite hat der Agent gebaut. Gib hier keine Passwörter ein.",
       "shownBeside": "rechts offen",
-      "shownOpen": "offen"
+      "shownOpen": "offen",
+      "pickTitle": "{count} Ergebnisse in diesem Chat",
+      "pickName": "{name}, eines von {count} Ergebnissen. Wechseln",
+      "pickOf": "Ergebnis {at} von {count}",
+      "older": "Älteres Ergebnis",
+      "newer": "Neueres Ergebnis"
     }
   },
   "errorPage": {

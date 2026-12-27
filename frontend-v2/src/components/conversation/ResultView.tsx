@@ -35,6 +35,8 @@ import { openComputer } from "@/lib/chatCore/computerWindow";
 import { PICTURE_TYPES, extensionOf, nameOf, pageMayAsk, resultKind, type ResultKind } from "@/lib/chatCore/result";
 import { cn } from "@/lib/utils";
 import { Prose } from "./Prose";
+import { useChatResults } from "./chatResults";
+import { PickByName, PickRow, pickPlace } from "./ResultPick";
 
 const STROKE = 1.75;
 
@@ -165,6 +167,10 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
     setRunning(started);
   }
   const name = nameOf(path);
+  // More than one result in this chat: a way between them (one: as before).
+  const all = useChatResults()?.all ?? [];
+  const many = all.length > 1 && all.some((r) => r.path === path);
+  const [place] = useState(pickPlace);
   const doc = useMemo(() => (kind === "html" && loaded.status === "text" ? buildPreviewDocument(loaded.text) : ""), [kind, loaded]);
 
   let body: React.ReactNode;
@@ -245,13 +251,18 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
   const bar = shown || (loaded.status === "trouble" && loaded.trouble !== "gone" && loaded.trouble !== "noAccess");
   return (
     <div data-region="result-view" className="flex h-full min-h-0 flex-col">
+      {many && place === "top" ? <PickRow chatId={chatId} path={path} all={all} /> : null}
       <div className="relative min-h-0 flex-1 overflow-hidden">{body}</div>
       {asks ? <PasswordLine /> : null}
       {bar ? (
         <div data-testid="result-bar" className={cn("flex min-h-12 shrink-0 items-center gap-1 py-1 pr-2 pl-4", !asks && "hairline-t")}>
-          <span data-testid="result-name" title={path} className="min-w-0 flex-1 truncate font-mono text-xs text-ui-muted-foreground">
-            {name}
-          </span>
+          {many && place === "bar" ? (
+            <div className="flex min-w-0 flex-1"><PickByName chatId={chatId} path={path} all={all} /></div>
+          ) : (
+            <span data-testid="result-name" title={path} className="min-w-0 flex-1 truncate font-mono text-xs text-ui-muted-foreground">
+              {name}
+            </span>
+          )}
           {hasCode && shown ? (
             <Button
               variant="ghost"

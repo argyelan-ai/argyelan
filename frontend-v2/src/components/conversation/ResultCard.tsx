@@ -97,7 +97,7 @@ function useStill(chatId: string, path: string, version: string, near: boolean):
   return still;
 }
 
-function KindIcon({ path, className }: { path: string; className?: string }) {
+export function KindIcon({ path, className }: { path: string; className?: string }) {
   const Glyph = ICONS[resultKind(path) ?? "text"] ?? IconFile;
   return <Glyph aria-hidden className={className} stroke={STROKE} />;
 }
