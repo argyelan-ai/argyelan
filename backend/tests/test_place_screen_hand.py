@@ -721,6 +721,15 @@ def test_roots_policy_closes_what_a_person_reaches_in_the_menus(closed_by_policy
             assert policy[name] == value, name
 
 
+def test_only_the_new_tab_and_the_address_bars_list_are_let_through():
+    """The address bar draws its suggestions as a page of its own. Without this
+    line "This page is blocked" opened under everything a person typed there
+    (first live run). Nothing else of the browser's own pages opens."""
+    policy = json.loads((BRIDGE / "place-screen-policy.json").read_text())
+    assert policy["URLAllowlist"] == ["chrome://newtab", "chrome://new-tab-page", "chrome://new-tab-page-third-party",
+                                      "chrome://omnibox-popup.top-chrome"]
+
+
 def test_no_program_outside_the_browser_opens_for_the_screens_user():
     """"Open with" and links of other programs go through xdg-open, and with
     no mail program it opened a second browser window (measured). User
