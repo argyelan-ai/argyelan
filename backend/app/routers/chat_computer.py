@@ -388,8 +388,12 @@ def _seen_number(text: str) -> int | None:
 def _num(value: Any, low: float, high: float) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:  # an integer too big for a float
+        return None
     return value if low <= value <= high else None  # NaN is never inside
+
 
 
 def _client_message(text: str) -> dict | None:
@@ -413,12 +417,13 @@ def _client_message(text: str) -> dict | None:
         return {"type": kind}
     if kind == "mouse":
         what, x, y = doc.get("kind"), _num(doc.get("x"), 0, 1), _num(doc.get("y"), 0, 1)
-        if what not in ("move", "down", "up", "wheel") or x is None or y is None:
+        if not isinstance(what, str) or what not in ("move", "down", "up", "wheel") or x is None or y is None:
             return None
         out: dict[str, Any] = {"type": "mouse", "kind": what, "x": x, "y": y}
         if what in ("down", "up"):
             button, clicks = doc.get("button", "left"), doc.get("clicks", 1)
-            if button not in ("left", "middle", "right") or isinstance(clicks, bool) or clicks not in (1, 2, 3):
+            if not isinstance(button, str) or button not in ("left", "middle", "right") or isinstance(clicks, bool) \
+                    or not isinstance(clicks, int) or clicks not in (1, 2, 3):
                 return None
             out.update(button=button, clicks=clicks)
         elif what == "wheel":

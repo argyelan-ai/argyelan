@@ -427,6 +427,46 @@ def test_the_keeper_and_mc_allow_the_same_keys_exactly():
             assert keeper_mod.checked_input(event) == chat_computer._client_message(json.dumps(event))
 
 
+_TEMPLATES = [
+    {"type": "mouse", "kind": "move", "x": 0.5, "y": 0.5},
+    {"type": "mouse", "kind": "down", "x": 0.5, "y": 0.5, "button": "left", "clicks": 1},
+    {"type": "mouse", "kind": "wheel", "x": 0.5, "y": 0.5, "dx": 0, "dy": 10},
+    {"type": "text", "text": "abc"},
+    {"type": "key", "key": "Tab", "mods": ["shift"]},
+    {"type": "seen", "n": 3},
+]
+#: Every JSON type, and the values that broke a check: an integer too big
+#: for a float, unhashable ones, a lone surrogate.
+_ODD = [None, True, False, 0, -1, 10 ** 400, -(10 ** 400), 1.5, float("nan"), float("inf"), "", "x",
+        [], ["ctrl"], [["ctrl"]], [{"a": 1}], {}, {"a": 1}]
+
+
+@pytest.fixture(params=[(i, field) for i, t in enumerate(_TEMPLATES) for field in t],
+                ids=lambda c: f"{_TEMPLATES[c[0]]['type']}-{c[1]}")
+def odd_field(request):
+    return request.param
+
+
+def test_any_value_in_any_field_is_dropped_or_refused_never_a_crash(odd_field):
+    """MC drops what is not interface A (None), the keeper refuses it
+    (bad_input); neither may raise, or the socket would end."""
+    i, field = odd_field
+    for value in [*_ODD, "missing"]:
+        event = dict(_TEMPLATES[i])
+        if value == "missing":
+            del event[field]
+        else:
+            event[field] = value
+        got = chat_computer._client_message(json.dumps(event))
+        assert got is None or isinstance(got, dict)
+        if event.get("type") == "seen":
+            continue
+        try:
+            keeper_mod.checked_input(event)
+        except keeper_mod.CdpError as exc:
+            assert str(exc) == "bad_input"
+
+
 async def test_input_outside_the_interface_is_refused_and_never_sent(rig, wrong_input):
     await rig.ask({"op": "take"})
     assert await rig.put(wrong_input) == {"type": "error", "reason": "bad_input"}

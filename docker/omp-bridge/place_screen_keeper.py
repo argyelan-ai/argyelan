@@ -1691,10 +1691,15 @@ _BUTTONS = {"left": 1, "middle": 2, "right": 3}
 
 
 def _finite(value: Any, low: float, high: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value \
-            or not low <= float(value) <= high:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise CdpError("bad_input")
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an integer too big for a float
+        raise CdpError("bad_input") from None
+    if not low <= number <= high:  # NaN is never inside
+        raise CdpError("bad_input")
+    return number
 
 
 def checked_input(event: Any) -> dict:
@@ -1705,13 +1710,14 @@ def checked_input(event: Any) -> dict:
     kind = event.get("type")
     if kind == "mouse":
         what = event.get("kind")
-        if what not in ("move", "down", "up", "wheel"):
+        if not isinstance(what, str) or what not in ("move", "down", "up", "wheel"):
             raise CdpError("bad_input")
         out = {"type": "mouse", "kind": what, "x": _finite(event.get("x"), 0.0, 1.0),
                "y": _finite(event.get("y"), 0.0, 1.0)}
         if what in ("down", "up"):
             button, clicks = event.get("button", "left"), event.get("clicks", 1)
-            if button not in _BUTTONS or isinstance(clicks, bool) or clicks not in (1, 2, 3):
+            if not isinstance(button, str) or button not in _BUTTONS or isinstance(clicks, bool) \
+                    or not isinstance(clicks, int) or clicks not in (1, 2, 3):
                 raise CdpError("bad_input")
             out.update(button=button, clicks=clicks)
         if what == "wheel":
