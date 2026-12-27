@@ -10,7 +10,6 @@ vi.mock("../useScreen", () => ({ useScreen: vi.fn() }));
 
 const { NextIntlClientProvider } = await import("next-intl");
 const { ScreenView } = await import("../ScreenView");
-const { ScreenKeyboard } = await import("../ScreenKeyboard");
 const { useScreen } = await import("../useScreen");
 const mockedUseScreen = vi.mocked(useScreen);
 
@@ -265,24 +264,43 @@ describe("ScreenTakeOver layer and keyboard", () => {
     }
   });
 
-  it("keeps the text while nothing would arrive, and sends it afterwards", () => {
-    const input = vi.fn();
-    const view = render(
+  it("keeps the text while the line is gone and when the panel is closed, and drops it with the control", () => {
+    setTouch(true);
+    const view = () => (
       <NextIntlClientProvider locale="en" messages={en}>
-        <ScreenKeyboard input={input} active />
-      </NextIntlClientProvider>,
+        <ScreenView chatId="chat-1" active />
+      </NextIntlClientProvider>
     );
-    const field = screen.getByRole("textbox", { name: en.conversation.screen.keyboardText });
-    fireEvent.change(field, { target: { value: "abc" } });
-    expect(field).toHaveValue("abc");
-    view.rerender(
-      <NextIntlClientProvider locale="en" messages={en}>
-        <ScreenKeyboard input={input} active={false} />
-      </NextIntlClientProvider>,
-    );
-    expect(screen.getByRole("textbox", { name: en.conversation.screen.keyboardText })).toHaveValue("abc");
+    const keyboard = () => fireEvent.click(screen.getByRole("button", { name: WORDS.en.keyboard }));
+    const field = () => screen.getByRole("textbox", { name: en.conversation.screen.keyboardText });
+    const inControl = { control: "you", screen: "live" } as const;
+    setScreen({ state: inControl });
+    const { rerender } = render(view());
+    keyboard();
+    fireEvent.change(field(), { target: { value: "abc" } });
+
+    const lost = setScreen({ state: inControl, connection: "lost" });
+    rerender(view());
+    expect(field()).toHaveValue("abc");
     expect(screen.getByRole("button", { name: en.conversation.screen.insert })).toBeDisabled();
-    expect(input).not.toHaveBeenCalled();
+    expect(lost.send.input).not.toHaveBeenCalled();
+    keyboard();
+    keyboard();
+    expect(field()).toHaveValue("abc");
+
+    setScreen({ state: { control: "agent", screen: "live" } });
+    rerender(view());
+    setScreen({ state: inControl });
+    rerender(view());
+    keyboard();
+    expect(field()).toHaveValue("");
+  });
+
+  it("says in full screen, too, that somebody else has control", () => {
+    setScreen({ state: { control: "other", screen: "live" } });
+    renderLive();
+    fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.fullscreen }));
+    expect(screen.getByTestId("screen-fullscreen")).toHaveTextContent(WORDS.en.other);
   });
 
   it("a lost line: no layer, no button that does nothing, and one row of buttons in full screen", () => {

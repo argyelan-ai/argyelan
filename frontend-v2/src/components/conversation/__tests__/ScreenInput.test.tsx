@@ -28,6 +28,7 @@ const pointer = (
     pointerType?: string;
     pointerId?: number;
     button?: number;
+    buttons?: number;
     detail?: number;
   },
 ) => {
@@ -37,6 +38,7 @@ const pointer = (
     clientX: options.clientX,
     clientY: options.clientY,
     button: options.button ?? 0,
+    buttons: options.buttons ?? 0,
     detail: options.detail ?? 1,
   });
   Object.defineProperty(event, "pointerType", { value: options.pointerType ?? "mouse" });
@@ -82,9 +84,20 @@ describe("ScreenInput", () => {
   it("lets go of a held button when the system takes the pointer away", () => {
     const { input, el } = setup();
     fireEvent(el, pointer("pointerdown", { clientX: 150, clientY: 75 }));
-    fireEvent(el, pointer("pointermove", { clientX: 200, clientY: 100 }));
+    fireEvent(el, pointer("pointermove", { clientX: 200, clientY: 100, buttons: 1 }));
+    expect(input).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "move" }));
     fireEvent(el, pointer("pointercancel", { clientX: 0, clientY: 0 }));
     expect(input).toHaveBeenLastCalledWith({ type: "mouse", kind: "up", x: 0.5, y: 0.5, button: "left", clicks: 1 });
+  });
+
+  it("lets go of the first button when a second one is down: the browser says so with a move only", () => {
+    const { input, el } = setup();
+    fireEvent(el, pointer("pointerdown", { clientX: 150, clientY: 75, button: 0, buttons: 1 }));
+    fireEvent(el, pointer("pointermove", { clientX: 150, clientY: 75, button: 2, buttons: 3 }));
+    fireEvent(el, pointer("pointermove", { clientX: 150, clientY: 75, button: 0, buttons: 2 }));
+    fireEvent(el, pointer("pointerup", { clientX: 150, clientY: 75, button: 2, buttons: 0 }));
+    const kinds = input.mock.calls.map(([m]) => m).filter((m) => m.kind !== "move").map((m) => `${m.kind} ${m.button}`);
+    expect(kinds).toEqual(["down left", "up left"]);
   });
 
   it("sends an outside release at the nearest edge and suppresses the context menu", () => {

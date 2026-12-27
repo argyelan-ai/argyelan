@@ -1,19 +1,20 @@
 "use client";
 
-import { useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/foundation/Button";
 import { textMessages, type ScreenInputMessage, type ScreenKeyName } from "@/lib/chatCore/screenInput";
 
 type ScreenKeyboardProps = {
+  /** Kept outside: closing the panel or opening full screen must not lose it. */
+  text: string;
+  setText: (text: string) => void;
   input: (message: ScreenInputMessage) => void;
   /** False while nothing would arrive: the text stays until it can be sent. */
   active?: boolean;
 };
 
-export function ScreenKeyboard({ input, active = true }: ScreenKeyboardProps) {
+export function ScreenKeyboard({ text, setText, input, active = true }: ScreenKeyboardProps) {
   const t = useTranslations("conversation.screen");
-  const [text, setText] = useState("");
 
   const insert = () => {
     for (const message of textMessages(text)) input(message);

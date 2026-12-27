@@ -77,6 +77,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const t = useTranslations("conversation.screen");
   const [fullscreen, setFullscreen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [draft, setDraft] = useState("");
   const [touch, setTouch] = useState(false);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [viewport, setViewport] = useState(() => ({
@@ -101,7 +102,9 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   }, []);
 
   useEffect(() => {
-    if (control !== "you") setKeyboardOpen(false);
+    if (control === "you") return;
+    setKeyboardOpen(false);
+    setDraft("");
   }, [control]);
 
   useEffect(() => {
@@ -273,14 +276,14 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
             {keyboardOpen && inControl && send ? (
               // At the top: the phone's own keyboard comes from below.
               <div className="absolute inset-x-0 top-0 z-20 mx-auto max-w-lg">
-                <ScreenKeyboard input={send.input} active={canInput} />
+                <ScreenKeyboard text={draft} setText={setDraft} input={send.input} active={canInput} />
               </div>
             ) : null}
           </div>
           <div data-testid="screen-fullscreen-buttons" className="flex min-h-11 shrink-0 flex-col items-center justify-center gap-2 text-sm">
             {refusedMessage ? (
               <p role="alert" className="text-center text-ui-destructive">{refusedMessage}</p>
-            ) : dimmed || inControl ? (
+            ) : dimmed || (interactive && control !== "agent") ? (
               <p role="status" className="text-center text-ui-foreground">{status}</p>
             ) : null}
             {inControl ? <p className="text-center text-xs text-ui-muted-foreground">{t("passwordHint")}</p> : null}
@@ -329,7 +332,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       ) : null}
       {keyboardOpen && inControl && send && !fullscreen ? (
         <div className={cn("pb-2", edge ? "px-8" : "px-3")}>
-          <ScreenKeyboard input={send.input} active={canInput} />
+          <ScreenKeyboard text={draft} setText={setDraft} input={send.input} active={canInput} />
         </div>
       ) : null}
       {overlay}

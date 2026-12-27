@@ -64,6 +64,9 @@ const pictureDelta = (
  * letters made of two keys, the emoji picker and pasting arrive as they do in any
  * field; `inputMode` none keeps the phone's keyboard closed.
  */
+/** The bit of a button in `event.buttons`. */
+const BUTTON_BIT: Record<ScreenMouseButton, number> = { left: 1, right: 2, middle: 4 };
+
 export function ScreenInput({ input, rotated, width, height, label, autoFocus }: ScreenInputProps) {
   const ref = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -111,6 +114,14 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
     return () => el.removeEventListener("wheel", onWheel);
   }, [input, rotated, width, height]);
 
+  const release = (point?: ScreenPoint | null) => {
+    const held = pressed.current;
+    if (!held) return;
+    pressed.current = null; // no button may stay down in the browser
+    const at = point ?? held.point;
+    input({ type: "mouse", kind: "up", x: at.x, y: at.y, button: held.button, clicks: held.clicks });
+  };
+
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault(); // else the press takes the focus away again
     field.current?.focus({ preventScroll: true });
@@ -140,6 +151,7 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
     const again = before && before.button === button && Date.now() - before.at < DOUBLE_MS && Math.hypot(event.clientX - before.x, event.clientY - before.y) <= DOUBLE_PX;
     const clicks = again ? (before.clicks % 3) + 1 : 1;
     lastDown.current = { button, x: event.clientX, y: event.clientY, at: Date.now(), clicks };
+    release();
     pressed.current = { button, point, clicks };
     input({ type: "mouse", kind: "down", x: point.x, y: point.y, button, clicks });
   };
@@ -174,7 +186,11 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
     if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
     const point = pointFor(event.clientX, event.clientY);
     if (!point) return;
-    if (pressed.current) pressed.current.point = point;
+    if (pressed.current) {
+      pressed.current.point = point;
+      // With a second button down, letting go of the first one is only a move.
+      if (!(event.buttons & BUTTON_BIT[pressed.current.button])) release(point);
+    }
     input({ type: "mouse", kind: "move", x: point.x, y: point.y });
   };
 
@@ -200,22 +216,12 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
       return;
     }
     if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
-    const button = buttonOf(event.button);
-    const point = pointFor(event.clientX, event.clientY);
-    if (!button || !point) return;
-    if (pressed.current?.button !== button) return; // pressed somewhere else, or let go already
-    const { clicks } = pressed.current;
-    pressed.current = null;
-    input({ type: "mouse", kind: "up", x: point.x, y: point.y, button, clicks });
+    release(pointFor(event.clientX, event.clientY)); // comes with the last button; nothing to do if it was pressed elsewhere
   };
 
   const onPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
     if (touchRef.current?.id === event.pointerId) touchRef.current = null;
-    const held = pressed.current;
-    if (held && event.pointerType !== "touch") {
-      pressed.current = null; // no button may stay down in the browser
-      input({ type: "mouse", kind: "up", x: held.point.x, y: held.point.y, button: held.button, clicks: held.clicks });
-    }
+    if (event.pointerType !== "touch") release();
     try {
       event.currentTarget.releasePointerCapture?.(event.pointerId);
     } catch {
