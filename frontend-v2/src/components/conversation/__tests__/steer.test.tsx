@@ -34,7 +34,7 @@ beforeEach(() => {
   server = new FakeServer();
   server.write("t", turn("running", { message: "x" }), { turn: "T" });
   server.write("m", said("go", "x"), { turn: "T" });
-  server.write("1", command("make"), { turn: "T" });
+  server.write("1", command("make", "running"), { turn: "T" });
   server.state = state(1, can("yes"));
   const real = server.transport();
   transport = { ...real, send: async (m) => (sent.push(m), real.send(m)) };
