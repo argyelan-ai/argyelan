@@ -1207,7 +1207,7 @@ const dev = {
   /** One file of a chat's folder is gone (the agent deleted it). */
   unfile: ({ chat, path }) => {
     const c = chats.get(chat);
-    const { [path]: gone, ...rest } = c.placeFiles ?? {};
+    const { [path]: gone, ...rest } = c.placeFiles ?? PLACE_FILES;
     c.placeFiles = rest;
     return { gone: !!gone };
   },

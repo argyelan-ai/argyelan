@@ -54,7 +54,7 @@ describe("the choice between a chat's results", () => {
     view(ALL);
     const name = await screen.findByTestId("result-name");
     expect(name.tagName).toBe("BUTTON");
-    expect(name).toHaveAccessibleName("b.md, eines von 3 Ergebnissen. Wechseln"); // lang-de-ok
+    expect(name).toHaveAccessibleName("b.md. 3 Ergebnisse. Wechseln"); // lang-de-ok
     expect(within(name).getByTestId("result-position")).toHaveTextContent("1 von 3"); // lang-de-ok
     await act(async () => fireEvent.click(name));
     const list = await screen.findByRole("dialog", { name: "3 Ergebnisse in diesem Chat" }); // lang-de-ok
@@ -125,6 +125,7 @@ describe("the choice between a chat's results", () => {
     view(ALL.slice(2), "other.md");
     const name = await screen.findByTestId("result-name");
     expect(name.tagName).toBe("BUTTON");
+    expect(name).toHaveAccessibleName("other.md. 1 Ergebnis. Wechseln"); // lang-de-ok
     await act(async () => fireEvent.click(name));
     const list = await screen.findByRole("dialog", { name: "1 Ergebnis in diesem Chat" }); // lang-de-ok
     await act(async () => fireEvent.click(within(list).getByRole("button")));

@@ -7428,7 +7428,7 @@
       "shownOpen": "offen",
       "pickTitle": "{count, plural, one {# Ergebnis in diesem Chat} other {# Ergebnisse in diesem Chat}}",
       "pickTitleTruncated": "Neueste Ergebnisse",
-      "pickName": "{name}, eines von {count} Ergebnissen. Wechseln",
+      "pickName": "{name}. {count, plural, one {# Ergebnis} other {# Ergebnisse}}. Wechseln",
       "pickNameTruncated": "{name}. Ergebnis wechseln",
       "pickPosition": "{at} von {count}"
     }

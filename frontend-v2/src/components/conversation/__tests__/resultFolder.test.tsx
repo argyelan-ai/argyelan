@@ -14,11 +14,13 @@ const listing = vi.hoisted(() => ({
   calls: 0,
   files: [] as PlaceFile[],
   truncated: false,
+  fails: false,
 }));
 vi.mock("@/lib/chatCore/computer", async (real) => ({
   ...(await real<object>()),
   listPlaceFiles: async () => {
     listing.calls += 1;
+    if (listing.fails) throw new Error("network");
     return { files: listing.files, truncated: listing.truncated };
   },
   readPlaceFile: async (_chat: string, path: string) => new Blob([path.endsWith(".html") ? "<!doctype html><title>Weather</title><h1>13°</h1>" : "text"]),
@@ -73,6 +75,7 @@ beforeEach(() => {
   listing.calls = 0;
   listing.files = [];
   listing.truncated = false;
+  listing.fails = false;
   server = new FakeServer();
   server.tellsState = true;
   transport = server.transport();
@@ -126,6 +129,33 @@ describe("results from the folder listing", () => {
     expect(listing.calls).toBe(2);
     await tick();
     expect(screen.getByRole("button", { name: "Open late.txt" })).toBeInTheDocument();
+  });
+
+  it("a later read that fails takes nothing away: the card stays", async () => {
+    endedChat();
+    listing.files = [file("chart.html", stamp(10))];
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    expect(screen.getByRole("button", { name: "Open Weather, chart.html" })).toBeInTheDocument();
+    listing.fails = true;
+    const before = listing.calls;
+    await tick(2500);
+    await tick();
+    expect(listing.calls).toBeGreaterThan(before);
+    expect(screen.getByRole("button", { name: "Open Weather, chart.html" })).toBeInTheDocument();
+  });
+
+  it("a turn that waited counts from when it began", async () => {
+    server.state = state(1, { place: place() });
+    server.write("m1", said("make a chart", "x1"), { turn: "T1" });
+    server.write("t1", turn("ended", { message: "x1", ts: stamp(15), began: stamp(5), ended_at: stamp(20) }), { turn: "T1" });
+    server.write("a1", answer("Done."), { turn: "T1" });
+    listing.files = [file("chart.html", stamp(10))];
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    expect(screen.getByRole("button", { name: "Open Weather, chart.html" })).toBeInTheDocument();
   });
 
   it("never reads again while no turn has ended", async () => {

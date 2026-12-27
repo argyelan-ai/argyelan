@@ -27,9 +27,11 @@ export const ChatResultsContext = createContext<ChatResults | null>(null);
 export const useChatResults = () => useContext(ChatResultsContext);
 
 export function useChatResultsState(chatId: string, items: readonly TimelineItem[], hasPlace: boolean, turned: number): ChatResults | null {
-  const { list, reload } = usePlaceFiles(chatId, hasPlace, turned);
-  const files = list?.files ?? null;
-  const truncated = list?.truncated ?? false;
+  const { list, last, reload } = usePlaceFiles(chatId, hasPlace, turned);
+  // A later read that fails takes nothing away: the last list that could be read counts.
+  const known = list ?? last ?? null;
+  const files = known?.files ?? null;
+  const truncated = known?.truncated ?? false;
   const lastEnd = items.reduce<string | null>((last, i) => (i.type === "turn" && i.turn?.status !== "running" && i.turn?.ended_at ? i.turn.ended_at : last), null);
   useEffect(() => {
     if (!hasPlace || !lastEnd) return;
@@ -40,7 +42,7 @@ export function useChatResultsState(chatId: string, items: readonly TimelineItem
     if (!hasPlace) return null;
     const spans: TurnSpan[] = items.flatMap((i) =>
       i.type === "turn"
-        ? [{ key: i.key, start: i.turn?.ts ?? i.at.ts ?? null, end: i.turn?.status === "running" ? null : i.turn?.ended_at ?? null, files: i.files, running: i.turn?.status === "running" }]
+        ? [{ key: i.key, start: i.turn?.began ?? i.turn?.ts ?? i.at.ts ?? null, end: i.turn?.status === "running" ? null : i.turn?.ended_at ?? null, files: i.files, running: i.turn?.status === "running" }]
         : [],
     );
     return { perTurn: newestResults(withListed(spans, files)), all: allFolderResults(files), truncated };
