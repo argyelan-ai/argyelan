@@ -468,10 +468,12 @@ Backend: `backend/app/routers/chat_computer.py`, `backend/app/services/place_scr
 - **Client → server:** `{"type": "seen", "n": <number of the last picture>}`. The next picture comes only after it;
   in between only the newest picture waits, never a queue.
 - **Taking over, client → server** (only a person who may write in the chat; a viewer gets `not_allowed`):
-  - `{"type": "take"}` — the agent is cut off the browser, and only once that is confirmed `control` says `"you"`.
-    With no browser running it starts one (`starting` first).
+  - `{"type": "take", "lang": "de" | "en"}` — the agent is cut off the browser, and only once that is confirmed `control` says `"you"`.
+    With no browser running it starts one (`starting` first). `lang` is optional: the device's UI language for the
+    person's later message; anything but exactly `de` or `en` (or absent) uses the account setting. A retake by the
+    same person while holding uses the newest language.
   - `{"type": "done"}` — input shut, the agent's again, then the person's message "I'm done in the browser." (in
-    their UI language) goes into the chat as every message does, so the agent goes on.
+    the language sent with `take`, else their account setting) goes into the chat as every message does, so the agent goes on.
     Once, also when sent twice or when the line drops in the middle.
   - `{"type": "mouse", "kind": "move" | "down" | "up" | "wheel", "x": 0..1, "y": 0..1, "button": "left" | "middle" |
     "right", "clicks": 1..3, "dx": <n>, "dy": <n>}` — shares of the picture, which is the whole display: a click on a tab, the

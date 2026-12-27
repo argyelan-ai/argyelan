@@ -183,6 +183,41 @@ async def test_a_take_that_fails_says_why_and_gives_nothing(world, control, refu
     assert control.input(world.place, ME, {"type": "text", "text": "x"}) == "not_allowed" and world.sent == []
 
 
+@pytest.mark.parametrize("lang,expected", [
+    ("de", "Ich bin fertig im Browser."),  # lang-de-ok
+    ("en", "I'm done in the browser."),
+])
+async def test_a_take_can_set_the_message_language(world, control, lang, expected):
+    world.langs[ME] = "de" if lang == "en" else "en"
+    await control.take(world.place, world.chat, ME, lang)
+    await control.done(world.place, ME)
+    assert list(world.said.values()) == [expected]
+
+
+@pytest.mark.parametrize("lang", [None, "fr", "DE", "", 3, ["de"], {"de": 1}, True])
+async def test_an_unknown_take_language_uses_the_account_setting_and_never_breaks_take(world, control, lang):
+    await control.take(world.place, world.chat, ME, lang)
+    await control.done(world.place, ME)
+    assert list(world.said.values()) == ["Ich bin fertig im Browser."]  # lang-de-ok
+    assert await _record(world) is None
+
+
+async def test_a_retake_while_holding_updates_the_language(world, control):
+    world.langs[ME] = "de"
+    await control.take(world.place, world.chat, ME, "en")
+    await control.take(world.place, world.chat, ME, "de")
+    await control.done(world.place, ME)
+    assert list(world.said.values()) == ["Ich bin fertig im Browser."]  # lang-de-ok
+
+
+async def test_the_language_of_a_take_also_holds_for_the_left_message(world, control):
+    world.langs[ME] = "de"
+    await control.take(world.place, world.chat, ME, "en")
+    world.now += place_control.LINE_GONE_S + 1
+    await control.tick()
+    assert list(world.said.values()) == ["The person left the browser."]
+
+
 async def test_a_take_whose_answer_is_lost_gives_back_and_tells_the_agent(world, control):
     world.keeper.fails = {"take"}
     with pytest.raises(NotTaken, match="failed"):

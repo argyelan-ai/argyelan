@@ -5,6 +5,11 @@ import type { ScreenInputMessage } from "@/lib/chatCore/screenInput";
 
 let ticketSeq = 0;
 const fetchStreamTicket = vi.fn(async (_path: string) => `ticket-${++ticketSeq}`);
+const i18n = vi.hoisted(() => ({ locale: "en" as "en" | "de" }));
+
+vi.mock("next-intl", () => ({
+  useLocale: () => i18n.locale,
+}));
 
 vi.mock("@/lib/streamTicket", () => ({
   fetchStreamTicket: (path: string) => fetchStreamTicket(path),
@@ -93,6 +98,7 @@ beforeEach(() => {
   vi.stubGlobal("WebSocket", FakeWebSocket);
   FakeWebSocket.instances = [];
   ticketSeq = 0;
+  i18n.locale = "en";
   fetchStreamTicket.mockClear();
   Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
 });
@@ -138,19 +144,27 @@ describe("useScreen control", () => {
     await giveControl(ws, "agent");
 
     act(() => result.current.send.take());
-    expect(sentOf(ws)).toEqual([{ type: "take" }]);
+    expect(sentOf(ws)).toEqual([{ type: "take", lang: "en" }]);
     expect(result.current.asking).toBe("take");
 
     act(() => result.current.send.take());
     act(() => result.current.send.done());
-    expect(sentOf(ws)).toEqual([{ type: "take" }]);
+    expect(sentOf(ws)).toEqual([{ type: "take", lang: "en" }]);
 
     await giveControl(ws, "you");
     expect(result.current.asking).toBeNull();
 
     act(() => result.current.send.take());
-    expect(sentOf(ws)).toEqual([{ type: "take" }, { type: "take" }]);
+    expect(sentOf(ws)).toEqual([{ type: "take", lang: "en" }, { type: "take", lang: "en" }]);
     expect(result.current.asking).toBe("take");
+  });
+
+  it("sends its UI language with take", async () => {
+    i18n.locale = "de";
+    const { result, ws } = await start();
+    await giveControl(ws, "agent");
+    act(() => result.current.send.take());
+    expect(sentOf(ws)).toEqual([{ type: "take", lang: "de" }]);
   });
 
   it("sends done once until answered", async () => {

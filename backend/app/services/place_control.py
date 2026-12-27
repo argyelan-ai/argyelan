@@ -199,12 +199,12 @@ class Control:
 
     # -- take ------------------------------------------------------------
 
-    async def take(self, place_id: uuid.UUID, chat_id: uuid.UUID, user_id: str) -> None:
+    async def take(self, place_id: uuid.UUID, chat_id: uuid.UUID, user_id: str, lang: str | None = None) -> None:
         """Control for this person, or :class:`NotTaken` and nothing changed.
         Shielded: a line that drops in the middle does not leave it halfway."""
-        await self._shielded(self._take(place_id, chat_id, user_id))
+        await self._shielded(self._take(place_id, chat_id, user_id, lang))
 
-    async def _take(self, place_id: uuid.UUID, chat_id: uuid.UUID, user_id: str) -> None:
+    async def _take(self, place_id: uuid.UUID, chat_id: uuid.UUID, user_id: str, lang: str | None = None) -> None:
         async with self._lock(place_id):
             rec = await self._get(place_id)
             if rec is not None and rec.user != user_id and rec.state != "returning":
@@ -215,11 +215,15 @@ class Control:
                 if rec is not None:
                     raise NotTaken("failed")
             now = self._clock()
+            said = lang if lang in ("de", "en") else None
             if rec is None:
-                rec = Record(place=str(place_id), user=user_id, chat=str(chat_id), lang=await self._lang(user_id),
-                             since=now, seen=now)
+                rec = Record(place=str(place_id), user=user_id, chat=str(chat_id),
+                             lang=said or await self._lang(user_id), since=now, seen=now)
                 if not await self._put(rec, new=True):
                     raise NotTaken("other_has_control")  # somebody else, a moment earlier
+            elif said and rec.lang != said:
+                rec.lang = said
+                await self._put(rec)
             try:
                 answer = await self._ask(place_id, "take")
             except Exception as exc:  # noqa: BLE001 — not known whether the door was cut
