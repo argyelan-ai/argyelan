@@ -22,7 +22,8 @@ def git(folder: Path, *args: str) -> str:
         "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@example.invalid", "GIT_AUTHOR_DATE": "2030-01-02T03:04:05+02:00",
         "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@example.invalid", "GIT_COMMITTER_DATE": "2030-01-02T03:04:05+02:00"}
-    return subprocess.run(["git", *args], cwd=folder, env=env, check=True, capture_output=True, text=True).stdout.strip()
+    # As root on Linux a copy really belongs to the agent's user.
+    return subprocess.run(["git", "-c", "safe.directory=*", *args], cwd=folder, env=env, check=True, capture_output=True, text=True).stdout.strip()
 
 
 class Hub(project_base.Github):

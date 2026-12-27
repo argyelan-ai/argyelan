@@ -211,7 +211,10 @@ class ProjectCopies:
                     continue  # another project was chosen meanwhile
                 if why is None:
                     why = await self._copy(now, repo)
-                if why is not None:
+                if why is not None and self._done(now):
+                    # Its agent made the folder itself meanwhile: that one is it.
+                    await manager._set(place_id, copy_state="ready", copy_reason=None)
+                elif why is not None:
                     await manager._set(place_id, copy_state="unreachable", copy_reason=why)
                     return
             await manager.hand_over_waiting()
@@ -317,11 +320,11 @@ class ProjectCopies:
             if (why := self._no_project(row)) is not None:
                 return why
             if self._done(row):
+                await self._manager._set(place_id, copy_state="ready", copy_reason=None)
                 return "copy_exists"
-            if to is None and row.image is not None:
-                # It has run: its container was made to work in the copy.
-                if (why := await self._manager.drop_container(row)) is not None:
-                    return why
+            # A container it has was made to work in the copy.
+            if to is None and (why := await self._manager.drop_container(row)) is not None:
+                return why
             await self._manager._set(place_id, **(to or NONE))
         if to is not None:
             self.begin(place_id)
@@ -340,7 +343,11 @@ class ProjectCopies:
             if (why := self._no_project(row)) is not None:
                 return why
             if self._done(row):
-                return "copy_exists"
+                if row.copy_state == "ready":
+                    return "copy_exists"
+                # Its agent made the folder after the copy had failed.
+                await self._manager._set(place_id, copy_state="ready", copy_reason=None)
+                return None
             await self._manager._set(place_id, copy_state="fetching", copy_reason=None)
         self.begin(place_id)
         return None
@@ -351,6 +358,14 @@ class ProjectCopies:
 
 
 # ── what the chat's view shows ───────────────────────────────────────────
+
+
+def _remembers(place_id: uuid.UUID) -> bool:
+    """The chat's program has a conversation it would go on with: the pointer
+    it keeps beside its sessions, in a folder named after the working folder."""
+    from app.services.places import place_root
+
+    return any((place_root() / str(place_id) / "omp").glob("*/acp-chat.json"))
 
 
 async def project_view(session: AsyncSession, chat: Any) -> dict[str, Any] | None:
@@ -374,6 +389,9 @@ async def project_view(session: AsyncSession, chat: Any) -> dict[str, Any] | Non
         "branch": row.project_branch, "main": repo.default_branch if repo is not None else None,
         "at": _iso(row.base_at), "copy": row.copy_state,
         "why": why or None, "tooBig": {"what": what, "most": int(most)} if what else None, "from": str(row.from_chat_id) if row.from_chat_id else None,
+        # What choosing none would cost. Another project costs neither.
+        "withoutProject": {"newComputer": row.image is not None or row.state != "off",
+                           "forgets": await asyncio.to_thread(_remembers, row.id)},
         "changes": None, "proposal": None,
     }
 

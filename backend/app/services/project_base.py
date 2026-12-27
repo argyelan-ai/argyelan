@@ -13,6 +13,7 @@ that has no key at all.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -23,7 +24,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -297,28 +298,105 @@ def kept_as(branch: str) -> str:
 #: that a case-blind disk would take for ``.git`` are refused on every system
 #: (the containers write to the Mac's disk).
 _CLEAN = {"PATH": os.environ.get("PATH", os.defpath), "HOME": "/nonexistent", "LC_ALL": "C",
-          "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "3",
+          "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "3",
           "GIT_CONFIG_KEY_0": "core.protectHFS", "GIT_CONFIG_VALUE_0": "true",
           "GIT_CONFIG_KEY_1": "core.protectNTFS", "GIT_CONFIG_VALUE_1": "true",
           "GIT_CONFIG_KEY_2": "core.logAllRefUpdates", "GIT_CONFIG_VALUE_2": "false"}
 
 
-def _git(folder: Path, *args: str) -> str:
+def _run(folder: Path, *args: str, given: bytes = b"") -> bytes:
+    what = next((a for a in args if not a.startswith("-")), "")
     try:
         done = subprocess.run(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
-                              stdin=subprocess.DEVNULL, capture_output=True, timeout=COPY_WAIT_S)
+                              input=given, capture_output=True, timeout=COPY_WAIT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise CopyFailed(f"git_{args[0]}_{type(exc).__name__}") from None
+        raise CopyFailed(f"git_{what}_{type(exc).__name__}") from None
     if done.returncode != 0:
-        raise CopyFailed(f"git_{args[0]} rc={done.returncode} {_why(done.stderr.decode(errors='replace'))}")
-    return done.stdout.decode(errors="replace").strip()
+        raise CopyFailed(f"git_{what} rc={done.returncode} {_why(done.stderr.decode(errors='replace'))}")
+    return done.stdout
+
+
+def _git(folder: Path, *args: str) -> str:
+    return _run(folder, *args).decode(errors="replace").strip()
+
+
+#: What a project's own ``.gitattributes`` can make of a file when it is laid out.
+_GROWS = ("eol", "ident", "working-tree-encoding")
+#: ``$Id$`` becomes ``$Id: <40 digits> $``.
+_IDENT_ADDS = 43
+
+
+def _in_encoding(size: int, name: str) -> int:
+    """The most ``size`` bytes of UTF-8 take in the encoding ``name``."""
+    plain = re.sub(r"[^A-Z0-9]", "", name.upper())
+    if name in ("unspecified", "unset", "set", "") or plain == "UTF8":
+        return size
+    return size * (2 if plain.startswith("UTF16") else 4 if plain.startswith("UTF32") else 8) + 4
+
+
+def _grown(folder: Path, tree: str, files: list[tuple[bytes, bytes, int]]) -> Iterator[tuple[int, int]]:
+    """``(size in git, size laid out)`` of each file ``(sha, path, size)`` the
+    project's attributes make larger: its line ends, its ``$Id$`` and its
+    encoding, counted and not converted (that would take the memory that is to
+    be saved). The attributes come from ``tree`` alone, as in ``make_copy``."""
+    asked = _run(folder, f"--attr-source={tree}", "check-attr", "-z", "--stdin", *_GROWS,
+                 given=b"".join(path + b"\0" for _sha, path, _size in files))
+    said = asked.split(b"\0")
+    args = ("cat-file", "--batch")
+    reader: subprocess.Popen | None = None
+    clock: threading.Timer | None = None
+    try:
+        for n, (sha, path, size) in enumerate(files):
+            row = said[n * 9:n * 9 + 9]
+            if len(row) != 9 or row[0] != path:
+                raise CopyFailed("git_check-attr answer")
+            eol, ident, encoding = (value.decode(errors="replace") for value in row[2::3])
+            lines, ids = eol == "crlf", ident == "set"
+            if not (lines or ids or _in_encoding(1, encoding) > 1):
+                continue
+            grown = size
+            if lines or ids:
+                if reader is None:
+                    reader = subprocess.Popen(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                    clock = threading.Timer(COPY_WAIT_S, reader.kill)
+                    clock.start()
+                reader.stdin.write(sha + b"\n")
+                reader.stdin.flush()
+                if reader.stdout.readline().split() != [sha, b"blob", b"%d" % size]:
+                    raise CopyFailed("git_cat-file answer")
+                left, before = size, b""
+                while left:
+                    if not (piece := reader.stdout.read(min(left, 1 << 20))):
+                        raise CopyFailed("git_cat-file ended")
+                    left -= len(piece)
+                    grown += piece.count(b"\n") if lines else 0
+                    grown += (before + piece).count(b"$Id") * _IDENT_ADDS if ids else 0
+                    before = piece[-2:]
+                reader.stdout.read(1)
+            yield size, _in_encoding(grown, encoding)
+    except OSError as exc:
+        raise CopyFailed(f"git_cat-file_{type(exc).__name__}") from None
+    finally:
+        if clock is not None:
+            clock.cancel()
+        if reader is not None:
+            reader.kill()
+            reader.wait()
+            reader.stdout.close()
+            with contextlib.suppress(OSError):
+                reader.stdin.close()
+
+
+def _blocks(size: int) -> int:
+    return max(1, -(-size // _BLOCK)) * _BLOCK
 
 
 def measure(folder: Path, tree: str) -> None:
-    """Raises :class:`TooBig` when ``tree`` would lay out more than MC allows.
-    Read from git's objects, name by name, and given up at the first one too
-    many: nothing is written, and what is read stays small however much the
-    tree stands for."""
+    """Raises :class:`TooBig` when ``tree`` would lay out more than MC allows,
+    each file as large as the project's attributes make it. Read from git's
+    objects, name by name, and given up at the first one too many: nothing is
+    written, and what is read stays small however much the tree stands for."""
     args = ("ls-tree", "-r", "-t", "-l", "-z", "--full-tree", tree)
     try:
         listing = subprocess.Popen(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
@@ -329,12 +407,14 @@ def measure(folder: Path, tree: str) -> None:
     clock.start()
     try:
         entries = size = 0
+        files: list[tuple[bytes, bytes, int]] = []
+        attributes = False
         rest = b""
         while piece := listing.stdout.read1(1 << 16):
             *lines, rest = (rest + piece).split(b"\0")
             for line in lines:
                 about, _, path = line.partition(b"\t")
-                _mode, kind, _sha, said = about.split()
+                mode, kind, sha, said = about.split()
                 entries += 1
                 parts = path.split(b"/")
                 if entries > MAX_ENTRIES:
@@ -350,7 +430,10 @@ def measure(folder: Path, tree: str) -> None:
                 own = int(said) if kind == b"blob" else 0
                 if own > MAX_FILE:
                     raise TooBig("file", MAX_FILE)
-                size += max(1, -(-own // _BLOCK)) * _BLOCK
+                size += _blocks(own)
+                attributes = attributes or parts[-1] == b".gitattributes"
+                if kind == b"blob" and mode != b"120000":
+                    files.append((sha, path, own))
                 if size > MAX_BYTES:
                     raise TooBig("size", MAX_BYTES)
             if len(rest) > 8192:  # one name without an end
@@ -362,6 +445,12 @@ def measure(folder: Path, tree: str) -> None:
         listing.kill()
         listing.wait()
         listing.stdout.close()
+    for own, laid_out in _grown(folder, tree, files) if attributes else ():
+        if laid_out > MAX_FILE:
+            raise TooBig("file", MAX_FILE)
+        size += _blocks(laid_out) - _blocks(own)
+        if size > MAX_BYTES:
+            raise TooBig("size", MAX_BYTES)
 
 
 def _git_works_in(folder: Path, proc: Path = Path("/proc")) -> bool:
@@ -413,8 +502,10 @@ def make_copy(base: Path, full_name: str, branch: str, into: Path) -> tuple[str,
                        (f"branch.{branch}.remote", "origin"), (f"branch.{branch}.merge", f"refs/heads/{branch}")):
         _git(into, "config", key, value)
     at = utc(_git(into, "show", "--no-patch", "--format=%cI", sha))
-    # Last: from here on the folder holds what the project's authors wrote.
-    _git(into, "reset", "--quiet", "--hard")
+    # Last: from here on the folder holds what the project's authors wrote. Its
+    # attributes are heeded, else git would find files changed that nobody
+    # touched; and only those of the commit, the ones that were measured.
+    _git(into, f"--attr-source={sha}", "reset", "--quiet", "--hard")
     return sha, at
 
 

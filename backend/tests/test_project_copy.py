@@ -30,6 +30,7 @@ async def rig(tmp_path, monkeypatch):
     manager, docker, _daemon, _guard, clock = build(tmp_path, redis=redis)
     rig = type("Rig", (), {})()
     rig.manager, rig.docker, rig.clock, rig.redis, rig.tmp = manager, docker, clock, redis, tmp_path
+    monkeypatch.setattr(places, "place_root", lambda: tmp_path / "places")
     rig.hub = hub(tmp_path, monkeypatch)
     rig.hub.make(NAME, {"README.md": "one", "src/a.py": "a", "src/b.py": "b"})
     with_hub(manager, rig.hub, tmp_path)

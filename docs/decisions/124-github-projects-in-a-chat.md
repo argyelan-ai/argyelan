@@ -36,7 +36,10 @@ the result back with one tap.
    Before anything is laid out the project is measured from git's objects and
    refused over fixed limits (`project_base.py`: 1 GiB, 40,000 files and
    folders, 40 deep, paths of 800 bytes, 128 MiB for one file). GitHub's own
-   number is the packed size and says little: 88 KB became 1 GB.
+   number is the packed size and says little: 88 KB became 1 GB. Files count as
+   large as the project's own `.gitattributes` make them (line ends, `$Id$`,
+   encodings: up to 47 times measured). Ignoring those attributes instead was
+   rejected: git then cannot read a file with an encoding of its own back.
 4. **[T]** What the place wrote is hostile (ADR-121 §7). MC never runs git inside
    the copy once the agent has it. It reads the folder with a git directory and
    an index of its own, with no system or user configuration.

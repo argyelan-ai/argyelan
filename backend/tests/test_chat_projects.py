@@ -51,7 +51,13 @@ async def rig(tmp_path, monkeypatch, make_agent, client, fake_redis):
         """A new chat on the website; its place."""
         r = await new({"id": str(rig.website.id), "branch": branch}, **body)
         assert r.status_code == 201, r.text
-        return r.json()["id"], await place_of(r.json()["id"])
+        place = await place_of(r.json()["id"])
+        # On SQLite every session of a test is one connection: a session of the
+        # copy that ends in the background rolls back what the test has not
+        # committed yet (a user it is making, say). In MC each has its own.
+        if rig.hub.gate is None:
+            await rig.manager.projects.settled()
+        return r.json()["id"], place
 
     async def place_of(chat_id) -> uuid.UUID:
         async with _db() as s:
@@ -100,7 +106,8 @@ async def test_a_message_waits_for_the_copy_and_goes_out_by_itself(rig):
     chat_id, place = await rig.on("redesign")
     doc = await rig.state(chat_id)
     assert doc["project"] == {"name": "website", "public": False, "branch": "redesign", "main": "main", "at": None,
-                              "copy": "fetching", "why": None, "tooBig": None, "from": None, "changes": None, "proposal": None}
+                              "copy": "fetching", "why": None, "tooBig": None, "from": None,
+                              "withoutProject": {"newComputer": False, "forgets": False}, "changes": None, "proposal": None}
     mid = str(uuid.uuid4())
     r = await rig.client.post(f"{CHATS}/{chat_id}/messages", json={"messageId": mid, "text": "count", "attachments": []},
                               headers=rig.auth)
@@ -358,7 +365,9 @@ async def test_an_open_view_hears_that_the_copy_is_there(rig, monkeypatch):
 
     woken = []
     monkeypatch.setattr(signal, "mark_changed", lambda s, chat_id: woken.append(str(chat_id)))
+    rig.hub.gate = asyncio.Event()
     chat_id, _place = await rig.on()
     woken.clear()
+    rig.hub.gate.set()
     await rig.settled()
     assert chat_id in woken

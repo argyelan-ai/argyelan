@@ -121,6 +121,64 @@ async def test_one_large_file_and_long_names(rig, monkeypatch):
     assert _too_big(rig, _tree(rig, ("100644", "blob", _blob(rig, b"x" * SIZE), b"f"))) == ("file", SIZE - 1)
 
 
+# ── what the project's own attributes make of its files ──────────────────
+
+
+def _laid_out(folder) -> int:
+    """Every file by the blocks it takes, as the measure counts."""
+    return sum(max(1, -(-os.lstat(os.path.join(at, f)).st_size // 4096)) * 4096
+               for at, folders, files in os.walk(folder) if ".git" not in at.split(os.sep) for f in files)
+
+
+IDS, LINES = b"$Id$" * 2000, b"\n" * 8000  # 8000 bytes each: two blocks as git holds them
+
+
+@pytest.mark.parametrize("attributes,body,grown", [
+    (b"* text eol=crlf", LINES, 16_000), (b"* ident", IDS, 94_000), (b"f working-tree-encoding=UTF-32", IDS, 32_004),
+    (b"f working-tree-encoding=UTF-16", IDS, 16_002), (b"f text ident working-tree-encoding=UTF-32", IDS, 376_004),
+    (b"[attr]sly ident\n* sly", IDS, 94_000)], ids=["eol", "ident", "utf32", "utf16", "both", "macro"])
+@pytest.mark.parametrize("name", [b".gitattributes", b".GitAttributes"], ids=["own", "odd"])
+async def test_files_that_grow_when_laid_out_count_as_they_will_be(rig, monkeypatch, attributes, body, grown, name):
+    """``eol``, ``ident`` and encodings, on their own, together and through a
+    macro; the odd name is git's own file only on a disk blind to case."""
+    _as_branch(rig, _tree(rig, ("100644", "blob", _blob(rig, attributes + b"\n"), name),
+                          ("100644", "blob", _blob(rig, body), b"f")))
+    heeded = name == b".gitattributes"
+    needs = 4096 + -(-(grown if heeded else 8000) // 4096) * 4096
+    monkeypatch.setattr(project_base, "MAX_BYTES", needs + 4096)  # the byte order mark's room
+    pid = await rig.place()
+    await rig.manager.projects.bring(pid)
+    assert (await row(pid)).copy_state == "ready"
+    assert abs((rig.copy(pid) / "f").stat().st_size - (grown if heeded else 8000)) <= 4
+    assert _laid_out(rig.copy(pid)) <= project_base.MAX_BYTES
+    assert git(rig.copy(pid), "status", "--porcelain") == ""
+    monkeypatch.setattr(project_base, "MAX_BYTES", needs - 4096)
+    second = await rig.place()
+    await rig.manager.projects.bring(second)
+    assert ((await _asks(rig, second))["tooBig"] or {}).get("what") == "size" and _nothing_left(rig, second)
+    monkeypatch.setattr(project_base, "MAX_BYTES", 1 << 30)
+    if heeded:
+        monkeypatch.setattr(project_base, "MAX_FILE", grown - 100)
+        third = await rig.place()
+        await rig.manager.projects.bring(third)
+        assert (await _asks(rig, third))["tooBig"]["what"] == "file" and _nothing_left(rig, third)
+
+
+async def test_a_project_with_encodings_and_line_ends_is_laid_out_as_its_authors_want(rig):
+    """And the agent finds nothing changed in it, also once every file is read anew."""
+    work = rig.hub.work(NAME)
+    (work / ".gitattributes").write_bytes(b"*.rc text working-tree-encoding=UTF-16LE-BOM eol=crlf\n*.bat text eol=crlf\n*.x filter=lfs\n")
+    (work / "a.rc").write_bytes(b"\xff\xfe" + "one\r\ntwo \u00e4\r\n".encode("utf-16-le"))
+    (work / "b.bat").write_bytes(b"echo\r\n")
+    (work / "c.x").write_bytes(b"pointer\n")
+    rig.hub.commit(NAME)
+    copy = rig.copy(await _ready(rig))
+    for name in ("a.rc", "b.bat", "c.x"):
+        assert (copy / name).read_bytes() == (work / name).read_bytes(), name
+        os.utime(copy / name, (1, 1))  # git has to look inside
+    assert git(copy, "status", "--porcelain") == ""
+
+
 # ── what the chat gets ───────────────────────────────────────────────────
 
 
@@ -291,6 +349,81 @@ async def test_no_project_is_refused_while_its_computer_works(rig):
     rig.manager._daemon.states[name] = {"ok": True, "busy": True, "queue": []}
     assert await rig.manager.projects.change(pid, None) == "turn_running"
     assert rig.docker.status(name) == "running" and (await row(pid)).project_branch == "main"
+
+
+async def test_the_view_says_what_no_project_would_cost(rig):
+    """From what is there, also after another project was chosen and failed."""
+    fresh = await rig.place()
+    assert (await _asks(rig, fresh))["withoutProject"] == {"newComputer": False, "forgets": False}
+    pid = await _ready(rig)
+    assert (await _asks(rig, pid))["withoutProject"] == {"newComputer": False, "forgets": False}
+    assert (await rig.manager.ensure_on(pid)).status == "ready"
+    assert (await _asks(rig, pid))["withoutProject"] == {"newComputer": True, "forgets": False}, "no word was said yet"
+    session = rig.manager.folder(pid) / "omp" / "--workspace-project--"
+    session.mkdir()
+    (session / "acp-chat.json").write_text("{}")
+    assert (await rig.manager.turn_off(pid, operator=True)).status == "done"
+    shutil.rmtree(rig.copy(pid))
+    other = await make_repo("acme/handbook")
+    rig.hub.make("acme/handbook", {"b": "b"})
+    to = await _chosen(rig, other)
+    rig.hub.down = True
+    assert await rig.manager.projects.change(pid, to) is None
+    await rig.manager.projects.settled()
+    seen = await _asks(rig, pid)
+    assert (seen["copy"], seen["at"], seen["withoutProject"]) == ("unreachable", None, {"newComputer": True, "forgets": True})
+    assert rig.manager.name(pid) in rig.docker.containers, "another project keeps the computer"
+    assert await rig.manager.projects.change(pid, None) is None
+    assert rig.manager.name(pid) not in rig.docker.containers
+
+
+async def test_a_computer_that_never_got_ready_is_not_kept_for_no_project(rig):
+    pid = await _ready(rig)
+    name = rig.manager.name(pid)
+    rig.manager._daemon.silent.add(name)
+    assert (await rig.manager.ensure_on(pid)).status == "failed" and (await row(pid)).image is None
+    assert (await _asks(rig, pid))["withoutProject"]["newComputer"] is True
+    shutil.rmtree(rig.copy(pid))
+    assert await rig.manager.projects.change(pid, None) is None
+    rig.manager._daemon.silent.clear()
+    assert (await rig.manager.ensure_on(pid)).status == "ready"
+    assert "OMP_DEFAULT_CWD=/workspace" in rig.docker.containers[name]["Config"]["Env"]
+
+
+async def test_a_folder_the_agent_made_while_mc_copied(rig, monkeypatch):
+    pid = await _ready(rig)
+    assert (await rig.manager.ensure_on(pid)).status == "ready"
+    shutil.rmtree(rig.copy(pid))
+    real = project_base.make_copy
+
+    def meanwhile(*args):
+        made = real(*args)
+        rig.copy(pid).mkdir()
+        (rig.copy(pid) / "mine").write_text("work")
+        return made
+
+    monkeypatch.setattr(project_base, "make_copy", meanwhile)
+    assert await rig.manager.projects.fetch_again(pid) is None
+    await rig.manager.projects.settled()
+    seen = await _asks(rig, pid)
+    assert (seen["copy"], seen["why"]) == ("ready", None) and (rig.copy(pid) / "mine").read_text() == "work"
+    assert not list(rig.manager.folder(pid).glob("project-part-*"))
+
+
+@pytest.mark.parametrize("how", ["again", "other", "none"])
+async def test_a_folder_the_agent_made_after_the_copy_failed(rig, how):
+    """Either button finds it, says so and takes the card away."""
+    pid = await _stranded(rig)
+    rig.copy(pid).mkdir()
+    projects = rig.manager.projects
+    if how == "again":
+        assert await projects.fetch_again(pid) is None
+    else:
+        other = await make_repo("acme/handbook")
+        assert await projects.change(pid, await _chosen(rig, other) if how == "other" else None) == "copy_exists"
+    await projects.settled()
+    seen = await _asks(rig, pid)
+    assert (seen["copy"], seen["why"], seen["name"]) == ("ready", None, "website")
 
 
 # ── what an ended process left in the base ───────────────────────────────
