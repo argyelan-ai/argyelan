@@ -579,6 +579,32 @@ function resultFromCommands(id) {
   return c;
 }
 
+/** Twelve turns; four made files by command, the last one 500 pictures. The
+ *  folder answers late (`listDelay`): the cards come after the chat. */
+function resultMany(id) {
+  const c = add(id, "Viele Bilder"); // lang-de-ok: German sample chat
+  c.setState({ place: { ...PLACE, state: "paused" } });
+  c.listDelay = 4000;
+  const now = Date.now();
+  const files = {};
+  for (let n = 0; n < 12; n++) {
+    const start = now - (12 - n) * 120_000;
+    const name = `r${n}`;
+    const at = { ts: stamp(start), turn: name };
+    c.put(`turn:${name}`, { kind: "turn", status: "ended", trigger: "message", message: name, ended_at: stamp(start + 40_000), reason: "completed" }, at);
+    c.put(`msg:${name}`, userMessage(name, `Question ${n + 1}`, []), at);
+    const makes = n % 3 === 2;
+    if (makes) c.put(`${name}:s0`, tool("execute", n === 11 ? "$ python shots.py" : `$ python chart.py ${n}`, { status: "done", result: "ok" }), { ts: stamp(start + 5000), turn: name });
+    c.put(`${name}:a`, say(`Answer ${n + 1}. ${"It has a few sentences, so that the chat is long enough to scroll. ".repeat(4)}`), { ts: stamp(start + 30_000), turn: name });
+    if (makes && n < 11) files[`charts/chart-${n}.png`] = { mime: "image/png", body: CHART, at: start + 20_000 };
+    if (n === 11) for (let k = 0; k < 500; k++) files[`shots/${k < 2 ? ["a", "b"][k] + "/" : ""}shot-${String(k).padStart(3, "0")}.png`] = { mime: "image/png", body: CHART, at: start + 10_000 + k * 10 };
+  }
+  files["a/index.html"] = { body: RESULT_PAGE([["Mo", 9]], 1), at: now - 2 * 120_000 + 20_000 };
+  files["b/index.html"] = { body: RESULT_PAGE([["Di", 11]], 1), at: now - 3 * 120_000 + 21_000 };
+  c.placeFiles = files;
+  return c;
+}
+
 function long(id, turns = 150) {
   const c = add(id, `A very long title that does not fit on a phone and has to end in three dots, ${"really ".repeat(8)}`);
   for (let n = 0; n < turns; n++) {
@@ -674,6 +700,7 @@ function reset() {
   recordedResult("rec-result");
   for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question", "background", "unanswered"]) steering(`steer-${moment}`, moment);
   resultFromCommands("result-cmd");
+  resultMany("result-many");
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
@@ -849,6 +876,7 @@ async function computer(req, res, chat, [what, ...path], raw) {
   if (!own) return json(res, 409, { detail: { reason: "no_computer" } });
   const files = chat.placeFiles ?? PLACE_FILES;
   if (what === "files" && !path.length) {
+    if (chat.listDelay) await sleep(chat.listDelay);
     const list = Object.entries(files).map(([name, f]) => ({ path: name, size: f.body.length, modified: new Date(f.at ?? Date.now() - f.age * 60_000).toISOString() }));
     return json(res, 200, { files: list, truncated: chat.placeTruncated === true });
   }
