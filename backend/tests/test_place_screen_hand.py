@@ -72,25 +72,6 @@ class FakeX:
         return [a for a in self.acts if a["op"] not in ("popups", "release")]
 
 
-class HandBrowser(FakeBrowser):
-    """Answers ``document.hasFocus()`` on the keeper's own session of a tab:
-    true for the tabs in ``focused``."""
-
-    def __init__(self, keeper) -> None:
-        super().__init__(keeper)
-        self.focused: set[str] = set()
-
-    def receive(self, raw: bytes) -> None:
-        msg = json.loads(raw)
-        if msg["method"] == "Runtime.evaluate" and msg.get("sessionId") in self.keeper._watched:
-            self.seen.append(msg)
-            tab = self.keeper._watched[msg["sessionId"]]
-            self._emit({"id": msg["id"], "sessionId": msg["sessionId"],
-                        "result": {"result": {"type": "boolean", "value": tab in self.focused}}})
-            return
-        super().receive(raw)
-
-
 class Rig:
     def __init__(self, keeper, fake, door, port, control, path) -> None:
         self.keeper, self.fake, self.door, self.port, self.control, self.path = keeper, fake, door, port, control, path
@@ -115,7 +96,7 @@ class Rig:
         return cdp + self.x.did()
 
 
-async def _rig(*, fake_class=HandBrowser, fails: bool = False, hold_s: float | None = None) -> Rig:
+async def _rig(*, fake_class=FakeBrowser, fails: bool = False, hold_s: float | None = None) -> Rig:
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = fake_class(keeper)
     keeper.screen = "live"
@@ -287,54 +268,40 @@ async def test_the_wheel_turns_in_notches_of_the_display(rig, wheel_case):
     assert rig.x.did() == [{"op": "move", "x": 320, "y": 600}, {"op": "wheel", "button": button, "n": notches}]
 
 
-async def test_text_goes_into_the_page_whole_when_the_page_has_the_focus(rig):
+def typed(rig) -> list[str]:
+    return [a["text"] for a in rig.x.did() if a["op"] == "text"]
+
+
+@pytest.fixture(params=["page_field", "address_bar", "dialog", "menu"])
+def focus_on(request):
+    return request.param
+
+
+async def test_text_goes_through_the_display_wherever_the_focus_is(rig, focus_on):
+    """One way for all: X key events, where the person sees the focus. Not
+    into the page over CDP: in a place the page said it had the focus while
+    the address bar had it, and the address went into the page's field."""
     await rig.ask({"op": "take"})
-    tab = rig.keeper.front
-    rig.fake.focused = {tab}
+    if focus_on == "dialog":
+        rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": rig.keeper.watch[rig.keeper.front],
+                        "params": {"type": "prompt", "message": "Name?"}})
+        await asyncio.sleep(0.02)
+    elif focus_on == "menu":
+        rig.x.popups = 1
     text = "Grüße aus Zürich 🦊 " + MARKER  # lang-de-ok
     assert await rig.put({"type": "text", "text": text}) == {"type": "input", "ok": True}
-    (sent,) = rig.sent("Input.insertText")
-    assert sent["params"] == {"text": text} and sent["sessionId"] == rig.keeper.watch[tab]
-    assert not [a for a in rig.x.did() if a["op"] == "char"]
+    assert typed(rig) == [text]
+    assert not rig.sent("Input.insertText") and not rig.sent("Runtime.evaluate")
     assert (await rig.put({"type": "text", "text": "x" * 4001}))["reason"] == "bad_input"
     assert (await rig.put({"type": "text", "text": ""}))["reason"] == "bad_input"
 
 
-async def test_text_goes_into_the_focused_tab_not_the_newest(rig):
-    first = rig.keeper.front
-    rig.fake.open_tab("https://example.org/other")
-    await asyncio.sleep(0.05)
-    assert rig.keeper.front != first
+async def test_long_text_goes_in_pieces(rig):
     await rig.ask({"op": "take"})
-    rig.fake.focused = {first}  # the person clicked back to the first tab
-    await rig.put({"type": "text", "text": "hallo"})
-    (sent,) = rig.sent("Input.insertText")
-    assert sent["sessionId"] == rig.keeper.watch[first]
-
-
-@pytest.fixture(params=["address_bar", "dialog", "menu"])
-def not_the_page(request):
-    return request.param
-
-
-async def test_text_goes_through_the_display_when_the_page_has_no_focus(rig, not_the_page):
-    """The address bar, a dialog's field or a menu: X key events, one
-    character after the other, so that an address can be typed."""
-    await rig.ask({"op": "take"})
-    tab = rig.keeper.front
-    rig.fake.focused = {tab}
-    if not_the_page == "address_bar":
-        rig.fake.focused = set()
-    elif not_the_page == "dialog":
-        rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": rig.keeper.watch[tab],
-                        "params": {"type": "prompt", "message": "Name?"}})
-        await asyncio.sleep(0.02)
-    else:
-        rig.x.popups = 1
-    assert await rig.put({"type": "text", "text": "ö🦊a"}) == {"type": "input", "ok": True}
-    assert [a for a in rig.x.did() if a["op"] == "char"] == [{"op": "char", "ch": "ö"}, {"op": "char", "ch": "🦊"},
-                                                             {"op": "char", "ch": "a"}]
-    assert not rig.sent("Input.insertText")
+    text = "ä" * (keeper_mod.TEXT_PIECE * 2 + 5)
+    await rig.put({"type": "text", "text": text})
+    assert [len(t) for t in typed(rig)] == [keeper_mod.TEXT_PIECE, keeper_mod.TEXT_PIECE, 5]
+    assert "".join(typed(rig)) == text
 
 
 async def test_text_stops_at_once_when_control_ends(rig):
@@ -344,15 +311,15 @@ async def test_text_stops_at_once_when_control_ends(rig):
 
     async def slow(req):
         nonlocal calls
-        if req["op"] == "char":
+        if req["op"] == "text":
             calls += 1
-            if calls == 3:
+            if calls == 2:
                 rig.keeper.person = False  # done came in between
         return await real(req)
 
     rig.x.ask = slow
-    await rig.put({"type": "text", "text": "abcdefgh"})
-    assert len([a for a in rig.x.did() if a["op"] == "char"]) == 3
+    await rig.put({"type": "text", "text": "a" * (keeper_mod.TEXT_PIECE * 3)})
+    assert len(typed(rig)) == 2
 
 
 @pytest.fixture(params=[
@@ -407,22 +374,15 @@ async def test_input_keeps_its_order(rig):
               {"type": "mouse", "kind": "up", "x": 0.2, "y": 0.5, "button": "left", "clicks": 1},
               {"type": "text", "text": "eins"}, {"type": "key", "key": "Tab", "mods": []},
               {"type": "text", "text": "zwei"}, {"type": "key", "key": "Enter", "mods": []}]
-    rig.fake.focused = {rig.keeper.front}
     order: list = []
-    real_x, real_send = rig.x.ask, rig.keeper.transport
+    real_x = rig.x.ask
 
     async def note_x(req):
         if req["op"] != "popups":
-            order.append(req["op"] + ":" + str(req.get("sym", req.get("button", ""))))
+            order.append(req["op"] + ":" + str(req.get("sym", req.get("button", req.get("text", "")))))
         return await real_x(req)
 
-    def note_send(raw: bytes):
-        msg = json.loads(raw)
-        if msg["method"] == "Input.insertText":
-            order.append("text:" + msg["params"]["text"])
-        real_send(raw)
-
-    rig.x.ask, rig.keeper.transport = note_x, note_send
+    rig.x.ask = note_x
     w.write(b"".join(json.dumps({"op": "input", "event": e}).encode() + b"\n" for e in events))  # all at once
     for _ in events:
         assert json.loads(await asyncio.wait_for(r.readline(), WAIT)) == {"type": "input", "ok": True}
@@ -464,7 +424,7 @@ async def test_a_dialog_the_agent_left_open_is_answered_on_the_display(rig):
     await rig.put({"type": "text", "text": "Jürg"})  # lang-de-ok
     await rig.put({"type": "mouse", "kind": "down", "x": 0.6, "y": 0.29, "button": "left", "clicks": 1})
     await rig.put({"type": "key", "key": "Enter", "mods": []})
-    assert [a["ch"] for a in rig.x.did() if a["op"] == "char"] == list("Jürg")  # lang-de-ok
+    assert typed(rig) == ["Jürg"]  # lang-de-ok
     assert {"op": "key", "sym": "Return", "down": True} in rig.x.did()
     assert not rig.sent("Page.handleJavaScriptDialog") and not rig.sent("Input.insertText")
 
@@ -527,7 +487,6 @@ async def test_nothing_the_person_types_goes_into_the_keepers_log(rig, caplog):
     await rig.put({"type": "text", "text": MARKER * 400})
     await rig.put({"type": "key", "key": MARKER, "mods": []})
     await rig.ask({"op": MARKER})
-    rig.fake.focused = {rig.keeper.front}
     await rig.put({"type": "text", "text": MARKER})
     rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": rig.keeper.watch[rig.keeper.front],
                     "params": {"type": "prompt"}})
@@ -535,7 +494,7 @@ async def test_nothing_the_person_types_goes_into_the_keepers_log(rig, caplog):
     await rig.put({"type": "text", "text": MARKER})
     await rig.put({"type": "key", "key": "Enter", "mods": []})
     await rig.ask({"op": "done"})
-    assert rig.sent("Input.insertText"), "the marker did reach the page"
+    assert MARKER in typed(rig), "the marker did reach the display"
     assert caplog.records and MARKER not in caplog.text
     assert "Zebrafink" not in caplog.text
 
@@ -840,7 +799,7 @@ async def helper_on_keeper():
     from tests.test_place_screen_keeper import _FAKE_FFMPEG
 
     keeper = keeper_mod.Keeper(max_tabs=3)
-    fake = HandBrowser(keeper)
+    fake = FakeBrowser(keeper)
     keeper.screen = "live"
     keeper.display = 1
     fake.open_tab("https://example.org/form")
@@ -902,7 +861,6 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
         states = await _frames(proc, lambda m: any(s.get("type") == "state" for s in m))
         assert next(s for s in states if s["type"] == "state")["control"] == "person"
         text = "Grüße 🦊 " + MARKER  # lang-de-ok
-        rig.fake.focused = {rig.keeper.front}
         proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": text}},
                                     ensure_ascii=False).encode() + b"\n")
         # a watcher's stdin can neither give back nor take: only input passes
@@ -914,7 +872,7 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
             if len([a for a in rig.x.did() if a["op"] == "key"]) == 2:
                 break
             await asyncio.sleep(0.02)
-        assert [m["params"]["text"] for m in rig.sent("Input.insertText")] == [text]
+        assert typed(rig) == [text]
         assert rig.keeper.person is True and rig.keeper.door_state() == "closed"
         assert (await _ask(env, "hold"))[1]["control"] == "person"
         code, answer = await _ask(env, "done")
@@ -923,7 +881,7 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
         await proc.stdin.drain()
         got = await _frames(proc, lambda m: any(x.get("type") == "refused" for x in m))
         assert {"type": "refused", "op": "input", "reason": "not_in_control"} in got
-        assert len(rig.sent("Input.insertText")) == 1
+        assert typed(rig) == [text]
         assert (await _ask(env, "hold"))[1] == {"type": "error", "reason": "not_in_control"}
     finally:
         proc.stdin.close()

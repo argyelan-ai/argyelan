@@ -159,7 +159,8 @@ WHEEL_STEP = 50.0
 MAX_NOTCHES = 40
 #: How long the keeper asks a tab whether it has the focus (a page that
 #: waits for its dialog does not answer at all).
-FOCUS_WAIT_S = 0.5
+TEXT_PIECE = 64  # characters per act of the X child: a give-back stops the rest
+SPARE_CODES = 16  # free key codes the X child maps at once for characters the keyboard lacks
 #: Open menus closed with Escape at the give-back, at most this many.
 MAX_ESCAPES = 3
 #: How long a cut waits for closed stray pages to be gone from the browser's list.
@@ -1867,36 +1868,16 @@ class Hand:
             await self.x.ask({"op": "key", "sym": sym, "down": False})
 
     async def _text(self, text: str) -> None:
-        k = self.keeper
-        tab = await self._focused_tab()
-        if tab is not None:
-            await k.call("Input.insertText", {"text": text}, session=k.watch[tab], timeout=INPUT_WAIT_S)
-            return
-        for ch in text:
-            if not k.person:
+        """Through the display, like the keys: text goes where the person
+        sees the focus, a page field, the address bar or a dialog. Not into
+        the page over CDP: the page said it had the focus while the address
+        bar had it (after the agent's own focus calls), and an address went
+        into the page's field (measured). In pieces, so that a give-back
+        stops the rest."""
+        for at in range(0, len(text), TEXT_PIECE):
+            if not self.keeper.person:
                 return  # given back meanwhile: the rest is not typed
-            await self.x.ask({"op": "char", "ch": ch})
-
-    async def _focused_tab(self) -> str | None:
-        """The tab whose page has the keyboard, or None: then a browser bar, a
-        dialog or a menu has it, and text goes through the display. Asked of
-        each tab over the keeper's own session (``document.hasFocus()``: false
-        while the address bar has the focus, measured); a page that waits for
-        its dialog does not answer."""
-        k = self.keeper
-        if any(k.dialogs.values()) or (await self.x.ask({"op": "popups"})).get("n"):
-            return None
-        tabs = [(t, s) for t, s in k.watch.items() if s]
-
-        async def has_focus(session: str) -> bool:
-            with contextlib.suppress(CdpError, asyncio.TimeoutError):
-                got = await k.call("Runtime.evaluate", {"expression": "document.hasFocus()", "returnByValue": True},
-                                   session=session, timeout=FOCUS_WAIT_S)
-                return (got.get("result") or {}).get("value") is True
-            return False
-
-        answers = await asyncio.gather(*(has_focus(s) for _, s in tabs))
-        return next((t for (t, _), yes in zip(tabs, answers) if yes), None)
+            await self.x.ask({"op": "text", "text": text[at:at + TEXT_PIECE]})
 
 
 # ── X input: a child of the keeper on the screen's own display ──────────
@@ -1974,12 +1955,13 @@ def keysym_of(ch: str) -> int | None:
 def xinput_main() -> int:  # pragma: no cover — needs a display; proven in a place (ADR-122 §5)
     """The child: XTEST on ``$DISPLAY`` with ``$XAUTHORITY``. Acts, one JSON
     line each: ``move`` x y, ``button`` button down, ``key`` sym down,
-    ``wheel`` button n, ``char`` ch, ``popups`` (open menus and popup
-    windows), ``release`` (every key and button it pressed up). A character
-    the keyboard has goes in with its own key (and shift); any other gets a
-    free key code mapped to it for that one press, with a short wait before
-    and after so that Chromium reads the new mapping (measured: without the
-    wait the next character's mapping was read). Never says what it typed."""
+    ``wheel`` button n, ``text`` (a piece of text), ``popups`` (open menus
+    and popup windows), ``release`` (every key and button it pressed up). A
+    character the keyboard has goes in with its own key (and shift); the
+    others get free key codes mapped to them, a batch at a time, with a short
+    wait before and after so that Chromium reads the new mapping (measured:
+    re-mapping one code without the wait typed the next character's mapping).
+    Never says what it typed."""
     import ctypes
 
     c_int, c_uint, c_ulong, c_void_p = ctypes.c_int, ctypes.c_uint, ctypes.c_ulong, ctypes.c_void_p
@@ -2050,39 +2032,57 @@ def xinput_main() -> int:  # pragma: no cover — needs a display; proven in a p
     xl.XDisplayKeycodes(d, ctypes.byref(lo), ctypes.byref(hi))
     per = c_int()
     table = xl.XGetKeyboardMapping(d, lo.value, hi.value - lo.value + 1, ctypes.byref(per))
-    spare = next((c for c in range(hi.value, lo.value - 1, -1)
-                  if all(table[(c - lo.value) * per.value + i] == 0 for i in range(per.value))), None)
+    spares = [c for c in range(hi.value, lo.value - 1, -1)
+              if all(table[(c - lo.value) * per.value + i] == 0 for i in range(per.value))][:SPARE_CODES]
     xl.XFree(table)
     shift = xl.XKeysymToKeycode(d, xl.XStringToKeysym(b"Shift_L"))
     remap_wait = 0.05
 
-    def remap(sym: int) -> None:
+    def remap(code: int, sym: int) -> None:
         pair = (c_ulong * 2)(sym, sym)
-        xl.XChangeKeyboardMapping(d, spare, 2, pair, 1)
-        sync()
+        xl.XChangeKeyboardMapping(d, code, 2, pair, 1)
 
-    def char(ch: str) -> None:
-        sym = keysym_of(ch)
-        if sym is None:
-            return
-        hit = code_of(sym)
-        if hit is not None:
-            code, shifted = hit
-            if shifted:
-                key(shift, True)
-            key(code, True)
-            key(code, False)
-            if shifted:
-                key(shift, False)
-            return
-        if spare is None:
-            return
-        remap(sym)
-        time.sleep(remap_wait)
-        key(spare, True)
-        key(spare, False)
-        time.sleep(remap_wait)
-        remap(0)
+    def press(code: int, shifted: bool) -> None:
+        if shifted:
+            key(shift, True)
+        key(code, True)
+        key(code, False)
+        if shifted:
+            key(shift, False)
+
+    def text(s: str) -> None:
+        """Layout characters with their own keys; the others in batches: up
+        to one per free key code mapped at once, one wait, typed, one wait,
+        unmapped."""
+        syms = [keysym_of(ch) for ch in s]
+        own = {sym: code_of(sym) for sym in set(syms) if sym is not None}
+        at = 0
+        while at < len(syms):
+            mapped: dict[int, int] = {}
+            end = at
+            while end < len(syms):
+                sym = syms[end]
+                if sym is not None and own[sym] is None and sym not in mapped:
+                    if len(mapped) == len(spares):
+                        break
+                    mapped[sym] = spares[len(mapped)]
+                end += 1
+            for sym, code in mapped.items():
+                remap(code, sym)
+            if mapped:
+                sync()
+                time.sleep(remap_wait)
+            for sym in syms[at:end]:
+                if sym is None:
+                    continue
+                hit = own[sym]
+                press(*(hit if hit is not None else (mapped[sym], False)))
+            if mapped:
+                time.sleep(remap_wait)
+                for code in mapped.values():
+                    remap(code, 0)
+                sync()
+            at = end
 
     def popups() -> int:
         root, parent = c_ulong(), c_ulong()
@@ -2120,8 +2120,8 @@ def xinput_main() -> int:  # pragma: no cover — needs a display; proven in a p
                 for _ in range(min(int(req["n"]), MAX_NOTCHES)):
                     button(int(req["button"]), True)
                     button(int(req["button"]), False)
-            elif op == "char":
-                char(str(req["ch"])[:2])
+            elif op == "text":
+                text(str(req["text"])[:TEXT_PIECE])
             elif op == "popups":
                 out = {"n": popups()}
             elif op == "release":
@@ -2129,8 +2129,9 @@ def xinput_main() -> int:  # pragma: no cover — needs a display; proven in a p
                     button(b, False)
                 for code in sorted(keys):
                     key(code, False)
-                if spare is not None:
-                    remap(0)
+                for code in spares:
+                    remap(code, 0)
+                sync()
             else:
                 out = {"error": "bad_op"}
         except (ValueError, KeyError, TypeError):
