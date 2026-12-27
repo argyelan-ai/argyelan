@@ -301,25 +301,52 @@ async def test_input_keeps_its_order(rig):
                     ("Input.dispatchKeyEvent", "keyUp")]
 
 
-async def test_a_dialog_the_page_left_open_is_answered(rig):
-    await rig.ask({"op": "take"})
-    await rig.put({"type": "mouse", "kind": "move", "x": 0.5, "y": 0.5})  # the hand's session is there
-    root = rig.control.hand.client.root
-    assert rig.sent("Page.enable")[-1]["sessionId"] == root
-    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": root,
+async def test_the_keeper_watches_every_tab_for_dialogs_from_the_start(rig):
+    """Measured in a place: Chromium gives a dialog only to the sessions that
+    had Page enabled when it opened. When those go (the cut), it hands the
+    dialog to its own window, which CDP input cannot reach, and a new
+    session's Page.enable waits behind it. So the keeper watches each tab
+    itself, before anybody needs it."""
+    tab = rig.keeper.front
+    watch = rig.keeper.watch[tab]
+    assert {"method": "Page.enable", "sessionId": watch} in [
+        {"method": m["method"], "sessionId": m.get("sessionId")} for m in rig.fake.seen]
+    later = rig.fake.open_tab("https://example.org/next")
+    await asyncio.sleep(0.05)
+    assert later in rig.keeper.watch and rig.keeper.watch[later] != watch
+    rig.fake.tabs.pop(later)
+    rig.fake._emit({"method": "Target.targetDestroyed", "params": {"targetId": later}})
+    await asyncio.sleep(0.02)
+    assert later not in rig.keeper.watch
+
+
+async def test_a_dialog_the_agent_left_open_is_answered_after_the_cut(rig):
+    a = await _agent(rig.keeper)
+    watch = rig.keeper.watch[rig.keeper.front]
+    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": watch,
                     "params": {"type": "prompt", "message": "Name?"}})
     await asyncio.sleep(0.02)
+    await rig.ask({"op": "take"})
+    assert a.client.closed
     await rig.put({"type": "text", "text": "Jürg"})
     await rig.put({"type": "key", "key": "Backspace", "mods": []})
     await rig.put({"type": "text", "text": "g 🦊"})
     await rig.put({"type": "key", "key": "Enter", "mods": []})
     (answer,) = rig.sent("Page.handleJavaScriptDialog")
-    assert answer["params"] == {"accept": True, "promptText": "Jürg 🦊"} and answer["sessionId"] == root
+    assert answer["params"] == {"accept": True, "promptText": "Jürg 🦊"} and answer["sessionId"] == watch
     assert not rig.sent("Input.insertText"), "nothing went into the page behind the dialog"
-    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": root, "params": {"type": "confirm"}})
+    hand = rig.control.hand.client.root
+    assert not [m for m in rig.sent("Page.enable") if m.get("sessionId") == hand], \
+        "the hand's own Page.enable would wait behind the dialog"
+    rig.fake._emit({"method": "Page.javascriptDialogClosed", "sessionId": watch, "params": {"result": True}})
+    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": watch, "params": {"type": "confirm"}})
     await asyncio.sleep(0.02)
     await rig.put({"type": "key", "key": "Escape", "mods": []})
     assert rig.sent("Page.handleJavaScriptDialog")[-1]["params"] == {"accept": False}
+    rig.fake._emit({"method": "Page.javascriptDialogClosed", "sessionId": watch, "params": {"result": False}})
+    await asyncio.sleep(0.02)
+    await rig.put({"type": "text", "text": "danach"})
+    assert rig.sent("Input.insertText")[-1]["params"] == {"text": "danach"}, "closed: input goes to the page again"
 
 
 # ── done, and the ends nobody chose ─────────────────────────────────────

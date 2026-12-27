@@ -392,6 +392,14 @@ class Keeper:
         self.product = ""
         self.watchers: set[Callable[[dict], None]] = set()
         self._layout: dict[str, tuple[float, float]] = {}
+        # The keeper's own session on each tab, with Page enabled from the
+        # start: Chromium gives a dialog only to sessions that had Page
+        # enabled when it opened. Without one of the keeper's, a dialog the
+        # agent left open goes to Chromium's own window at the cut, where CDP
+        # input cannot reach it, and a new Page.enable waits behind it.
+        self.watch: dict[str, str] = {}  # tab -> session
+        self._watched: dict[str, str] = {}  # session -> tab
+        self.dialogs: dict[str, dict] = {}  # tab -> {"type", "answer"} of its open dialog
         self.downloads = DOWNLOADS
         self.staging = STAGING
         self.upload_roots: tuple[str, ...] = UPLOAD_ROOTS
@@ -419,6 +427,9 @@ class Keeper:
         self.targets.clear()
         self.front = None
         self._layout.clear()
+        self.watch.clear()
+        self._watched.clear()
+        self.dialogs.clear()
 
     def _out(self, msg: dict) -> None:
         if self.transport is None:
@@ -509,6 +520,15 @@ class Keeper:
         if session is None:
             self._root_event(method, params)
             return
+        if session in self._watched:
+            tab = self._watched[session]
+            if method == "Page.javascriptDialogOpening":
+                kind = params.get("type")
+                self.dialogs[tab] = {"type": kind if kind in ("alert", "confirm", "prompt", "beforeunload")
+                                     else "alert", "answer": ""}
+            elif method == "Page.javascriptDialogClosed":
+                self.dialogs.pop(tab, None)
+            return
         client = self._owner.get(session)
         if client is None:
             return
@@ -533,6 +553,7 @@ class Keeper:
             self.targets[info["targetId"]] = info
             if is_tab(info):
                 self.front = info["targetId"]
+                self.watch_tab(info["targetId"])
                 if self.tab_count() > self.max_tabs:
                     asyncio.get_running_loop().create_task(self._close_extra(info["targetId"]))
             self._changed()
@@ -544,6 +565,8 @@ class Keeper:
         elif method == "Target.targetDestroyed":
             tid = params.get("targetId")
             self.targets.pop(tid, None)
+            self._watched.pop(self.watch.pop(tid, None), None)
+            self.dialogs.pop(tid, None)
             if self.front == tid:
                 tabs = [t for t, i in self.targets.items() if is_tab(i)]
                 self.front = tabs[-1] if tabs else None
@@ -552,6 +575,32 @@ class Keeper:
             self._changed()
         elif method == "Target.detachedFromTarget" and isinstance(params.get("sessionId"), str):
             self._drop(params["sessionId"])
+            tab = self._watched.pop(params["sessionId"], None)
+            if tab is not None and self.watch.get(tab) == params["sessionId"]:
+                del self.watch[tab]
+                self.dialogs.pop(tab, None)
+
+    def watch_tab(self, tab: str) -> None:
+        if tab not in self.watch and self.transport is not None:
+            self.watch[tab] = ""  # on its way: asked once
+            asyncio.get_running_loop().create_task(self._watch(tab))
+
+    async def _watch(self, tab: str) -> None:
+        try:
+            got = await self.call("Target.attachToTarget", {"targetId": tab, "flatten": True}, timeout=INPUT_WAIT_S)
+        except (CdpError, asyncio.TimeoutError):
+            if self.watch.get(tab) == "":
+                del self.watch[tab]
+            return
+        session = got.get("sessionId")
+        if tab not in self.targets or self.watch.get(tab) != "" or not isinstance(session, str):
+            if isinstance(session, str):
+                with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                    await self.call("Target.detachFromTarget", {"sessionId": session}, timeout=DETACH_WAIT_S)
+            return
+        self.watch[tab], self._watched[session] = session, tab
+        with contextlib.suppress(CdpError, asyncio.TimeoutError):
+            await self.call("Page.enable", session=session, timeout=INPUT_WAIT_S)
 
     async def _close_extra(self, target: str) -> None:
         logger.info("tab_refused reason=tab_limit")
@@ -1198,6 +1247,7 @@ class Screen:
                 self.keeper.targets[info["targetId"]] = info
                 if is_tab(info):
                     self.keeper.front = info["targetId"]
+                    self.keeper.watch_tab(info["targetId"])
             if self.keeper.tab_count() == 0:
                 await self.keeper.call("Target.createTarget", {"url": "about:blank"})
         except (CdpError, asyncio.TimeoutError) as exc:
@@ -1609,7 +1659,6 @@ class Hand:
         self.keeper, self.screen, self.door, self.hold_s = keeper, screen, door, hold_s
         self.client: Client | None = None
         self.target: str | None = None
-        self.dialog: dict | None = None  # {"type", "answer"} of the dialog open on the front tab
         self.buttons = 0
         self._lock = asyncio.Lock()
         self._timer: asyncio.TimerHandle | None = None
@@ -1677,7 +1726,7 @@ class Hand:
         self.keeper._changed()
 
     def _let_go(self) -> None:
-        client, self.client, self.target, self.dialog = self.client, None, None, None
+        client, self.client, self.target = self.client, None, None
         if client is not None:
             self.keeper.close_client(client)
 
@@ -1703,23 +1752,14 @@ class Hand:
         if c is not None and not c.closed and self.target == front and c.root in c.sessions:
             return c.root
         self._let_go()
-        client = Client(k, self._event, lambda: None, kind="person")
+        client = Client(k, lambda _msg: None, lambda: None, kind="person")
         await k.open_client(client, front)
-        self.client, self.target, self.dialog = client, front, None
+        self.client, self.target = client, front
         with contextlib.suppress(CdpError, asyncio.TimeoutError):
             await k.call("Target.activateTarget", {"targetId": front}, timeout=INPUT_WAIT_S)
-        # Page events tell of a dialog, also one opened before (Chromium says
-        # an open one again on enable)
-        await k.call("Page.enable", session=client.root, timeout=INPUT_WAIT_S)
+        # No Page.enable here: behind an open dialog it waits. The keeper's
+        # own session on the tab knows of dialogs (Keeper.watch).
         return client.root
-
-    def _event(self, msg: dict) -> None:
-        method = msg.get("method")
-        if method == "Page.javascriptDialogOpening":
-            kind = (msg.get("params") or {}).get("type")
-            self.dialog = {"type": kind if isinstance(kind, str) else "alert", "answer": ""}
-        elif method == "Page.javascriptDialogClosed":
-            self.dialog = None
 
     def _page_point(self, x: float, y: float, top: float) -> tuple[float, float] | None:
         """A share of the picture in page pixels; None above the page (the
@@ -1732,8 +1772,8 @@ class Hand:
 
     async def _dispatch(self, session: str, ev: dict) -> None:
         k = self.keeper
-        if self.dialog is not None:
-            await self._to_dialog(session, ev)
+        if k.dialogs.get(self.target) is not None:
+            await self._to_dialog(ev)
             return
         if ev["type"] == "text":
             await k.call("Input.insertText", {"text": ev["text"]}, session=session, timeout=INPUT_WAIT_S)
@@ -1776,22 +1816,23 @@ class Hand:
               "nativeVirtualKeyCode": vk, "modifiers": mods}
         await self.keeper.call("Input.dispatchKeyEvent", up, session=session, timeout=INPUT_WAIT_S)
 
-    async def _to_dialog(self, session: str, ev: dict) -> None:
+    async def _to_dialog(self, ev: dict) -> None:
         """The page waits for its dialog: Enter says yes (with the typed
-        answer of a prompt), Escape no; other input has nothing to reach."""
-        dialog = self.dialog
+        answer of a prompt), Escape no; other input has nothing to reach.
+        The answer goes through the keeper's own session on the tab, the
+        one Chromium gave the dialog to."""
+        k = self.keeper
+        dialog, session = k.dialogs[self.target], k.watch.get(self.target)
         if ev["type"] == "text" and dialog["type"] == "prompt":
             dialog["answer"] = (dialog["answer"] + ev["text"])[:MAX_TEXT]
         elif ev["type"] == "key" and ev["key"] == "Backspace" and dialog["type"] == "prompt":
             dialog["answer"] = dialog["answer"][:-1]
-        elif ev["type"] == "key" and ev["key"] in ("Enter", "Escape") and not ev["mods"]:
+        elif ev["type"] == "key" and ev["key"] in ("Enter", "Escape") and not ev["mods"] and session:
             params: dict = {"accept": ev["key"] == "Enter"}
             if dialog["type"] == "prompt" and params["accept"]:
                 params["promptText"] = dialog["answer"]
-            try:
-                await self.keeper.call("Page.handleJavaScriptDialog", params, session=session, timeout=INPUT_WAIT_S)
-            finally:
-                self.dialog = None
+            dialog["answer"] = ""
+            await k.call("Page.handleJavaScriptDialog", params, session=session, timeout=INPUT_WAIT_S)
 
 
 # ── the control socket (user ``screen`` only) ───────────────────────────
