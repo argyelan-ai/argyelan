@@ -1131,7 +1131,7 @@ def chromium_args(profile: str, width: int, height: int, proxy: str) -> list[str
         "--disable-session-crashed-bubble", "--hide-crash-restore-bubble",
         "--disable-dev-shm-usage", "--password-store=basic", "--disable-sync",
         "--disable-background-networking", "--disable-breakpad",
-        f"--window-position=0,0", f"--window-size={width},{height}",
+        "--window-position=0,0", f"--window-size={width},{height}",
         f"--proxy-server={proxy}",  # loopback stays direct (Chromium's default)
         "about:blank",
     ]
@@ -1234,6 +1234,10 @@ class Screen:
         self.xvfb = await asyncio.create_subprocess_exec(
             self.xvfb_bin, f":{self.display}", "-screen", "0", f"{self.keeper.width}x{self.keeper.height}x24",
             "-nolisten", "tcp", "-nolisten", "local", "-auth", self.xauth, "-nocursor",
+            # No shared memory: ffmpeg's x11grab took a segment of mode 0777,
+            # and the agent shares the IPC namespace (it could read and write
+            # every picture). Without MIT-SHM it reads the picture over the socket.
+            "-extension", "MIT-SHM",
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             env=self.env(), start_new_session=True, preexec_fn=child_limits)
         deadline = time.monotonic() + 10

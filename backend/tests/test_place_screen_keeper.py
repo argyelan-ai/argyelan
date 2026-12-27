@@ -648,6 +648,7 @@ _FAKE_XVFB = r"""
 import os, socket, sys, time
 path = os.path.join(os.environ["FAKE_X11_DIR"], "X" + sys.argv[1].lstrip(":"))
 s = socket.socket(socket.AF_UNIX); s.bind(path); os.chmod(path, 0o777); s.listen(4)
+open(os.path.join(os.path.dirname(os.environ["FAKE_X11_DIR"]), "argv"), "w").write("\n".join(sys.argv[1:]))
 os.chmod(os.path.dirname(path), 0o1777)  # as the real one does (measured: drwxrwxrwt after its start)
 time.sleep(60)
 """
@@ -683,6 +684,12 @@ async def test_the_display_socket_is_only_for_screen(x11, monkeypatch):
             sock = os.path.join(x11_dir, "X1")
             assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600, "only its owner may connect"
             assert stat.S_IMODE(os.stat(x11_dir).st_mode) == 0o700
+            argv = Path(folder, "argv").read_text().split("\n")
+            # No shared memory: ffmpeg's x11grab would take a segment of mode
+            # 0777 in the IPC namespace the agent shares (measured)
+            assert "-extension" in argv and argv[argv.index("-extension") + 1] == "MIT-SHM"
+            for listen in ("tcp", "local"):
+                assert ["-nolisten", listen] in [argv[i:i + 2] for i in range(len(argv) - 1)]
         else:
             with pytest.raises(keeper_mod.CdpError) as got:
                 await screen._start_display()
