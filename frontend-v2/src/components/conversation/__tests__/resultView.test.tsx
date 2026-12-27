@@ -1,9 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import de from "../../../../messages/de.json";
 import en from "../../../../messages/en.json";
 import { FakeServer, answer, said, stamp, state, turn } from "@/lib/chatCore/__tests__/fakeServer";
 import { Refused, type Transport } from "@/lib/chatCore/transport";
+import type { EntryEvent } from "@/lib/chatCore/types";
 import type { ChatPlace } from "@/lib/chatCore/types";
 
 vi.unmock("next-intl");
@@ -39,7 +42,7 @@ vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>())
 const { NextIntlClientProvider } = await import("next-intl");
 const { ConversationView } = await import("../ConversationView");
 const { ResultView } = await import("../ResultView");
-const { closeComputer: closeResult } = await import("@/lib/chatCore/computerWindow");
+const { closeComputer: closeResult, forgetComputerViews } = await import("@/lib/chatCore/computerWindow");
 
 const PAGE = '<!doctype html><title>Weather</title><h1>13° on Thursday</h1><p>Dry until Friday.</p><script>parent.stolen = localStorage.getItem("mc_auth_token")</script>';
 const place = (more: Partial<ChatPlace> = {}): ChatPlace => ({ state: "paused", waiting: 0, full: null, working: null, disk: null, github: false, renewedAt: null, installing: null, ...more });
@@ -48,6 +51,7 @@ const blob = (text: string) => new Blob([text]);
 
 beforeEach(() => {
   closeResult();
+  forgetComputerViews();
   vi.useFakeTimers({ now: Date.parse(stamp(60)), shouldAdvanceTime: true });
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -117,6 +121,11 @@ describe("card B under the answer", () => {
 
       // One title, once: the page's own; the whole card is the way to it.
       expect(cards[0].querySelectorAll("[data-card-open]")).toHaveLength(1);
+      // The card clips its corners: its button's own ring would be cut off,
+      // so the button wears none and the card shows the ring while it has focus.
+      expect(cards[0].querySelector("[data-card-open]")!.className).toMatch(/(^|\s)ui-focus-none(\s|$)/);
+      expect(cards[0].querySelector("[data-card-open]")!.className).not.toMatch(/outline-none/);
+      expect(cards[0].className).toContain("has-[[data-card-open]:focus-visible]:outline-2");
       expect(cards[0].textContent!.match(/Weather/g)).toHaveLength(1);
       fireEvent.click(screen.getByRole("button", { name: words.result.openName.replace("{name}", "Weather") }));
       await tick();
@@ -227,4 +236,44 @@ describe("ResultView", () => {
       expect(document.querySelector("iframe")).not.toBeNull();
     });
   }
+});
+
+describe("a real recorded chat", () => {
+  // Recorded from the harness, not made up: the whole conversation of the
+  // recording the file changes are proven with. The recording wrote every folder
+  // under /workspace as <cwd>; here it is the files folder, as in a chat with a
+  // computer. Nothing else of it is touched.
+  const frames = (JSON.parse(readFileSync(join(__dirname, "../../../lib/chatCore/__fixtures__/recorded/31-what-tools-say-about-themselves.json"), "utf8").replaceAll("<cwd>", "/workspace/files")) as {
+    frames: { entry?: { key: string; ts: string; turn: string | null; event: EntryEvent } }[];
+  }).frames;
+
+  it("its write shows the card, the head button and the Result tab", async () => {
+    expect(frames.some((f) => f.entry?.event.kind === "tool" && (f.entry.event as { name?: string }).name === "write")).toBe(true);
+    server.state = state(1, { place: place() });
+    for (const f of frames) if (f.entry) server.write(f.entry.key, f.entry.event, { ts: f.entry.ts, turn: f.entry.turn });
+    files.bodies.set("new.txt", blob("a\nb\n"));
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+
+    const cards = document.querySelectorAll('[data-region="result-card"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveTextContent("new.txt");
+    const head = screen.getByTestId("computer-toggle");
+    expect(head).toHaveAccessibleName(en.conversation.computer.title);
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(head);
+    await tick();
+    await tick();
+    const panel = screen.getByRole("complementary", { name: en.conversation.computer.title });
+    expect(within(panel).getByRole("tab", { name: en.conversation.computer.result, selected: true })).toBeInTheDocument();
+    expect(within(panel).getByText("new.txt")).toBeInTheDocument();
+    // Closed and opened again: still the Result tab, on the same file.
+    fireEvent.click(head);
+    await tick();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    fireEvent.click(head);
+    await tick();
+    expect(within(screen.getByRole("complementary", { name: en.conversation.computer.title })).getByRole("tab", { name: en.conversation.computer.result, selected: true })).toBeInTheDocument();
+  });
 });

@@ -166,7 +166,7 @@ describe("ComputerWindow", () => {
     renderWindow({ isAdmin: false });
     const panel = await screen.findByRole("complementary", { name: en.conversation.computer.title });
     expect(within(panel).queryByText(en.conversation.computer.states.on)).toBeNull();
-    await userEvent.click(within(panel).getByTestId("computer-more"));
+    await userEvent.click(within(panel).getByRole("button", { name: en.conversation.computer.more }));
     const page = await screen.findByRole("dialog", { name: en.conversation.computer.title });
     expect(within(page).getByText(en.conversation.computer.states.on)).toBeInTheDocument();
     expect(within(page).queryByRole("switch")).toBeNull();
@@ -176,7 +176,7 @@ describe("ComputerWindow", () => {
     openComputer("c1", "screen");
     renderWindow({ isAdmin: true });
     const admin = await screen.findByRole("complementary", { name: en.conversation.computer.title });
-    await userEvent.click(within(admin).getByTestId("computer-more"));
+    await userEvent.click(within(admin).getByRole("button", { name: en.conversation.computer.more }));
     const adminPage = await screen.findByRole("dialog", { name: en.conversation.computer.title });
     expect(within(adminPage).getByRole("switch", { name: en.conversation.computer.github })).toBeInTheDocument();
   });
@@ -192,6 +192,7 @@ describe("ComputerWindow", () => {
       expect(within(dialog).getByRole("tab", { name: catalog.conversation.screen.tab })).toBeInTheDocument();
       expect(within(dialog).getByRole("tab", { name: catalog.conversation.computerFiles.title })).toBeInTheDocument();
       expect(within(dialog).getByText(catalog.conversation.screen.watching)).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: catalog.conversation.computer.more })).toHaveAttribute("title", catalog.conversation.computer.more);
     });
   }
 });
@@ -204,7 +205,10 @@ describe("the computer panel beside the chat", () => {
     renderWindow({ running: true });
     const panel = await screen.findByRole("complementary", { name: en.conversation.computer.title });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(within(panel).getByTestId("computer-more")).toBeInTheDocument();
+    // The ⋯ has its own name and tooltip: never the panel's (or the head button's) name.
+    const more = within(panel).getByRole("button", { name: en.conversation.computer.more });
+    expect(more).toHaveAttribute("title", en.conversation.computer.more);
+    expect(within(panel).queryByRole("button", { name: en.conversation.computer.title })).toBeNull();
     expect(within(panel).getByTestId("computer-fullscreen")).toBeEnabled();
     expect(within(panel).getByTestId("computer-resize-handle")).toHaveAttribute("role", "separator");
     await userEvent.click(within(panel).getByTestId("computer-close"));

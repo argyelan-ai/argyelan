@@ -7285,6 +7285,7 @@
     },
     "computer": {
       "title": "Computer dieses Chats",
+      "more": "Mehr zum Computer",
       "result": "Ergebnis",
       "resize": "Breite des Computer-Bereichs",
       "states": {

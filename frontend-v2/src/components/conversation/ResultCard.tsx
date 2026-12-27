@@ -155,17 +155,18 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
   const phone = usePhone();
   const shownNow = win?.tab === "result" && win.result?.path === main;
   return (
-    <div ref={ref} data-region="result-card" className="@container relative overflow-hidden rounded-lg hairline bg-ui-card transition-colors has-[[data-card-open]:hover]:bg-ui-muted">
+    <div ref={ref} data-region="result-card" className="@container relative overflow-hidden rounded-lg hairline bg-ui-card transition-colors has-[[data-card-open]:hover]:bg-ui-muted has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-ui-ring">
       {/* The whole card opens the main file: one button under everything, the
           rest lets the pointer through, only the changes and the other files
-          answer for themselves. */}
+          answer for themselves. The card clips its corners, so the button's
+          own ring would be cut off: the card wears it instead. */}
       <button
         type="button"
         data-card-open
         onClick={() => openResult(chatId, main)}
         aria-label={t("openName", { name: title })}
         aria-current={shownNow || undefined}
-        className="absolute inset-0 z-0 cursor-pointer rounded-lg outline-none"
+        className="ui-focus-none absolute inset-0 z-0 cursor-pointer rounded-lg"
       />
       <div aria-hidden className="pointer-events-none relative hairline-b">
         <StillArea path={main} still={still} title={title} />

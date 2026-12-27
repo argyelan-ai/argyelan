@@ -17,7 +17,7 @@
  * (`--eleven http://127.0.0.1:8098`), never to ElevenLabs.
  *
  * Chats: `weather-running`, `weather-done`, `result` and `result-long` (pages
- * the agent made), `playground` (a made-up agent
+ * the agent made), `rec-result` (a recording with a computer), `playground` (a made-up agent
  * answers; see `play`), `empty`, `long`, and every recorded conversation as
  * `rec-<name>`. `POST /__dev/<what>` causes trouble on purpose (see `dev`).
  */
@@ -520,6 +520,18 @@ function recorded(name) {
   }
 }
 
+/** A real recording in a chat with a computer: `<cwd>` (how the recording
+ *  writes any folder under /workspace) read as the files folder, so its write
+ *  lands there; nothing else of it is touched. */
+function recordedResult(id, name = "31-what-tools-say-about-themselves") {
+  const c = add(id, name);
+  c.setState({ place: { ...PLACE, state: "paused" } });
+  const frames = JSON.parse(readFileSync(join(RECORDED, `${name}.json`), "utf8").replaceAll("<cwd>", "/workspace/files")).frames;
+  for (const f of frames) if (f.entry) c.put(f.entry.key, f.entry.event, f.entry);
+  c.placeFiles = Object.fromEntries(frames.flatMap((f) => (f.entry?.event.name === "write" && f.entry.event.status === "done" ? [[f.entry.event.input.path, { body: f.entry.event.input.content, age: 1 }]] : [])));
+  return c;
+}
+
 function reset() {
   for (const set of screenSockets.values()) for (const conn of [...set]) closeScreen(conn, 1000);
   screenSockets.clear();
@@ -533,6 +545,7 @@ function reset() {
   weather("weather-done", { done: true });
   result("result");
   resultLong("result-long");
+  recordedResult("rec-result");
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });

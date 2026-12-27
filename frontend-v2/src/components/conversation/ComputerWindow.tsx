@@ -129,7 +129,7 @@ function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatP
       side="bottom"
       align="end"
       trigger={
-        <Button variant="ghost" size="icon-sm" aria-label={t("computer.title")} title={t("computer.title")} data-testid="computer-more">
+        <Button variant="ghost" size="icon-sm" aria-label={t("computer.more")} title={t("computer.more")} data-testid="computer-more">
           <IconDots aria-hidden stroke={STROKE} />
         </Button>
       }

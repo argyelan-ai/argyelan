@@ -173,7 +173,7 @@ async function openComputer() {
   const panel = await screen.findByRole("complementary", { name: "Computer of this chat" });
   expect(within(panel).getByRole("tab", { name: "Screen" })).toHaveAttribute("aria-selected", "true");
   // State, switches and Turn off live behind the panel's ⋯, not under the picture.
-  await userEvent.click(within(panel).getByTestId("computer-more"));
+  await userEvent.click(within(panel).getByRole("button", { name: en.conversation.computer.more }));
   return screen.findByRole("dialog", { name: "Computer of this chat" });
 }
 
@@ -268,7 +268,7 @@ describe("header menu without a computer", () => {
     const panel = await screen.findByRole("complementary", { name: "Computer of this chat" });
     await waitFor(() => expect(within(panel).getByText(en.conversation.computerFiles.empty)).toBeInTheDocument());
     await userEvent.click(within(panel).getByRole("tab", { name: "Screen" }));
-    await userEvent.click(within(panel).getByTestId("computer-more"));
+    await userEvent.click(within(panel).getByRole("button", { name: en.conversation.computer.more }));
     const page = await screen.findByRole("dialog", { name: "Computer of this chat" });
     expect(within(page).getByText("On")).toBeInTheDocument();
     expect(within(page).queryByRole("switch")).toBeNull();
