@@ -924,6 +924,10 @@ internal:
   # the signed, short-lived folder URL minted by
   # …/chats/{chat_id}/computer/view-url (routers/chat_result_view.py).
   - "endpoint:GET /api/v1/chat-view/{token}/{file_path}"
+  # ADR-124: the GitHub projects a chat can be started on, for the choice in a
+  # new chat. Behind CHAT_PROJECTS (default off); everything else of it hangs
+  # on the chat itself (/chat-record/chats/{chat_id}/project).
+  - "endpoint:GET /api/v1/chat-projects"
   - "table:chats"
   - "table:chat_sessions"
   - "table:chat_events"

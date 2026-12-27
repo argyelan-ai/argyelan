@@ -146,7 +146,7 @@ async def test_files_that_grow_when_laid_out_count_as_they_will_be(rig, monkeypa
                           ("100644", "blob", _blob(rig, body), b"f")))
     heeded = name == b".gitattributes"
     needs = 4096 + -(-(grown if heeded else 8000) // 4096) * 4096
-    monkeypatch.setattr(project_base, "MAX_BYTES", needs + 4096)  # the byte order mark's room
+    monkeypatch.setattr(project_base, "MAX_BYTES", needs + 4096)  # room for the BOM
     pid = await rig.place()
     await rig.manager.projects.bring(pid)
     assert (await row(pid)).copy_state == "ready"
