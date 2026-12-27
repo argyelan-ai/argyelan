@@ -59,6 +59,14 @@ const keyEvent = (key: string, extra: Partial<Parameters<typeof keyOf>[0]> = {})
 });
 
 describe("keyOf", () => {
+  it("a Mac's cmd keys do over there what they do here", () => {
+    const cmd = { metaKey: true };
+    expect(keyOf(keyEvent("ArrowLeft", cmd))).toEqual({ type: "key", key: "Home", mods: [] });
+    expect(keyOf(keyEvent("ArrowDown", { ...cmd, shiftKey: true }))).toEqual({ type: "key", key: "End", mods: ["ctrl", "shift"] });
+    expect(keyOf(keyEvent("Enter", cmd))).toEqual({ type: "key", key: "Enter", mods: ["ctrl"] });
+    expect(keyOf(keyEvent("Escape", cmd))).toBeNull();
+  });
+
   it("never sends a shortcut that opens the browser's own tools", () => {
     const both = { ctrlKey: true, shiftKey: true };
     for (const key of ["A", "C", "X"]) expect(keyOf(keyEvent(key, both))).toBeNull();

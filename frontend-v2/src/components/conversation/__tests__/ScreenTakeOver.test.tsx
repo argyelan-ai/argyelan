@@ -288,6 +288,13 @@ describe("ScreenTakeOver layer and keyboard", () => {
     keyboard();
     expect(field()).toHaveValue("abc");
 
+    // Another app for a moment: no line, no state, then back.
+    setScreen({ connection: "connecting", frame: null }).state = null;
+    rerender(view());
+    setScreen({ state: inControl });
+    rerender(view());
+    expect(field()).toHaveValue("abc");
+
     setScreen({ state: { control: "agent", screen: "live" } });
     rerender(view());
     setScreen({ state: inControl });

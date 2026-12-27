@@ -102,10 +102,12 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   }, []);
 
   useEffect(() => {
-    if (control === "you") return;
+    // No state yet says nothing: whoever fetches a code from another app
+    // comes back to the text they had typed.
+    if (!state || control === "you") return;
     setKeyboardOpen(false);
     setDraft("");
-  }, [control]);
+  }, [state, control]);
 
   useEffect(() => {
     if (!frame) setNatural(null); // a new picture has the size of the last one
@@ -342,7 +344,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
 
 function LiveScreen({ chatId, active, ...placed }: { chatId: string; active: boolean } & Placed) {
   const screen = useScreen(chatId, active);
-  return <ScreenSurface {...screen} {...placed} />;
+  return <ScreenSurface key={chatId} {...screen} {...placed} />; // a draft belongs to its chat
 }
 
 export function ScreenView(props: ScreenViewProps) {

@@ -117,6 +117,13 @@ const SHIFT_WITH_CTRL: ReadonlySet<string> = new Set([
 ]);
 const SHIFT_ALONE: ReadonlySet<string> = new Set([...SHIFT_WITH_CTRL, "Enter", "PageUp", "PageDown"]);
 
+const MAC_KEYS: Readonly<Record<string, { key: ScreenKeyName; mods: readonly ScreenMod[] }>> = {
+  ArrowLeft: { key: "Home", mods: [] },
+  ArrowRight: { key: "End", mods: [] },
+  ArrowUp: { key: "Home", mods: ["ctrl"] },
+  ArrowDown: { key: "End", mods: ["ctrl"] },
+};
+
 export function keyOf(event: KeyEventLike): ScreenKeyMessage | ScreenTextMessage | null {
   if (event.isComposing) return null;
   const key = event.key;
@@ -124,6 +131,13 @@ export function keyOf(event: KeyEventLike): ScreenKeyMessage | ScreenTextMessage
 
   if ((SPECIAL_KEYS as readonly string[]).includes(key)) {
     const mods: ScreenMod[] = [];
+    if (event.metaKey && !event.ctrlKey) {
+      // A Mac's own habits, in the words of the browser over there (Linux).
+      const there = MAC_KEYS[key];
+      if (there) return { type: "key", key: there.key, mods: event.shiftKey ? [...there.mods, "shift"] : [...there.mods] };
+      if (["Enter", "Backspace", "Delete"].includes(key)) return { type: "key", key: key as ScreenKeyName, mods: ["ctrl"] };
+      return null;
+    }
     if (event.ctrlKey) mods.push("ctrl");
     // Shift only where it selects, steps back or breaks a line: with Escape or
     // Delete it opens the browser's own tools, which the server refuses.
