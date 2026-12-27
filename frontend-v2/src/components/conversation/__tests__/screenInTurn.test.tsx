@@ -28,7 +28,10 @@ vi.mock("../usePlaceFiles", () => ({
 
 let server: FakeServer;
 let transport: Transport;
-vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>()), httpTransport: () => transport }));
+const clock = vi.hoisted(() => ({ off: 0 }));
+const who = vi.hoisted(() => ({ admin: true }));
+vi.mock("@/hooks/useIsAdmin", () => ({ useIsAdmin: () => who.admin }));
+vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>()), httpTransport: () => transport, serverNow: () => Date.now() + clock.off }));
 
 const { NextIntlClientProvider } = await import("next-intl");
 const { ConversationView } = await import("../ConversationView");
@@ -57,6 +60,8 @@ beforeEach(() => {
   server = new FakeServer();
   server.tellsState = true;
   transport = server.transport();
+  clock.off = 0;
+  who.admin = true;
   hook.calls.length = 0;
   hook.frame = "blob:live";
   hook.state = { screen: "live", reason: null, width: 1280, height: 720, page: null, control: null };
@@ -94,7 +99,7 @@ describe("the screen card in the running turn", () => {
   it("opens a socket only while the computer is on and a turn runs", async () => {
     server.state = state(1, { place: place({ state: "on" }) });
     server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
-    server.write("t", turn("ended", { message: "x" }), { turn: "T" });
+    server.write("t", turn("ended", { message: "x", ended_at: stamp(-600) }), { turn: "T" }); // long ago
     show();
     await tick();
     expect(hook.calls).toEqual([]);
@@ -110,6 +115,58 @@ describe("the screen card in the running turn", () => {
     show();
     await tick();
     expect(hook.calls).toEqual([]);
+  });
+
+  for (const locale of ["en", "de"] as const) {
+    it(`stays as a small row while the browser is open after the answer, ten minutes long (${locale})`, async () => {
+      const words = (locale === "de" ? de : en).conversation.screen;
+      server.state = state(1, { place: place({ state: "on" }) });
+      server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
+      server.write("t", turn("ended", { message: "x", ended_at: stamp(59) }), { turn: "T" });
+      show(locale);
+      await tick();
+      const row = screen.getByTestId("screen-rest");
+      expect(row).toHaveTextContent(words.rest);
+      expect(row).toHaveTextContent(words.restHint);
+      expect(row).toHaveAccessibleName(`${words.rest}${words.restHint}`);
+
+      await tick(10 * 60_000);
+      expect(screen.queryByTestId("screen-rest")).toBeNull();
+    });
+  }
+
+  it("goes also when the clock was set back a little meanwhile", async () => {
+    server.state = state(1, { place: place({ state: "on" }) });
+    server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
+    server.write("t", turn("ended", { message: "x", ended_at: stamp(59) }), { turn: "T" });
+    show();
+    await tick();
+    clock.off = -5_000; // the timer rings five seconds early by the server's clock
+    await tick(10 * 60_000);
+    expect(screen.getByTestId("screen-rest")).toBeInTheDocument();
+    await tick(6_000);
+    expect(screen.queryByTestId("screen-rest")).toBeNull();
+  });
+
+  it("offers a viewer to watch, not to take over", async () => {
+    who.admin = false;
+    server.state = state(1, { place: place({ state: "on" }) });
+    server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
+    server.write("t", turn("ended", { message: "x", ended_at: stamp(59) }), { turn: "T" });
+    show();
+    await tick();
+    expect(screen.getByTestId("screen-rest").textContent).toBe(`${en.conversation.screen.rest}${en.conversation.screen.restWatch}`);
+  });
+
+  it("counts the ten minutes with the server's clock, not the device's", async () => {
+    clock.off = -30 * 60_000; // the device is half an hour fast
+    vi.setSystemTime(Date.parse(stamp(60)) + 30 * 60_000);
+    server.state = state(1, { place: place({ state: "on" }) });
+    server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
+    server.write("t", turn("ended", { message: "x", ended_at: stamp(59) }), { turn: "T" });
+    show();
+    await tick();
+    expect(screen.getByTestId("screen-rest")).toBeInTheDocument();
   });
 
   it("stands after the steps and above the Working line", async () => {

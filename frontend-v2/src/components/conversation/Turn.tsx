@@ -257,7 +257,7 @@ export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen,
         );
       })}
       {!running && item.files.length ? <FilesCard files={item.files} /> : null}
-      {running ? screen : null}
+      {screen}
     </section>
   );
 });
