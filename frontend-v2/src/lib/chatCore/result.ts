@@ -148,30 +148,44 @@ export function markdownStill(md: string): PageStill {
   return { title: null, heading: clean(head?.replace(/^#+\s*/, ""), 80), text: clean(body, 160) };
 }
 
-/** What can ask for typed words: a field, a form, an editable spot. */
-const ASKS = "form, input:not([type=hidden]), textarea, select, [contenteditable]:not([contenteditable=false])";
-/** What can change the page after it is read, or lead to another one: then
- *  nobody can tell from the source whether a field will come. A template may
- *  be a declarative shadow root the parser does not attach (its field stays
- *  unseen); a base can send even a `#` link away; any element with a link
- *  (also an image map's area and an SVG link, in any namespace) leads on, but
- *  a style sheet's link does not. */
-const MOVES = "script, iframe, frame, object, embed, meta[http-equiv], template, base, [*|href]:not([href^='#']):not(link)";
+/** The only elements a page may have and still be known not to ask: words,
+ *  lists, tables and pictures. Anything else (a field, a form, a script, a
+ *  frame, an SVG, a template, a noscript the parser reads otherwise than the
+ *  frame, a style sheet's link, …) cannot be judged from the source. */
+const QUIET_ELEMENTS: ReadonlySet<string> = new Set(
+  ("html head body title style meta h1 h2 h3 h4 h5 h6 p br hr ul ol li dl dt dd blockquote pre code em strong b i u s small sub sup " +
+    "mark span div section article header footer main nav aside figure figcaption img picture source table thead tbody tfoot tr th " +
+    "td caption colgroup col a abbr time").split(" "),
+);
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+/** CSS that makes any element a field, or brings in more CSS; an escape could hide either. */
+const LOUD_CSS = /user-modify|@import|\\/i;
 
 /**
  * Whether a page may ask for typed words (where a person could be tempted to
- * enter a password), read with DOMParser like `pageStill`: nothing runs. A
- * field or form says yes; so does anything that can build or swap the page
- * (a script, an inline handler, a frame, a link to another page), because
- * then it cannot be known. Only a page that is plainly words and pictures
- * says no.
+ * enter a password), read with DOMParser like `pageStill`: nothing runs. An
+ * allow list, not a block list: it says no only when every element is a plain
+ * HTML one from `QUIET_ELEMENTS` (a link only to a place on the page, a meta
+ * that does not refresh, a style that makes nothing editable), and no
+ * attribute can act (no handler, no `javascript:`, no editable spot, no
+ * style that makes one). Everything else says yes: then it cannot be known.
  */
 export function pageMayAsk(html: string): boolean {
   if (typeof DOMParser === "undefined") return true;
   try {
     const doc = new DOMParser().parseFromString(html, "text/html");
-    if (doc.querySelector(ASKS) || doc.querySelector(MOVES)) return true;
-    return Array.from(doc.querySelectorAll("*")).some((el) => Array.from(el.attributes).some((a) => /^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)));
+    for (const el of Array.from(doc.querySelectorAll("*"))) {
+      const name = el.localName;
+      if (el.namespaceURI !== HTML_NS || !QUIET_ELEMENTS.has(name)) return true;
+      if (name === "meta" && el.hasAttribute("http-equiv")) return true;
+      if (name === "a" && el.hasAttribute("href") && !el.getAttribute("href")!.startsWith("#")) return true;
+      if (name === "style" && LOUD_CSS.test(el.textContent ?? "")) return true;
+      for (const at of Array.from(el.attributes)) {
+        if (/^on/i.test(at.name) || at.name === "contenteditable" || /^\s*javascript:/i.test(at.value)) return true;
+        if (at.name === "style" && LOUD_CSS.test(at.value)) return true;
+      }
+    }
+    return false;
   } catch {
     // Unreadable: nobody can say, so the line shows.
     return true;

@@ -389,6 +389,8 @@ describe("what the screen line says of a computer that is not awake", () => {
     { name: "off", place: { state: "off" }, says: "asleep", take: false },
     { name: "new", place: { state: "new" }, says: "asleep", take: false },
     { name: "off with a full disk", place: { state: "off", disk: "low" }, says: "off", take: false },
+    { name: "off with an unreadable disk", place: { state: "off", disk: "unknown" }, says: "off", take: false },
+    { name: "paused with an unreadable disk", place: { state: "paused", disk: "unknown" }, says: "off", take: false },
     { name: "failed", place: { state: "failed" }, says: "off", take: false },
     { name: "disabled", place: { state: "disabled" }, says: "off", take: false },
     { name: "gone", place: { state: "gone" }, says: "off", take: false },

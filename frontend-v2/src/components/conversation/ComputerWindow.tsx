@@ -124,8 +124,8 @@ export function useFocusReturn(open: boolean, root: React.RefObject<HTMLElement 
 /** The computer runs: there can be a browser to take over. */
 const awake = (place: ChatPlace) => place.state === "on" || place.state === "starting";
 /** The computer rests and the next message wakes it: not when it is broken,
- *  switched off, gone, or its disk has no room for it to start. */
-const asleep = (place: ChatPlace) => (place.state === "paused" || place.state === "off" || place.state === "new") && place.disk !== "low";
+ *  switched off, gone, or its disk is full or cannot be read (then none starts). */
+const asleep = (place: ChatPlace) => (place.state === "paused" || place.state === "off" || place.state === "new") && place.disk === null;
 
 function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatPlace; isAdmin: boolean }) {
   const t = useTranslations("conversation");

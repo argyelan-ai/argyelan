@@ -124,39 +124,43 @@ describe("a file the agent wrote whole", () => {
 });
 
 describe("pageMayAsk: whether a page could ask for a password", () => {
-  it("no for words and pictures, yes for a field, a form or an editable spot", () => {
-    expect(pageMayAsk("<!doctype html><title>W</title><style>h1{}</style><h1>13°</h1><p>Dry.</p><img src='a.png'><a href='#top'>up</a>")).toBe(false);
-    expect(pageMayAsk("<form><button>Go</button></form>")).toBe(true);
-    expect(pageMayAsk("<input type='password'>")).toBe(true);
-    expect(pageMayAsk("<input type='hidden'><p>x</p>")).toBe(false);
-    expect(pageMayAsk("<textarea></textarea>")).toBe(true);
-    expect(pageMayAsk("<div contenteditable>x</div>")).toBe(true);
+  // A plain page of words, a table, a picture, its own CSS and an in-page link.
+  const PLAIN = "<!doctype html><title>W</title><style>h1{color:red}</style><h1>13°</h1><p>Dry <em>today</em>.</p><img src='a.png'><a href='#top'>up</a><table><tr><td>1</td></tr></table>";
+
+  it("no for a plain page of words and pictures", () => {
+    expect(pageMayAsk(PLAIN)).toBe(false);
+    expect(pageMayAsk("<ul><li>a</li></ul><pre><code>x</code></pre><meta charset='utf-8'><a name='x'>y</a>")).toBe(false);
   });
 
-  it("yes when nobody can tell: a script, a handler, a frame, a link away, a refresh", () => {
-    expect(pageMayAsk("<p>x</p><script src='app.js'></script>")).toBe(true);
-    expect(pageMayAsk("<img src='x' onerror='1'>")).toBe(true);
-    expect(pageMayAsk("<iframe src='a.html'></iframe>")).toBe(true);
-    expect(pageMayAsk("<a href='login.html'>in</a>")).toBe(true);
-    expect(pageMayAsk("<a href='javascript:void 0'>in</a>")).toBe(true);
-    expect(pageMayAsk("<meta http-equiv='refresh' content='0;url=x'>")).toBe(true);
-  });
-
-  // Each of these hides a field or a way away from a look at the parsed page.
-  it("yes for a field in a declarative shadow root (the parser does not attach it)", () => {
-    expect(pageMayAsk('<div><template shadowrootmode="open"><input type="password"></template></div>')).toBe(true);
-  });
-  it("yes for a link of an image map", () => {
-    expect(pageMayAsk('<img src="m.png" usemap="#m"><map name="m"><area href="login.html"></map>')).toBe(true);
-  });
-  it("yes for an SVG link", () => {
-    expect(pageMayAsk('<svg><a xlink:href="login.html"><text>Go</text></a></svg>')).toBe(true);
-  });
-  it("yes for a base that sends even a # link away", () => {
-    expect(pageMayAsk('<base href="https://example.org/"><a href="#">c</a>')).toBe(true);
-  });
-  it("still no for its own style sheet and an in-page link", () => {
-    expect(pageMayAsk('<link rel="stylesheet" href="style.css"><h1>Hi</h1><a href="#top">up</a><svg><use href="#a"/></svg>')).toBe(false);
+  // Every known way past a look at the parsed page (two reviews), plus the
+  // plain fields. Each says yes.
+  const YES: [string, string][] = [
+    ["a password field", "<input type='password'>"],
+    ["a hidden field (a field all the same)", "<input type='hidden'><p>x</p>"],
+    ["a form", "<form><button>Go</button></form>"],
+    ["a text area", "<textarea></textarea>"],
+    ["an editable spot", "<div contenteditable>x</div>"],
+    ["a script", "<p>x</p><script src='app.js'></script>"],
+    ["an inline handler", "<img src='x' onerror='1'>"],
+    ["a frame", "<iframe src='a.html'></iframe>"],
+    ["a link to another page", "<a href='login.html'>in</a>"],
+    ["a javascript: link", "<a href='javascript:void 0'>in</a>"],
+    ["a refresh", "<meta http-equiv='refresh' content='0;url=x'>"],
+    ["a declarative shadow root (the parser does not attach it)", '<div><template shadowrootmode="open"><input type="password"></template></div>'],
+    ["an image map's link", '<img src="m.png" usemap="#m"><map name="m"><area href="login.html"></map>'],
+    ["an SVG link", '<svg><a xlink:href="login.html"><text>Go</text></a></svg>'],
+    ["a base that sends even a # link away", '<base href="https://example.org/"><a href="#">c</a>'],
+    ["a noscript the frame reads otherwise", '<noscript><p title="</noscript><input type=password>"></p></noscript>'],
+    ["an SVG animation that sets a link", '<svg><a><set attributeName="href" to="login.html"/><rect width="9" height="9"/></a></svg>'],
+    ["CSS that makes an element a field (attribute)", '<div style="-webkit-user-modify:read-write">x</div>'],
+    ["CSS that makes an element a field (sheet)", "<style>div{-webkit-user-modify:read-write}</style><div>x</div>"],
+    ["CSS hidden behind an escape", "<style>div{-webkit-user-\\2d modify:read-write}</style><div>x</div>"],
+    ["CSS brought in by @import", "<style>@import url(a.css);</style><p>x</p>"],
+    ["its own style sheet's link", '<link rel="stylesheet" href="style.css"><p>x</p>'],
+    ["any SVG", '<svg><use href="#a"/></svg>'],
+  ];
+  it.each(YES)("yes for %s", (_name, html) => {
+    expect(pageMayAsk(html)).toBe(true);
   });
 
   it("yes when the page cannot be read at all", () => {
