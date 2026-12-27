@@ -362,7 +362,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       {t("fullscreen")}
     </Button>
   );
-  const side = edge ? "px-8" : panel ? "px-4" : "px-3";
+  const side = edge ? "px-8" : "px-4"; // the phone strip starts at the chat's own 16 px edge
   const below = (
     <>
       {refusedMessage ? (

@@ -52,7 +52,7 @@ export function Tabs({ items, value, onValueChange, label, variant = "segment", 
             className={cn(
               "flex min-w-0 items-center justify-center gap-1.5 text-sm whitespace-nowrap text-ui-muted-foreground transition-colors hover:text-ui-foreground data-active:text-ui-foreground data-disabled:pointer-events-none data-disabled:opacity-50 touch:min-h-11 [&>svg]:size-4 [&>svg]:shrink-0",
               pill
-                ? "h-8 shrink-0 rounded-md px-2.5 data-active:bg-ui-muted"
+                ? "ui-ring-inset h-8 shrink-0 rounded-md px-2.5 data-active:bg-ui-muted"
                 : line
                 ? "relative h-9 rounded-sm px-1 after:absolute after:inset-x-0 after:bottom-0 after:h-px after:bg-ui-foreground after:opacity-0 data-active:after:opacity-100"
                 : "h-8 flex-auto rounded-md px-2 data-active:bg-ui-card touch:flex-col touch:gap-0.5 touch:py-1 touch:text-xs",

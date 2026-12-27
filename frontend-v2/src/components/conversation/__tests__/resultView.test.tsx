@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import de from "../../../../messages/de.json";
 import en from "../../../../messages/en.json";
@@ -42,7 +42,7 @@ vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>())
 const { NextIntlClientProvider } = await import("next-intl");
 const { ConversationView } = await import("../ConversationView");
 const { ResultView } = await import("../ResultView");
-const { closeComputer: closeResult, forgetComputerViews } = await import("@/lib/chatCore/computerWindow");
+const { closeComputer: closeResult, forgetComputerViews, openResult, useComputerWindow } = await import("@/lib/chatCore/computerWindow");
 
 const PAGE = '<!doctype html><title>Weather</title><h1>13° on Thursday</h1><p>Dry until Friday.</p><script>parent.stolen = localStorage.getItem("mc_auth_token")</script>';
 const place = (more: Partial<ChatPlace> = {}): ChatPlace => ({ state: "paused", waiting: 0, full: null, working: null, disk: null, github: false, renewedAt: null, installing: null, ...more });
@@ -215,8 +215,15 @@ describe("ResultView", () => {
     it(`says why a file cannot be shown (${locale})`, async () => {
       const words = (locale === "de" ? de : en).conversation.result.trouble;
       await view("gone.html", {}, locale);
-      expect(screen.getByText(words.gone)).toBeInTheDocument();
-      expect(screen.queryByRole("button")).toBeNull(); // nothing to switch or save
+      const result = (locale === "de" ? de : en).conversation.result;
+      // Quiet like the other notes of the panel, with the file's name and one way on.
+      expect(screen.getByText(words.gone)).not.toHaveClass("text-ui-foreground");
+      expect(screen.getByTestId("result-trouble-name")).toHaveTextContent("gone.html");
+      expect(screen.getAllByRole("button")).toHaveLength(1); // nothing to switch or save
+      act(() => openResult("c", "gone.html"));
+      const shown = renderHook(() => useComputerWindow("c"));
+      fireEvent.click(screen.getByRole("button", { name: result.toFiles }));
+      expect(shown.result.current?.tab).toBe("files");
       cleanup();
       files.bodies.set("big.txt", blob("x".repeat(2 * 1024 * 1024 + 1)));
       await view("big.txt", {}, locale);
@@ -225,10 +232,12 @@ describe("ResultView", () => {
       files.bodies.set("p.html", new Refused(404, "chat_gone"));
       await view("p.html", {}, locale);
       expect(screen.getByText(words.noAccess)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: result.toFiles })).toBeNull(); // no access: the files are closed too
       cleanup();
       files.bodies.set("p.html", new Error("offline"));
       await view("p.html", {}, locale);
       expect(screen.getByText(words.failed)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: result.toFiles })).toBeInTheDocument();
       files.bodies.set("p.html", blob(PAGE));
       fireEvent.click(screen.getByRole("button", { name: (locale === "de" ? de : en).conversation.result.retry }));
       await tick();

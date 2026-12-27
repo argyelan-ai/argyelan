@@ -7394,6 +7394,7 @@
       "downloadFailed": "Download failed",
       "loading": "Loading …",
       "retry": "Try again",
+      "toFiles": "Go to files",
       "noPreview": "This kind of file cannot be shown here. Download it to open it.",
       "pdfTitle": "PDF {name}",
       "kind": {

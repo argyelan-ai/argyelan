@@ -181,6 +181,9 @@
   outline-offset: 2px;
   border-radius: revert-layer;
 }
+/* A pill tab sits in a row that scrolls sideways and clips what lies outside
+   it: its ring goes inside the tab instead. */
+.ui-scope .ui-ring-inset:focus-visible { outline-offset: -2px; }
 .ui-scope.ui-focus-none:focus-visible,
 .ui-scope .ui-focus-none:focus-visible,
 .ui-scope .ui-focus-within input:focus-visible,

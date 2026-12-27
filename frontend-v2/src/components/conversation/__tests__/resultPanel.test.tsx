@@ -283,6 +283,10 @@ describe("the head's button opens and closes the computer", () => {
       expect(within(panel).getByRole("tab", { name: words.computer.result })).toHaveAttribute("aria-selected", "true");
       expect(within(panel).getByTestId("result-name")).toHaveTextContent("index.html");
       expect(button()).toHaveAttribute("aria-expanded", "true");
+      // Open shows as the filled sign only: no filled field beside the chosen tab.
+      expect(button()!.className).toContain("aria-expanded:bg-transparent");
+      // The chosen tab's ring goes inside: the row scrolls and would cut it off.
+      expect(within(panel).getByRole("tab", { name: words.computer.result }).className).toMatch(/(^|\s)ui-ring-inset(\s|$)/);
       // The browser is never started by it: the Screen tab is not chosen.
       expect(within(panel).queryByTestId("screen-picture")).toBeNull();
       fireEvent.click(button()!);

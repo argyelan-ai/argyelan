@@ -176,7 +176,8 @@ export interface ConversationViewProps {
 
 /** The same back as every page's (BackToOverview), as the round button of a
  *  chat. On a PC it stands there only while the computer panel has put the
- *  chat list aside (`toList`): then it is the way to the other chats. */
+ *  chat list aside (`toList`): then it is the way to the other chats, as quiet
+ *  and as large as the head's other buttons. */
 function Back({ onBack, toList }: { onBack?: () => void; toList?: boolean }) {
   const { waits, label } = useWaitingBack();
   return (
@@ -187,10 +188,10 @@ function Back({ onBack, toList }: { onBack?: () => void; toList?: boolean }) {
       title={toList ? label : undefined}
       data-testid={toList ? "chat-to-list" : undefined}
       {...(toList ? { render: <Link href={CHATS_HREF} />, nativeButton: false } : { onClick: onBack })}
-      className={cn("relative size-11 shrink-0 rounded-full hairline", !toList && "md:hidden")}
+      className={cn("relative size-11 shrink-0 rounded-full hairline md:-ml-2 md:mr-2 md:size-9 md:rounded-md md:border-0 md:bg-transparent md:text-ui-muted-foreground md:hover:bg-ui-muted md:hover:text-ui-foreground", !toList && "md:hidden")}
     >
       <IconChevronLeft aria-hidden className="size-5" stroke={STROKE} />
-      {waits ? <span data-testid="back-dot" aria-hidden className="absolute top-2 right-2 size-2 rounded-full bg-ui-warn" /> : null}
+      {waits ? <span data-testid="back-dot" aria-hidden className="absolute top-2 right-2 size-2 rounded-full bg-ui-warn md:top-1 md:right-1" /> : null}
     </Button>
   );
 }

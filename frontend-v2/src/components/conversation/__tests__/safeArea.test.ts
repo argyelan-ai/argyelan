@@ -52,7 +52,12 @@ describe("safe-area contract", () => {
     expect(header).not.toMatch(/(^| )hairline-b( |$)/); // no line under it on the phone
     expect(header).toContain("md:hairline-b md:h-12".split(" ")[0]); // the desktop line stays
     expect(header).toContain("md:h-12");
-    expect(view).toMatch(/size-11 shrink-0 rounded-full hairline", !toList && "md:hidden"/); // the back circle, 44; on a PC only while the list is aside
+    expect(view).toMatch(/size-11 shrink-0 rounded-full hairline md:[^"]*", !toList && "md:hidden"/); // the back circle, 44; on a PC only while the list is aside
+    // On a PC as large and quiet as the head's other buttons: 36, no circle line, room before the title.
+    const back = view.match(/"(relative size-11 shrink-0 rounded-full hairline [^"]*)"/)![1];
+    expect(back).toContain("md:size-9");
+    expect(back).toContain("md:border-0");
+    expect(back).toContain("md:mr-2");
   });
 
   it("gives the app shell the side insets of a landscape phone", () => {

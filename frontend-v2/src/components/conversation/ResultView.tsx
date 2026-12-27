@@ -31,6 +31,7 @@ import { CodeView } from "@/components/task/FilePreview";
 import { SandboxedFrame, buildPreviewDocument } from "@/components/task/HtmlPreview";
 import { SvgPreview, SVG_SOURCE_MAX_BYTES, SVG_HIGHLIGHT_MAX_BYTES } from "@/components/task/SvgPreview";
 import { computerRefusal, downloadPlaceFile, readPlaceFile, resultViewUrl } from "@/lib/chatCore/computer";
+import { openComputer } from "@/lib/chatCore/computerWindow";
 import { PICTURE_TYPES, extensionOf, nameOf, pageMayAsk, resultKind, type ResultKind } from "@/lib/chatCore/result";
 import { cn } from "@/lib/utils";
 import { Prose } from "./Prose";
@@ -178,8 +179,22 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
   else if (loaded.status === "trouble")
     body = (
       <Centered>
-        <p className="max-w-80 text-ui-foreground">{t(`trouble.${loaded.trouble}`)}</p>
-        {loaded.trouble === "failed" ? <Button onClick={() => setNonce((n) => n + 1)}>{t("retry")}</Button> : null}
+        <p className="max-w-80">{t(`trouble.${loaded.trouble}`)}</p>
+        {loaded.trouble === "tooLarge" ? null : (
+          <p data-testid="result-trouble-name" title={path} className="max-w-full truncate font-mono text-xs">
+            {name}
+          </p>
+        )}
+        {/* A way on where one helps: the file list shows what is there now. No
+            access to the chat means no access to its files either. */}
+        {loaded.trouble === "gone" || loaded.trouble === "failed" ? (
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {loaded.trouble === "failed" ? <Button onClick={() => setNonce((n) => n + 1)}>{t("retry")}</Button> : null}
+            <Button variant="ghost" size="sm" onClick={() => openComputer(chatId, "files")}>
+              {t("toFiles")}
+            </Button>
+          </div>
+        ) : null}
       </Centered>
     );
   else if (loaded.status === "blob")

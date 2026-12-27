@@ -28,7 +28,7 @@ export function ComputerToggle({ chatId, newest }: { chatId: string; /** The new
       title={t(open ? "hide" : "show")}
       data-testid="computer-toggle"
       onClick={() => toggleComputer(chatId, newest)}
-      className="size-11 shrink-0 rounded-full md:size-9 md:rounded-md"
+      className="size-11 shrink-0 rounded-full aria-expanded:bg-transparent aria-expanded:hover:bg-ui-muted md:size-9 md:rounded-md"
     >
       <Sign aria-hidden className="size-5" stroke={1.75} />
     </Button>

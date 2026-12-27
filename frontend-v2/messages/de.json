@@ -7394,6 +7394,7 @@
       "downloadFailed": "Herunterladen fehlgeschlagen",
       "loading": "Wird geladen …",
       "retry": "Nochmals versuchen",
+      "toFiles": "Zu den Dateien",
       "noPreview": "Diese Art Datei lässt sich hier nicht zeigen. Zum Öffnen herunterladen.",
       "pdfTitle": "PDF {name}",
       "kind": {
