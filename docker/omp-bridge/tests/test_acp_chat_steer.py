@@ -65,15 +65,11 @@ class Steered(FakeClient):
         self.outcomes = list(outcomes)
         self.on_steer = on_steer
         self.on_close = lambda: None
-        self.reports = None
         self.held: list[tuple[int, str]] = []
         self.model: list[str] = []
         self.is_open = True
         self.fails: Exception | None = None  # how the turn that runs ends
         self.folder: Path | None = None
-
-    def on_report(self, cb):
-        self.reports = cb
 
     def _options(self) -> list[dict]:
         mode = {"id": "mode", "category": "mode", "options": [{"value": "default"}, {"value": "plan"}]}
@@ -124,6 +120,8 @@ class Steered(FakeClient):
     def prompt(self, session_id, text, timeout=600.0):
         if not self.is_open:
             raise acp_client.ACPError(f"session/prompt failed: Resource not found: {session_id}")
+        if self.noted(text):
+            return acp_client.PromptResult(stopReason="end_turn")
         self.model.append(text)
         self.modes.append(self.settings["mode"])
         self._cancelled.clear()
@@ -671,6 +669,227 @@ def test_a_session_that_does_not_open_again_opens_in_a_new_process(tmp_path):
     assert sess.state()["sessionId"] == "sid-1"
     sess.close()
     assert (client.model, second.model) == (["Red."], ["Hello again."])
+
+
+# ── after a Stop the model knows of it ────────────────────────────────────
+
+
+def noted(client) -> list[int]:
+    """Behind how many messages the model was told of a Stop."""
+    return [n[0] for n in client.notes]
+
+
+@pytest.mark.parametrize("steered", [True, False])
+def test_the_model_hears_of_a_stop_before_the_next_message_and_once(tmp_path, steered):
+    """A real model did what was stopped, the steering message first: nothing
+    in its history says that the person had stopped it."""
+    sess, client = stopped_after(tmp_path, *(["Blue."] if steered else []))
+    assert sess.wait_idle(5)
+    assert client.notes == [], "not at the Stop: that would make it longer"
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    send(sess, "And again.", D)
+    assert sess.wait_idle(5)
+    assert noted(client) == [1] and client.model == ["Red.", "Hello again.", "And again."]
+    assert "called off" in client.notes[0][2]
+    # The person never sees it, nowhere.
+    assert "called off" not in sess.transcript_path.read_text()
+    assert "called off" not in json.dumps(lines(tmp_path, "entry") + lines(tmp_path, "message"))
+    sess.close()
+
+
+def test_the_open_steps_of_the_stopped_work_are_given_up_with_it(tmp_path):
+    """Else omp says "please continue working on these tasks" after the answer
+    to the next message (measured)."""
+    sess, client = stopped_after(tmp_path)
+    assert sess.wait_idle(5)
+    sess._set_commands([{"name": "todo"}, {"name": acp_chat.STOP_NOTE_COMMAND}])
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.dropped == 0 and noted(client) == [1] and client.model == ["Red.", "Hello again."]
+
+
+def test_no_note_where_nothing_was_stopped(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.notes == []
+
+
+@pytest.mark.parametrize("killed, told", [("No running background jobs to cancel.", False), ("Cancelled 1 background job.", True)])
+def test_a_stop_with_nothing_at_work_calls_nothing_off(tmp_path, killed, told):
+    """The answer is there. Then a Stop concerns what works in the background,
+    and where nothing does, what is done stays done."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    asked = {"/jobs kill all": killed, "/jobs": acp_chat._JOBS_NONE}
+    sess._jobs_command, real = "jobs", sess._ask_quietly
+    sess._ask_quietly = lambda c, sid, command: asked[command] if command in asked else real(c, sid, command)
+    sess._set_commands([{"name": n} for n in ("jobs", "todo", acp_chat.STOP_NOTE_COMMAND)])
+    sess.cancel()
+    assert sess.wait_idle(5)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert noted(client) == ([1] if told else []) and hasattr(client, "dropped") is told
+
+
+def test_a_stop_while_a_finished_answer_is_filed_calls_nothing_off(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    real = sess._judge_turn
+    sess._judge_turn = lambda *a, **k: (sess.cancel(), real(*a, **k))[1]
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._judge_turn = real
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.notes == [] and client.model == ["Five files, red.", "Hello again."]
+
+
+@pytest.mark.parametrize("confirmed, restart", [(True, False), (True, True), (False, True)])
+def test_the_model_is_told_that_all_has_ended_only_when_that_is_confirmed(tmp_path, confirmed, restart):
+    """Remembered with the Stop: after a restart nobody else knows it."""
+    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    sess._jobs_command = "jobs"
+    sess._end_background_jobs = lambda: None if confirmed else "a helper still runs"
+    sess._end_child = lambda: "it does not end"
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    sess.cancel()
+    assert sess.wait_idle(5)
+    assert sess.state()["lastStop"]["outcome"] == ("stopped" if confirmed else "incomplete")
+    if restart:
+        kill(sess)
+        client = Steered()
+        sess = start(tmp_path, client)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert ("have been ended" in client.notes[0][2]) is confirmed
+
+
+@pytest.mark.parametrize("failure, told", [(acp_client.ACPError("refused"), 2), (acp_client.ACPTimeout("no answer"), 1)])
+def test_a_message_that_did_not_reach_the_agent_did_not_tell_it_either(tmp_path, failure, told):
+    sess, client = stopped_after(tmp_path)
+    assert sess.wait_idle(5)
+    client.keeps_notes, client.fails = False, failure
+    for message_id, text in ((B, "First."), (C, "Second."), (D, "Third.")):
+        send(sess, text, message_id)
+        assert sess.wait_idle(5)
+    sess.close()
+    assert ["called off" in m for m in client.model[1:4]] == [True, told == 2, False]
+
+
+def test_an_agent_that_does_not_offer_our_command_is_not_given_it_as_words(tmp_path):
+    sess, client = stopped_after(tmp_path)
+    assert sess.wait_idle(5)
+    sess._set_commands([{"name": "usage"}])  # the extension did not load
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.notes == [] and client.model[1] == acp_chat.stop_note(False) + "\n\nHello again."
+
+
+@pytest.mark.parametrize("extension", [True, False])
+def test_a_second_stop_while_the_model_is_told_does_not_lose_the_first(tmp_path, extension):
+    """The message does not go out, so what stood in front of it did not either."""
+    sess, client = stopped_after(tmp_path)
+    assert sess.wait_idle(5)
+    client.keeps_notes, real = extension, sess._tell_stop
+
+    def tell(*args):
+        out, sess._tell_stop = real(*args), real
+        sess.cancel()
+        return out
+
+    sess._tell_stop = tell
+    send(sess, "First.", B)
+    assert sess.wait_idle(5)
+    assert client.model == ["Red."]
+    send(sess, "Second.", C)
+    assert sess.wait_idle(5)
+    send(sess, "Third.", D)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert len(client.notes) + sum("called off" in m for m in client.model) == 1
+    assert client.model[1].endswith("Second.") and client.model[2] == "Third."
+
+
+def test_each_stop_is_told(tmp_path):
+    sess, client = stopped_after(tmp_path)
+    assert sess.wait_idle(5)
+    client.turns = [{"chunks": ["two "], "block": True, "stopReason": "cancelled"}]
+    send(sess, "Green.", B)
+    assert wait_for(lambda: "".join(sess._full_text) == "two ")
+    sess.cancel()
+    assert sess.wait_idle(5)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert noted(client) == [1, 2] and len({n[1] for n in client.notes}) == 2
+
+
+@pytest.mark.parametrize("when", ["at once", "after the stop"])
+def test_the_note_outlives_the_daemon(tmp_path, when):
+    sess, client = stopped_after(tmp_path, "Blue.")
+    if when == "after the stop":
+        assert sess.wait_idle(5)
+    kill(sess)
+    later = Steered()
+    again = start(tmp_path, later)
+    send(again, "Hello again.", C)
+    assert again.wait_idle(5)
+    again.close()
+    assert noted(later) == [0] and later.model == ["Hello again."]
+    third = Steered()
+    last = start(tmp_path, third)
+    send(last, "And again.", D)
+    assert last.wait_idle(5)
+    last.close()
+    assert third.notes == []
+
+
+@pytest.mark.parametrize("why", ["no extension", "no answer"])
+def test_without_the_extension_it_stands_before_the_text(tmp_path, monkeypatch, why):
+    monkeypatch.setattr(acp_chat.ChatSession, "STOP_TOLD_S", 0.05)
+    sess, client = stopped_after(tmp_path)
+    client.keeps_notes, client.answers_notes = why != "no extension", False
+    assert sess.wait_idle(5)
+    send(sess, "/compact", B)  # behind the note it would be no command
+    assert sess.wait_idle(5)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    send(sess, "And again.", D)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.model[1] == "/compact" and client.model[3] == "And again."
+    assert client.model[2] == acp_chat.stop_note(False) + "\n\nHello again."
+    assert [x["data"]["text"] for x in lines(tmp_path, "entry") if x["key"] == f"msg:{C}"] == ["Hello again."]
+
+
+def test_a_new_conversation_knows_nothing_of_it(tmp_path):
+    sess, client = stopped_after(tmp_path)
+    assert sess.wait_idle(5)
+    assert sess.new_session()["ok"] and sess.wait_idle(5)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.notes == [] and client.model == ["Red.", "Hello again."]
+
+
+def test_no_surface_offers_the_command_behind_the_note(tmp_path):
+    client = Steered()
+    sess = start(tmp_path, client)
+    sess._set_commands([{"name": "compact"}, {"name": acp_chat.STOP_NOTE_COMMAND}])
+    assert [c["name"] for c in sess.state()["commands"]] == ["compact"]
+    sess.close()
 
 
 # ── what it says ──────────────────────────────────────────────────────────

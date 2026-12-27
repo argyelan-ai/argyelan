@@ -518,6 +518,46 @@ did not take it: then it is a message like any other and waits. Nothing of it is
 left with the harness, so no later turn takes it over, and "try again" gives it
 to the model once.
 
+**[O] After a Stop the model knows of it.** With the next message after every
+Stop of a person the model is told, once: everything asked before is called off,
+also the messages that steered; what ran in the background has been ended; go on
+with it only when the person asks for that. The conversation stays, so "continue"
+works. A Stop where nothing was at work calls nothing off. The adapter remembers
+the Stop on disk, and whether the end of all background work was confirmed, until
+the model has been told: a restart in between, a second Stop or a message that
+does not reach the agent loses nothing. The person never sees the note, and no record
+of the chat has it as their words.
+
+**[T]** Its history alone does not say it. Measured on the ACP harness (omp
+18.14.2) with a real local model, a job of five commands stopped in the second
+one, then "answer only with the word done":
+
+| | Before | With the note |
+|---|---:|---:|
+| steered, stopped, another message: nothing of the old work done | 0 of 10 | 16 of 16 (4 with a restart in between) |
+| stopped, another message: the same | 0 of 4 | 6 of 6 |
+| stopped, "continue": exactly the missing commands | not measured | 6 of 6 |
+| steered, stopped, the steering message once more: done once | not measured | 10 of 10 |
+
+What it took on that harness:
+
+- The note is a hidden message of our extension (`mc-stop-note`), stored in the
+  conversation where the Stop was. Given to the model as the harness gives such a
+  message (as a developer's), 3 of 6 still did the stopped message: it ran
+  together with the new one. So the extension shows the model a turn that is
+  over: the messages that steered it without the harness's "User interjection
+  during work: priority", also when steps came after them, the
+  note, a short answer to it, and then the new message alone. The stored
+  conversation is not changed.
+- The harness's own list of steps is given up with the work (`/todo drop`). Else
+  it tells the model after its answer to "please continue working on these tasks".
+- Without the extension, or while the harness works on something it began by
+  itself, the words stand in front of the next message on the wire.
+  That is weaker, and not measured with a real model.
+
+A message that steered and was not read is not in the model's conversation:
+"continue" does not bring it back, "try again" does.
+
 **[T] What dropping the session costs** (omp 18.14.2). Opened again, in the same
 process and under the same id, it keeps the conversation, the model and the
 thinking level. It has forgotten its mode, so nothing the adapter remembers as

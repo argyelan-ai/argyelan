@@ -143,6 +143,42 @@ handlers.message_end({ message: { role: "user", timestamp: 77 } }, ctx); // neve
   check("and it goes on afterwards; a long path is not cut inside a sign", reports().length === odd + 1 && reports().at(-1).path === "x".repeat(999));
   Date.now = real;
 }
+{ // a Stop is told to the model alone, where it stands in the conversation, once
+  const commands = {}, branch = [], sent = [];
+  const keep = (message) => { sent.push(message); setTimeout(() => branch.push({ type: "custom_message", ...message }), 10); };
+  const heard = {};
+  extension({ on: (name, fn) => { heard[name] = fn; }, registerCommand: (name, what) => { commands[name] = what; }, sendMessage: (message, how) => keep({ ...message, how }) });
+  const here = { sessionManager: { getSessionId: () => "s1", getBranch: () => branch } }, before = reports().length;
+  heard.agent_start({}, here);
+  check("without a note omp copies no conversation for us", !heard.context);
+  await commands["mc-stop-note"].handler("n-1 It is called off.", here);
+  await commands["mc-stop-note"].handler("n-1 It is called off.", here);
+  const [note] = sent;
+  check("a hidden message, stored and answered; asked again it is answered and not said twice", sent.length === 1 && note.display === false
+    && note.content === "It is called off." && note.details.id === "n-1" && note.how === undefined
+    && reports().slice(before).map((r) => `${r.type} ${r.id}`).join() === "stop_note n-1,stop_note n-1");
+  const task = { role: "user", content: "red" }, work = { role: "assistant", stopReason: "toolUse", content: [], model: "x" };
+  const old = { role: "user", content: "faster", steering: true }, result = { role: "toolResult", content: [] };
+  const steer = { role: "user", content: "blue", steering: true }, broke = { role: "assistant", stopReason: "aborted", errorMessage: "Interrupted by user", content: [], model: "x" };
+  const all = [task, old, work, result, steer, broke, { ...note, role: "custom", timestamp: 3 }, { role: "user", content: "next" }];
+  const { messages: read } = heard.context({ messages: all });
+  check("the model reads a turn that is over, and then the new message alone", read.map((m) => m.role).join()
+    === "user,user,assistant,toolResult,user,assistant,user,assistant,user" && read[6].content[0].text === "It is called off."
+    && read[7].stopReason === "stop" && read[7].model === "x" && !("errorMessage" in read[7]) && read[8] === all[7]);
+  check("what steered the stopped turn is no interjection any more, also before a later step", read[4].content === "blue"
+    && read[4].steering === undefined && read[1].steering === undefined && steer.steering === true);
+  const { messages: twice } = heard.context({ messages: [task, old, work, task, steer, { ...note, role: "custom" }] });
+  check("one that steered a turn before it stays as it was", twice[1] === old && twice[4].steering === undefined);
+  const later = {};
+  extension({ on: (name, fn) => { later[name] = fn; } });
+  later.agent_start({}, here);
+  check("also after omp has started anew", typeof later.context === "function");
+  await commands["mc-stop-note"].handler("n-2 Another.", { ...here, isIdle: () => false });
+  check("while omp works by itself it is not put into that work, and that is said", sent.length === 1 && reports().at(-1).id === null);
+  await commands["mc-stop-note"].handler("n-2 Another.", { ...here, isIdle: () => true });
+  await commands["mc-stop-note"].handler("", here);
+  check("the next Stop is another note, and no words are none", sent.length === 2 && reports().at(-1).id === "n-2");
+}
 const count = reports().length;
 process.env.MC_CHAT_REPORT_FD = "999";
 handlers.message_end({ message: user }, ctx);
