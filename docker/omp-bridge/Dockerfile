@@ -17,6 +17,10 @@ FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# agent must be uid/gid 999 (places.py PLACE_UID), fixed before apt-get so no
+# package (systemd-journal) takes 999 first.
+RUN groupadd -r -g 999 agent && useradd -r -u 999 -g 999 -s /bin/bash -m agent
+
 # ca-certificates floor = the eMudhra fix (Oct 2026: the intermediates' keys
 # leaked). The apt line below upgrades the package and the build FAILS below
 # this version — a stale base image can no longer ship the old bundle, and a
@@ -145,9 +149,6 @@ RUN curl -fsSL \
     && chmod +x /usr/local/bin/omp \
     && /usr/local/bin/omp --version
 LABEL mc.cli.name="omp" mc.cli.version="${OMP_VERSION}"
-
-# Non-root user (mirrors mc-agent-base).
-RUN groupadd -r agent && useradd -r -g agent -s /bin/bash -m agent
 
 # Office-format libs for document skills (pure-Python, ARM-neutral) — parity
 # with mc-agent-base so an omp agent can produce Word/Excel/PowerPoint.

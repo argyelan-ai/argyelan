@@ -75,7 +75,7 @@ SILENT_GAP_S = 300
 LIVE = ("running", "paused", "restarting")  # Docker's words for a container that is there
 STOP_WAIT_S = 10
 WATCH_S = 60
-PLACE_UID = 999  # the image's agent user (docker/omp-bridge/Dockerfile, measured)
+PLACE_UID = 999  # the image's agent user; docker/omp-bridge/Dockerfile fixes it, test_place_agent_number holds both together
 _RUNTIME_ENV_KEYS = ("OMP_CONTEXT_WINDOW", "OMP_MAX_TOKENS", "OMP_THINKING_BUDGET", "OMP_MODEL_INPUT")
 #: A place's container is ``PREFIX + <place id>``; the chat path builds it
 #: from this and the chat's ``place_id`` only (``chat_place``).
