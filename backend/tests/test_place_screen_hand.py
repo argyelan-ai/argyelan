@@ -620,6 +620,36 @@ async def test_tabs_a_person_opens_count_and_the_limit_holds(rig):
     assert rig.keeper.tab_count() == rig.keeper.max_tabs, "the one over the limit was closed again"
 
 
+@pytest.fixture(params=["its_only_tab", "one_of_two"])
+def agents_page_closed(request):
+    return request.param
+
+
+async def test_the_agent_finds_a_sane_browser_when_the_person_closed_its_page(rig, agents_page_closed):
+    """The person closes the agent's tab (or the window with it): the keeper
+    survives, a tab is always there, and after done the agent sees the tabs
+    that are left, with one in front."""
+    agents = rig.keeper.front
+    other = None
+    await rig.ask({"op": "take"})
+    if agents_page_closed == "one_of_two":
+        other = rig.fake.open_tab("https://example.org/the-persons")
+        await asyncio.sleep(0.02)
+    rig.fake.tabs.pop(agents)  # its close button, on the display
+    rig.fake._emit({"method": "Target.targetDestroyed", "params": {"targetId": agents}})
+    for _ in range(100):
+        if rig.keeper.tab_count() and rig.keeper.front not in (None, agents):
+            break
+        await asyncio.sleep(0.01)
+    assert (await rig.ask({"op": "state"}))["screen"] == "live"
+    await rig.ask({"op": "done"})
+    tabs = [t for t, i in rig.keeper.targets.items() if keeper_mod.is_tab(i)]
+    assert agents not in tabs and rig.keeper.front in tabs and len(tabs) == 1
+    if other is not None:
+        assert tabs == [other], "the person's tab is left as it is"
+    assert rig.keeper.door_state() == "open" and rig.keeper.person is False
+
+
 # ── give back: nothing stays pressed, no menu stays open ──────────────
 
 
