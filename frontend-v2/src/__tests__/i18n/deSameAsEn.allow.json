@@ -86,6 +86,8 @@
     "common.effortLevel.ultracode",
     "conversation.dictation.recogniser.elevenlabs",
     "conversation.question.optional",
+    "conversation.result.kind.pdf",
+    "conversation.result.pdfTitle",
     "conversation.step.ok",
     "conversation.step.tests",
     "conversation.untitled",

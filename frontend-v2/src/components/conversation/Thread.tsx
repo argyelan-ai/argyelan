@@ -7,6 +7,7 @@ import { Button } from "@/components/foundation/Button";
 import { Divider, Skeleton, Spinner } from "@/components/foundation/Indicators";
 import { ScrollAnchorContext } from "@/hooks/useScrollAnchor";
 import { isForThisView, placeAfter, waitingOf, type NoteItem } from "@/lib/chatCore/timeline";
+import { newestResults } from "@/lib/chatCore/result";
 import { isNamed, type ChatSession, type ChatSnapshot } from "@/lib/chatCore/session";
 import { LineButton } from "./LineButton";
 import { Foreign } from "./Foreign";
@@ -14,6 +15,8 @@ import { Guard } from "./Guard";
 import { LocalMessage, SentMessage, SignIn } from "./OperatorMessage";
 import { MayWrite, OtherViewLink, isAnswerable } from "./PermissionCard";
 import { freeField } from "./question";
+import { ChatId } from "./Picture";
+import { ResultDialog } from "./ResultDialog";
 import { NoteText } from "./StepRow";
 import { Turn } from "./Turn";
 import { waitsForRest } from "./useDraft";
@@ -67,6 +70,13 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen }: { s
       }) : timeline.items, shown);
   const newestAnswer = timeline.items.findLast((i) => i.type === "turn" && i.turn?.status !== "running" && i.answers.length > 0)?.key;
   const lastTurn = items.findLast((i) => "type" in i && i.type === "turn");
+  // Card B: each file of the chat's own folder under the newest turn that wrote it.
+  const chatId = useContext(ChatId);
+  const hasPlace = !!store.state?.place;
+  const results = useMemo(
+    () => (hasPlace ? newestResults(timeline.items.flatMap((i) => (i.type === "turn" && i.turn?.status !== "running" ? [{ key: i.key, files: i.files }] : []))) : null),
+    [hasPlace, timeline.items],
+  );
   const { box, content, atEnd, jumpToEnd, sent, isReading, anchor, keep } = useFollow(timeline.items.some((i) => i.type === "turn" && i.waiting.length > 0));
 
   // Who scrolls a card to its end wants to press there. If the way to the end gave its
@@ -146,7 +156,7 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen }: { s
         const runs = item.turn?.status === "running";
         // A helper can work on after its turn: its clock must stand still as well.
         const moves = runs || item.steps.some((s) => s.status === "running" || s.helpers?.some((h) => h.status === "running"));
-        return <Guard key={item.key} of={item} instead={part}><Turn item={item} frozen={moves && frozen} lost={runs && chat.rereading ? "signIn" : runs && chat.link.kind !== "ok" && chat.link.kind !== "back" ? (chat.link.kind === "lost" ? "connection" : "signIn") : null} stopping={!!chat.stopping?.split(" ").includes(item.turnId ?? "")} stopOpen={!!chat.stopOpen?.split(" ").includes(item.turnId ?? "")} silent={runs && silent} away={mine ? away : null} isReading={isReading} onAnswer={session.answer} fieldQuestion={item.waiting.some((w) => w.key === fieldQuestion) ? fieldQuestion : null} latest={item.key === newestAnswer} screen={item.key === lastTurn?.key ? screen : undefined} /></Guard>;
+        return <Guard key={item.key} of={item} instead={part}><Turn item={item} frozen={moves && frozen} lost={runs && chat.rereading ? "signIn" : runs && chat.link.kind !== "ok" && chat.link.kind !== "back" ? (chat.link.kind === "lost" ? "connection" : "signIn") : null} stopping={!!chat.stopping?.split(" ").includes(item.turnId ?? "")} stopOpen={!!chat.stopOpen?.split(" ").includes(item.turnId ?? "")} silent={runs && silent} away={mine ? away : null} isReading={isReading} onAnswer={session.answer} fieldQuestion={item.waiting.some((w) => w.key === fieldQuestion) ? fieldQuestion : null} latest={item.key === newestAnswer} screen={item.key === lastTurn?.key ? screen : undefined} results={results?.get(item.key)} /></Guard>;
       }
       const divider = away?.firstKey === item.key ? <Divider>{away.label}</Divider> : null;
       if (item.type === "note") return <Fragment key={item.key}>{divider}<Guard of={item} instead={part}>{"code" in item.note && item.note.code === "no_record" ? <Foreign origin="none" text={item.note.text} /> : item.note.kind === "message" ? <Foreign origin={item.note.origin} text={item.note.text} cut={item.waits?.cut} waits={item.waits?.state} differs={item.note.differs} withdrawn={item.note.withdrawn}><TakeBack item={item} onTakeBack={session.retract} /></Foreign> : <p className="text-sm text-ui-muted-foreground wrap-anywhere"><NoteText note={item.note} /></p>}</Guard></Fragment>;
@@ -168,6 +178,7 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen }: { s
           ) : null}
           <ScrollAnchorContext.Provider value={anchor}><Grown.Provider value={keep}>{body}</Grown.Provider></ScrollAnchorContext.Provider>
         </div>
+        {chatId && hasPlace ? <ResultDialog chatId={chatId} /> : null}
       </div>
       {atEnd && !holdsRoom ? null : (
         // Its own row under the conversation, not on top of it: it can never

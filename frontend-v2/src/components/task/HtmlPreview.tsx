@@ -122,7 +122,9 @@
  *    never read MC's answers (opaque origin, no CORS for it).
  *
  * Shared by every FilePreview caller (task deliverables, folder deliverables,
- * the workspace tab, the Files page), so the boundary is the same everywhere.
+ * the workspace tab, the Files page) and the chat's result view
+ * (`components/conversation/ResultView.tsx`, which mints its folder URL from
+ * `routers/chat_result_view.py`), so the boundary is the same everywhere.
  */
 import {
   useEffect,
@@ -282,7 +284,9 @@ type FrameSource = { kind: "minting" } | { kind: "url"; url: string } | { kind: 
 /** The page a frame shows: its source and document (both kept by identity). */
 type FramePage = { source: FrameSource; doc: string };
 
-function SandboxedFrame({ doc, title, folderUrl }: { doc: string; title: string; folderUrl?: FolderUrl }) {
+/** The running page: the sandboxed frame and MC's error hint below it. Fills
+ *  the positioned box it is put in. Also the chat's `ResultView`. */
+export function SandboxedFrame({ doc, title, folderUrl }: { doc: string; title: string; folderUrl?: FolderUrl }) {
   const t = useTranslations("filePreview.html");
   const wantsFolder = folderUrl !== undefined;
   const [source, setSource] = useState<FrameSource>(wantsFolder ? { kind: "minting" } : { kind: "srcdoc" });

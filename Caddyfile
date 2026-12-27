@@ -11,12 +11,14 @@
 # header on EventSource/WebSocket, so stream URLs carry a short-lived,
 # single-use `?ticket=` (older clients: the login JWT as `?token=`). The HTML
 # preview's folder view carries its signed token as a path segment:
-# /api/v1/deliverable-view/<token>/… (and so in the Referer of the page's own
-# requests). Caddy writes the request URI and headers into its log lines —
+# /api/v1/deliverable-view/<token>/… and /api/v1/chat-view/<token>/… (a
+# chat's result page) — and so in the Referer of the page's own
+# requests. Caddy writes the request URI and headers into its log lines —
 # every time a client hangs up mid-answer ("aborting with incomplete
 # response": a media player after its first GET, a preview closed while it
 # loads) — so the default logger masks all of them: the segment after
-# /deliverable-view/, the token by its own shape (dv1.<claims>.<signature>,
+# /deliverable-view/ or /chat-view/, the token by its own shape
+# (dv1.<claims>.<signature> or cv1.…,
 # e.g. inside another URL's query) and the three query parameters. One
 # `regexp` per field, because a field takes only one filter (this Caddy has
 # no `multiple`). It covers the error log and any access log that is not
@@ -27,8 +29,8 @@
 		output stderr
 		format filter {
 			wrap json
-			request>uri regexp "(/deliverable-view/)[^/?]+|dv1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|([?&](?:token|ticket|access_token)=)[^&]*" "${1}${2}REDACTED"
-			request>headers>Referer regexp "(/deliverable-view/)[^/?]+|dv1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|([?&](?:token|ticket|access_token)=)[^&]*" "${1}${2}REDACTED"
+			request>uri regexp "(/(?:deliverable|chat)-view/)[^/?]+|[dc]v1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|([?&](?:token|ticket|access_token)=)[^&]*" "${1}${2}REDACTED"
+			request>headers>Referer regexp "(/(?:deliverable|chat)-view/)[^/?]+|[dc]v1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|([?&](?:token|ticket|access_token)=)[^&]*" "${1}${2}REDACTED"
 		}
 	}
 }

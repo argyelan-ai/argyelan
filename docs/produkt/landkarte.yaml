@@ -920,6 +920,10 @@ internal:
   # archive, pin, resume plan), plus agent-token twins of pin + resume
   # (/agent/me/chats/…) for the harness side — no harness drives them yet.
   - "endpoint:* /api/v1/chat-record/*"
+  # A page from a chat's files folder in the result view's sandbox frame:
+  # the signed, short-lived folder URL minted by
+  # …/chats/{chat_id}/computer/view-url (routers/chat_result_view.py).
+  - "endpoint:GET /api/v1/chat-view/{token}/{file_path}"
   - "table:chats"
   - "table:chat_sessions"
   - "table:chat_events"

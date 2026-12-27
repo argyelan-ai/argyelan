@@ -437,6 +437,35 @@ so no character of a name can break the header.
 - **404** `file_unknown`: no such file, a folder, a link, a pipe or device, or a name that leaves the folder
   (`..`, an absolute path, an empty part). `path` is URL-decoded before it is checked.
 
+### `POST /computer/view-url` — a page of the files folder in the sandbox
+
+`{"path": "site/index.html"}`: an HTML file of the chat's own files folder. Answers a signed URL under which that
+page and the files next to it (its CSS, scripts, pictures, below its folder) can be loaded into a sandboxed frame.
+Same right to see as `GET /computer/files` (a viewer too). Never starts or enters the computer: a sleeping
+computer is fine. Backend: `backend/app/routers/chat_result_view.py`, shared parts in
+`backend/app/services/page_view.py` (also used by `routers/deliverable_view.py`).
+
+- **200** `{"url": "/api/v1/chat-view/cv1.…/index.html", "expires_in": 600}`.
+- **404** `file_unknown`: no such regular file, a link anywhere on the way, a hidden name, or a path that leaves
+  the folder.
+- **422** `bad_request`: not an HTML file, or a body other than `{"path": <string>}`.
+- the refusals of `GET /computer/files` (`chat_gone`, `no_computer`, …).
+
+### `GET /api/v1/chat-view/{token}/{file_path}`
+
+Serves the minted page and its siblings. The token carries the person (and their token version), the chat, the
+place and the page's folder; it lives 600 s and allows 600 requests. While it lives, every request checks again
+(cached 10 s) that the person may still see the chat and that the chat still has that place — a logout, a
+deactivated person or a lost right ends it at once. Files are opened from `/` with `O_NOFOLLOW` at every step:
+no link, folder link, pipe, device or hidden name is served, and an encoded `..` stays refused.
+
+- **200/206** the bytes. Every answer has `Content-Security-Policy: sandbox allow-scripts; …` (no
+  `allow-same-origin`: the page runs in an opaque origin and cannot read the app's storage or cookies;
+  `connect-src 'none'`, `form-action 'none'`), `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Cache-Control: private, no-store`. An HTML page gets the preview guard script first.
+- **403** a bad, expired or foreign token, or access gone; **404** an unknown file; **405** any method but GET;
+  **429** the request budget is used up. The token is redacted from backend and Caddy logs.
+
 ### `WS /computer/screen?ticket=…` — watching the computer's screen
 
 A WebSocket for watching the screen of the chat's own computer: what its browser shows, while the agent works in it,

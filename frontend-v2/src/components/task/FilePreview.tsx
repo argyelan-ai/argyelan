@@ -236,10 +236,11 @@ function CodePreview({ fileUrl, path }: { fileUrl: string; path: string }) {
 
 /** `highlight={false}` shows the text plain ("text" skips the highlighter):
  *  about two elements per line instead of several per token. */
-function CodeView({ text, path, highlight = true }: { text: string; path: string; highlight?: boolean }) {
+export function CodeView({ text, path, highlight = true, fill = false }: { text: string; path: string; highlight?: boolean; fill?: boolean }) {
   const lang = highlight ? langForExt(getExtension(path)) : "text";
+  // `fill`: as tall as the box it is put in (the chat's result view), else at most 400 px.
   return (
-    <div style={{ maxHeight: 400, overflow: "auto", borderRadius: 6 }}>
+    <div style={fill ? { height: "100%", overflow: "auto" } : { maxHeight: 400, overflow: "auto", borderRadius: 6 }}>
       <SyntaxHighlighter
         language={lang}
         style={atomOneDark}
@@ -247,7 +248,7 @@ function CodeView({ text, path, highlight = true }: { text: string; path: string
         // colours are built for it (ADR-087).
         // No ligatures: a code font would draw "<!--" or "=>" as one arrow
         // glyph, and code must show exactly what is typed (round-1 t4 N1).
-        customStyle={{ margin: 0, fontSize: 12, background: C.codeBg, padding: "12px 16px", fontVariantLigatures: "none" }}
+        customStyle={{ margin: 0, fontSize: 12, background: C.codeBg, padding: "12px 16px", fontVariantLigatures: "none", ...(fill ? { minHeight: "100%" } : {}) }}
         codeTagProps={{ style: { fontVariantLigatures: "none" } }}
         showLineNumbers
         lineNumberStyle={{ color: C.codeDim, minWidth: "2.5em" }}

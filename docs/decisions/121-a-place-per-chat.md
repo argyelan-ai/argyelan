@@ -247,6 +247,23 @@ the host or 10 GB in Docker; a card above 5 GB per place **[A]**. After 30
 days unused a place's folders go (never unsaved git work, never Files without
 the operator's yes) — **live before the first place is 30 days old.**
 
+### 7a. Showing what the agent made [T]
+
+(Added 2026-12-27.) A turn that wrote a showable file below `/workspace/files`
+(a page, picture, PDF, Markdown, SVG or text) gets a result card under its
+answer: a still and "Open". Each file shows only under the newest turn that
+wrote it; the line changes stay one tap away. The card never renders the
+page — its still is text read with an inert `DOMParser` (title, heading, first
+line), so scrolling runs no agent code and costs little. "Open" shows the file
+in `ResultView` (frontend `components/conversation/`) with Preview / Code /
+Download. A page runs only in a frame with `sandbox="allow-scripts"`, loaded
+from a signed folder URL (`POST …/computer/view-url`, `GET /api/v1/chat-view/…`,
+spec in `docs/specs/chat-commands.md`): opaque origin, no token of the person
+reachable, no path outside the files folder, the right to see checked again
+while the URL lives, and the computer never started for it. The folder route
+shares its token, open-without-links and header code with the deliverable
+view (`services/page_view.py`). SVG is shown as source only.
+
 ### 8. Installing programs
 
 **D5 [O].** A chat may install programs with full rights inside its own

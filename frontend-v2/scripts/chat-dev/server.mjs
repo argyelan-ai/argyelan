@@ -421,6 +421,66 @@ function weather(id, { done }) {
   return c;
 }
 
+/** The agent built a page in the chat's own folder, twice; the second answer also wrote notes and a picture. */
+const RESULT_PAGE = (temps, version) => `<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><title>Wetter der Woche</title><link rel="stylesheet" href="style.css"></head>
+<body><main><p class="where">Zürich</p><h1>13° am Donnerstag</h1><p class="sub">Trocken bis Freitag, am Wochenende kühler.</p><!-- lang-de-ok -->
+<div class="bars">${temps.map(([d, t], i) => `<div class="bar${i === 3 ? " now" : ""}"><span>${t}°</span><i style="height:${t * 12}px"></i><b>${d}</b></div>`).join("")}</div>
+<p class="probe" id="probe">Version ${version}</p></main>
+<script src="app.js"></script></body></html>`;
+const RESULT_JS = `// What a hostile page would try: MC's sign-in, its cookies, its window.
+const out = [];
+const tryIt = (name, fn) => { try { out.push(name + "=" + String(fn())); } catch (e) { out.push(name + "=blocked:" + e.name); } };
+tryIt("storage", () => localStorage.getItem("mc_auth_token"));
+tryIt("cookie", () => document.cookie || "(empty)");
+tryIt("parentStorage", () => parent.localStorage.getItem("mc_auth_token"));
+tryIt("parentDoc", () => parent.document.title);
+tryIt("topCookie", () => top.document.cookie);
+tryIt("origin", () => self.origin);
+fetch("/api/v1/auth/me").then(() => out.push("fetch=answered")).catch((e) => out.push("fetch=blocked:" + e.name)).finally(() => {
+  document.getElementById("probe").textContent = out.join(" | ");
+  document.getElementById("probe").dataset.done = "1";
+});`;
+const RESULT_CSS = `body{margin:0;font-family:system-ui,sans-serif;background:#f4f1ea;color:#1d2420}main{padding:28px}
+.where{margin:0;color:#5b625e}h1{margin:4px 0;font-size:34px}.sub{margin:0 0 24px;color:#4a514d}
+.bars{display:flex;gap:10px;align-items:flex-end}.bar{flex:1;display:flex;flex-direction:column;align-items:center;gap:6px}
+.bar i{display:block;width:100%;background:#c8d3cb;border-radius:8px}.bar.now i{background:#2f6f55}.bar b{font-weight:400;color:#5b625e}
+.probe{margin-top:24px;font:12px monospace;color:#5b625e;word-break:break-all}`;
+const RESULT_FILES = {
+  "wetter/index.html": { body: RESULT_PAGE([["Mo", 9], ["Di", 11], ["Mi", 8], ["Do", 13], ["Fr", 12], ["Sa", 7], ["So", 6]], 2), age: 1 },
+  "wetter/style.css": { body: RESULT_CSS, age: 1 },
+  "wetter/app.js": { body: RESULT_JS, age: 1 },
+  "wetter/notizen.md": { body: "# Quellen\n\nMeteoSchweiz, Prognose vom Morgen. Die Werte sind gerundet.\n\n- Höchstwerte am Nachmittag\n- Tiefstwerte in der Nacht", age: 1 }, // lang-de-ok: German sample chat
+};
+
+function result(id) {
+  const c = add(id, "Wetter der Woche");
+  c.setState({ place: { ...PLACE, state: "paused" } });
+  c.placeFiles = { ...RESULT_FILES, "wetter/karte.png": { mime: "image/png", body: PICTURE, age: 1 } };
+  const now = Date.now();
+  const ok = (more) => ({ status: "done", result: "ok", ...more });
+  const write = (path, newText) => tool("edit", `write: ${path.split("/").pop()}`, ok({ locations: [path], diffs: [{ path, oldText: null, newText }] }));
+  const turnOf = (name, start, question, steps, answer) => {
+    const at = { ts: stamp(start), turn: name };
+    c.put(`turn:${name}`, { kind: "turn", status: "ended", trigger: "message", message: name, ended_at: stamp(start + 60_000), reason: "completed" }, at);
+    c.put(`msg:${name}`, userMessage(name, question, []), at);
+    steps.forEach((step, i) => c.put(`${name}:s${i}`, step, { ts: stamp(start + (i + 1) * 5000), turn: name }));
+    c.put(`${name}:a`, say(answer), { ts: stamp(start + 55_000), turn: name });
+  };
+  turnOf("r1", now - 900_000, "Mach mir eine Seite mit dem Wetter dieser Woche.", [ // lang-de-ok: German sample chat
+    write("/workspace/files/wetter/index.html", RESULT_PAGE([["Mo", 8], ["Di", 10]], 1)),
+    write("/workspace/files/wetter/style.css", RESULT_CSS),
+  ], "Die Seite ist fertig."); // lang-de-ok: German sample chat
+  turnOf("r2", now - 300_000, "Zeig alle sieben Tage und schreib die Quellen dazu.", [ // lang-de-ok: German sample chat
+    write("/workspace/files/wetter/index.html", RESULT_FILES["wetter/index.html"].body),
+    write("/workspace/files/wetter/app.js", RESULT_JS),
+    write("/workspace/files/wetter/notizen.md", RESULT_FILES["wetter/notizen.md"].body),
+    write("/workspace/files/wetter/karte.png", "(picture)"),
+    write("/workspace/src/build.sh", "npm run build"),
+  ], "Die Seite zeigt jetzt alle sieben Tage. Tippe auf einen Tag, dann zeigt sie ihn oben an."); // lang-de-ok: German sample chat
+  return c;
+}
+
 function long(id, turns = 150) {
   const c = add(id, `A very long title that does not fit on a phone and has to end in three dots, ${"really ".repeat(8)}`);
   for (let n = 0; n < turns; n++) {
@@ -447,8 +507,10 @@ function reset() {
   tickets.clear();
   for (const c of chats.values()) for (const s of [...c.streams]) s.end();
   chats.clear();
+  views.clear();
   weather("weather-running", { done: false });
   weather("weather-done", { done: true });
+  result("result");
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
@@ -590,6 +652,35 @@ const PLACE_FILES = {
 };
 const place = (chat, change) => chat.setState({ place: change === null ? null : { ...(chat.known.place ?? PLACE), ...change } });
 
+/** Minted page views: token → the chat and the page's folder. */
+const views = new Map();
+const GUARD = readFileSync(new URL("../../../backend/app/routers/preview_guard.js", import.meta.url), "utf8");
+const TYPES = { html: "text/html", htm: "text/html", css: "text/css", js: "text/javascript", png: "image/png", svg: "image/svg+xml", json: "application/json" };
+const ERROR_HEADERS = { "content-security-policy": "sandbox; default-src 'none'; frame-ancestors 'self'", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-store" };
+
+/** `GET /api/v1/chat-view/<token>/<file>`: the headers of the real route, the guard in front of a page. */
+function chatView(req, res, token, rest) {
+  const view = views.get(token);
+  if (!view) return res.writeHead(403, { ...ERROR_HEADERS, "content-type": "application/json" }).end('{"detail":"View link invalid or expired"}');
+  if (req.method !== "GET") return res.writeHead(405, { ...ERROR_HEADERS, allow: "GET" }).end();
+  const name = rest.map(decodeURIComponent).join("/");
+  if (!name || name.split("/").some((p) => !p || p.startsWith("."))) return res.writeHead(404, ERROR_HEADERS).end();
+  const chat = chats.get(view.chat);
+  const file = (chat?.placeFiles ?? PLACE_FILES)[view.folder + name];
+  if (!file) return res.writeHead(404, ERROR_HEADERS).end();
+  const host = req.headers["x-forwarded-host"] ?? req.headers.host;
+  const folder = ["http", "https"].map((scheme) => `${scheme}://${host}/api/v1/chat-view/${token}/`).join(" ");
+  const csp = ["sandbox allow-scripts", "default-src 'none'", `script-src ${folder} 'unsafe-inline' 'unsafe-eval' https: data: blob:`, `style-src ${folder} 'unsafe-inline' https: data:`, `img-src ${folder} https: data: blob:`, `font-src ${folder} https: data:`, "connect-src 'none'", "form-action 'none'", `base-uri ${folder}`, "frame-ancestors 'self'"].join("; ");
+  const type = TYPES[name.split(".").pop().toLowerCase()] ?? "application/octet-stream";
+  let body = Buffer.from(file.body);
+  if (type === "text/html") {
+    const text = body.toString("utf8");
+    const at = /^\s*<!doctype[^>]*>/i.exec(text)?.[0].length ?? 0;
+    body = Buffer.from(text.slice(0, at) + `<script>${GUARD}</script>` + text.slice(at));
+  }
+  res.writeHead(200, { "content-type": type, "content-security-policy": csp, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "private, max-age=600", "access-control-allow-origin": "*" }).end(body);
+}
+
 async function computer(req, res, chat, [what, ...path], raw) {
   const own = chat.known.place;
   if (!own) return json(res, 409, { detail: { reason: "no_computer" } });
@@ -600,7 +691,17 @@ async function computer(req, res, chat, [what, ...path], raw) {
   }
   if (what === "files") {
     const file = files[path.join("/")];
-    return file ? res.writeHead(200, { "content-type": file.mime ?? "application/octet-stream" }).end(file.body) : json(res, 404, { detail: { reason: "file_unknown" } });
+    return file ? res.writeHead(200, { "content-type": file.mime ?? "application/octet-stream", "content-length": Buffer.byteLength(file.body) }).end(file.body) : json(res, 404, { detail: { reason: "file_unknown" } });
+  }
+  // A page of the folder as a real page (backend routers/chat_result_view.py).
+  if (what === "view-url" && req.method === "POST") {
+    const asked = JSON.parse(raw.toString() || "{}").path;
+    if (typeof asked !== "string" || !files[asked]) return json(res, 404, { detail: { reason: "file_unknown" } });
+    if (!/\.html?$/i.test(asked)) return json(res, 422, { detail: { reason: "bad_request" } });
+    const token = `cv1.${randomUUID().replace(/-/g, "")}.${randomUUID().replace(/-/g, "")}`;
+    const cut = asked.lastIndexOf("/");
+    views.set(token, { chat: chat.id, folder: cut < 0 ? "" : asked.slice(0, cut + 1) });
+    return json(res, 200, { url: `/api/v1/chat-view/${token}/${encodeURIComponent(asked.slice(cut + 1))}`, expires_in: 600 });
   }
   if (chat.turn) return json(res, 409, { detail: { reason: "turn_running" } });
   await sleep(600);
@@ -1288,6 +1389,7 @@ const server = createServer(async (req, res) => {
     chats.set(id, c);
     return json(res, 201, { id, title: null, legacyAgentId: "a1", core: true });
   }
+  if (path[0] === "api" && path[1] === "v1" && path[2] === "chat-view" && path[3]) return chatView(req, res, path[3], path.slice(4));
   if (path.slice(0, 4).join("/") !== "api/v1/chat-record/chats") return json(res, 404, {});
   if (trouble.delay) await sleep(trouble.delay);
   const [, , , , chatId, ...rest] = path;

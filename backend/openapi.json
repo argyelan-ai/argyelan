@@ -2892,6 +2892,15 @@
         ]
       }
     },
+    "/api/v1/chat-record/chats/{chat_id}/computer/view-url": {
+      "post": {
+        "operationId": "mint_result_view_url_api_v1_chat_record_chats__chat_id__computer_view_url_post",
+        "summary": "Mint Result View Url",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
     "/api/v1/chat-record/chats/{chat_id}/effort": {
       "post": {
         "operationId": "set_effort_api_v1_chat_record_chats__chat_id__effort_post",
@@ -3139,6 +3148,15 @@
         "summary": "Search Record",
         "tags": [
           "chat-record"
+        ]
+      }
+    },
+    "/api/v1/chat-view/{token}/{file_path}": {
+      "get": {
+        "operationId": "serve_result_view_api_v1_chat_view__token___file_path__get",
+        "summary": "Serve Result View",
+        "tags": [
+          "chat-result-view"
         ]
       }
     },
