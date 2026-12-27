@@ -708,15 +708,16 @@ class ChatSession:
                 harness_alive=self._client_alive, steers_in=self._steers_in_record)
 
         #: Messages that steer the running turn, in the order they were sent:
-        #: {"id", "text", "at", "phase", "tries", "session"}. `waits`: not
-        #: given to the agent yet, `sent`: it was asked, `open`: nobody knows
-        #: whether it has it, `arrived`: it has it.
+        #: {"id", "text", "context", "at", "phase", "tries", "session"}.
+        #: `waits`: not given to the agent yet, `sent`: it was asked, `open`:
+        #: nobody knows whether it has it, `arrived`: it has it.
         self._steers: list[dict] = []
         self._steer_moved = threading.Condition(self._lock)
         self._steerer = False  # a thread gives them to the agent
         self._prompt_out = False  # the agent has our prompt and has not answered it
-        #: Until the turn's job is over the worker sees to what was not taken.
-        self._steer_turn = False
+        #: The agent has dropped the session (`_unload_session`): it is opened
+        #: again before anything else runs. By `session`, or its `process`.
+        self._unloaded: Optional[str] = None
         self._can_steer = False  # as the agent's program says
 
         self._full_text: list[str] = []
@@ -1409,11 +1410,12 @@ class ChatSession:
         wanted = self._model if self._model_resolver is None else (self._resolve_selector() or self._model)
         client._command = acp_model.launch_command(command, wanted)
 
-    def _connect(self, persisted: dict) -> None:
+    def _connect(self, persisted: dict, opened: Any = None) -> None:
+        """`opened`: a client that has the session `persisted` names open."""
         with self._lock:
             self._try_began, self._asked_for = time.monotonic(), False
         try:
-            client = self._new_client()
+            client = opened or self._new_client()
         except Exception as exc:
             if self._client is not None or not (persisted.get("sessionId") and persisted.get("transcript")) \
                     or _find_transcript(persisted["transcript"]) is None:
@@ -1446,7 +1448,7 @@ class ChatSession:
                 # says nothing about it (measured, omp 18.14.2).
                 cut = self._memory_is_cut(stored_id)
                 try:
-                    loaded = self._load_session(client, stored_id)
+                    loaded = opened or self._load_session(client, stored_id)
                     if loaded is not client:
                         with self._lock:
                             self._client = client = loaded
@@ -2476,8 +2478,8 @@ class ChatSession:
             repeat = self._repeat_locked(message_id, text) or self.ended_on_its_way(message_id, text)
             if repeat is not None:
                 return repeat
-            if steer and self._may_steer_locked(origin, message_id):
-                answer, job = self._steer_locked(text, message_id), None
+            if steer and self._may_steer_locked(text, origin, message_id):
+                answer, job = self._steer_locked(text, message_id, _context_of(context)), None
             else:
                 answer, job = self._take_prompt_locked(text, mode, origin, context, message_id)
             row = self._deliveries.get(message_id) if message_id is not None else None
@@ -2526,25 +2528,28 @@ class ChatSession:
             said["state"] = acp_chat_delivery.STEERING
         return said
 
-    def _may_steer_locked(self, origin: Optional[str], message_id: Optional[str]) -> bool:
-        """Only a person's words, and only into that person's own turn. Never
-        past a message that waits: that one was sent first. While the agent
-        asks something a message waits as ever, because one that steers would
-        end the question (measured, omp 18.14.2). Caller holds `_lock`."""
+    def _may_steer_locked(self, text: str, origin: Optional[str], message_id: Optional[str]) -> bool:
+        """Only a person's words, and only into that person's own turn. Only
+        plain ones (`steers_as_words`). Never past a message that waits: that
+        one was sent first. While the agent asks something a message waits as
+        ever, because one that steers would end the question (measured, omp
+        18.14.2). Caller holds `_lock`."""
         current = self._current or {}
         return self._can_steer and self._journal is not None and message_id is not None and not self._closed \
             and origin == ORIGIN_OPERATOR and self._busy and current.get("kind") == "prompt" \
             and current.get("origin") == ORIGIN_OPERATOR and not self._queue and not self._hold_queue_locked() \
             and not self._stop_requested and not self._stop_is_over and not self._elicitations \
-            and sum(s["phase"] != "arrived" for s in self._steers) < MAX_QUEUE
+            and steers_as_words(text) and sum(s["phase"] != "arrived" for s in self._steers) < MAX_QUEUE
 
-    def _steer_locked(self, text: str, message_id: str) -> dict:
+    def _steer_locked(self, text: str, message_id: str, context: Optional[str]) -> dict:
         refused = self._accept_locked(message_id, text)
         if refused is not None:
             return refused
         self._journal_do("message_accepted", message_id, text, origin=ORIGIN_OPERATOR,
                          attempt=self._attempt(message_id), steering=True)
-        self._steers.append({"id": message_id, "text": text, "at": _now_iso(), "phase": "waits", "tries": 0})
+        # The turn that runs has the context already; a turn of its own needs it.
+        self._steers.append({"id": message_id, "text": text, "context": context, "at": _now_iso(),
+                             "phase": "waits", "tries": 0})
         self._begin_steering_locked()
         return {"ok": True, "steering": True}
 
@@ -2580,14 +2585,19 @@ class ChatSession:
                     self._steers_wait_locked()
                 return False
             steer.update(phase="sent", tries=steer["tries"] + 1, session=sid)
+        took: Optional[bool] = None
         try:
-            took: Optional[bool] = client.steer(sid, steer["text"], timeout=self.STEER_ANSWER_S)
+            took = client.steer(sid, steer["text"], timeout=self.STEER_ANSWER_S)
+        except acp_client.ACPRefused as exc:
+            logger.warning("message %s does not steer: %s", steer["id"], exc)
+            took, steer["tries"] = False, self.STEER_TRIES
         except Exception as exc:  # noqa: BLE001 — nobody knows; the agent's record will tell
             logger.warning("message %s: not known whether it arrived: %s", steer["id"], exc)
-            took = None
         with self._lock:
             if self._closed:
                 return False
+            if steer["phase"] != "sent":
+                return True  # the end of its turn did not wait for this, and has decided
             if took:
                 self._steer_arrived_locked(steer)
             elif took is None:
@@ -2596,11 +2606,8 @@ class ChatSession:
                 self._deliveries.steer_refused(steer["id"])
                 steer["phase"] = "waits"
             self._steer_moved.notify_all()
-            if took is False and self._steer_turn:
+            if took is False and steer["tries"] < self.STEER_TRIES:
                 self._steer_moved.wait_for(lambda: not self._prompt_out, self.STEER_AGAIN_S)
-            elif took is False:
-                self._steers_wait_locked()  # the end of its turn did not wait for this
-                self._go_on_locked()
         return True
 
     def _steer_arrived_locked(self, steer: dict) -> None:
@@ -2617,15 +2624,11 @@ class ChatSession:
             return
         self._steers = [s for s in self._steers if s["phase"] != "waits"]
         jobs = [{"id": uuid.uuid4().hex[:12], **self._journal_accepted(
-            _job("prompt", s["text"], ORIGIN_OPERATOR, message_id=s["id"]), True), "at": s["at"]} for s in back]
+            _job("prompt", s["text"], ORIGIN_OPERATOR, context=s["context"], message_id=s["id"]), True), "at": s["at"]}
+            for s in back]
         self._queue[:0] = jobs
         if self._stop_requested or self._held_by_stop:
             self._held_jobs |= {j["id"] for j in jobs}
-
-    def _go_on_locked(self) -> None:
-        """Begin what waits, when nothing runs and no Stop holds it."""
-        if not (self._busy or self._closed or not self._queue or self._held_by_stop or self._outage or self._hold_queue_locked()):
-            self._spawn(self._claim_locked(self._queue.pop(0)))
 
     def _steers_in_record(self, session: str, steers: list[dict]) -> list[Optional[bool]]:
         """What the agent's own record says of them (`acp_chat_delivery.steers_in`).
@@ -2639,33 +2642,81 @@ class ChatSession:
         return acp_chat_delivery.steers_in(lines or [], [
             {"at": s["at"], "digest": s.get("digest") or acp_chat_delivery.digest_of(s["text"].strip())} for s in steers])
 
-    def _settle_steers(self, gone: bool) -> None:
+    def _settle_steers(self, gone: bool, stopped: bool = False) -> None:
         """At the end of a turn: what became of the messages that steered it.
-        `gone`: the agent's process has ended, so its record is final. While
-        it lives, a message that is not there may still come."""
+        None of them may be left with the agent: it keeps one it has not read,
+        also over a Stop, and gives it to the model with whatever is sent next
+        (measured, omp 18.14.2). It has no word for taking one back, so then it
+        has to drop the session, and what its record says is final. `gone`:
+        its process has ended, which is the same. `stopped`: by a person."""
         with self._lock:
-            mine = [s for s in self._steers if s["phase"] in ("open", "arrived")]
+            mine = [s for s in self._steers if s["phase"] != "waits"]
             if self._closed or not mine:
                 return
-            known: dict[str, Optional[bool]] = {}
-            if gone or any(s["phase"] == "open" for s in mine):
-                asked = [r for r in self._deliveries.open_steers() if any(s["id"] == r["id"] for s in mine)]
-                known = dict(zip([r["id"] for r in asked],
-                                 self._steers_in_record(mine[0]["session"], [r["steer"] for r in asked])))
+            known, read = self._known_steers_locked(mine)
+        dropped = not gone and any(s["id"] not in read for s in mine)
+        if dropped:
+            self._unload_session()
+        with self._lock:
+            if self._closed:
+                return
+            if dropped:
+                known, read = self._known_steers_locked(mine)
             for steer in mine:
-                if steer["phase"] == "open" and known.get(steer["id"]) is not None:
+                if steer["phase"] == "arrived":
+                    continue
+                if steer["id"] in read:
                     self._steer_arrived_locked(steer)
-            answered = self._journal_do("steers_ended", {m: bool(k) for m, k in known.items()} if gone else None) or {}
+                elif dropped:
+                    # The agent never said that it has it, and has it no more:
+                    # a message like any other.
+                    self._deliveries.steer_refused(steer["id"])
+                    steer["phase"] = "waits"
+            mine = [s for s in mine if s["phase"] != "waits"]
+            # Read, and then its answer was stopped: over, like the message
+            # that began the turn.
+            over = read if stopped else frozenset()
+            answered = self._journal_do("steers_ended", {m: bool(k) for m, k in known.items()} if gone or dropped else None,
+                                        over=over) or {}
             for steer in mine:
-                if steer["phase"] == "open" and not gone:
-                    continue  # nobody knows yet
                 self._steers.remove(steer)
-                if gone and known.get(steer["id"]) is None:
+                if gone and steer["id"] not in read:
                     self._deliveries.steer_lost(steer["id"])
-                    if steer["phase"] == "open":
+                    if steer["phase"] != "arrived":
                         self._journal_do("message_dropped", steer["id"], "lost", acp_chat_delivery.RESTARTED)
+                elif steer["id"] in over and not answered.get(steer["id"]):
+                    self._deliveries.finish(steer["id"], acp_chat_delivery.CANCELLED)
                 else:
                     self._deliveries.finish(steer["id"], _steer_reason(answered.get(steer["id"])))
+
+    def _known_steers_locked(self, steers: list[dict]) -> tuple[dict[str, Optional[bool]], frozenset[str]]:
+        """What the agent's record says of them, and which the model was given:
+        by that record, or by the report of it, which can be the first."""
+        asked = [r for r in self._deliveries.open_steers() if any(s["id"] == r["id"] for s in steers)]
+        known = dict(zip([r["id"] for r in asked],
+                         self._steers_in_record(steers[0]["session"], [r["steer"] for r in asked])))
+        reported = self._journal_do("steers_read") or ()
+        return known, frozenset(s["id"] for s in steers if known.get(s["id"]) is not None or s["id"] in reported)
+
+    #: So long the agent has to drop a session (4 to 10 ms, measured).
+    UNLOAD_S = 5.0
+
+    def _unload_session(self) -> None:
+        """The agent forgets everything of this session that is not in its
+        record. It is opened again when the turn has been said to be over
+        (`_work`): that takes some 40 ms, a new process four times as long."""
+        client, sid = self._client, self._session_id
+        try:
+            if getattr(client, "can_close", False) is not True:
+                raise acp_client.ACPError("it cannot close a session")
+            client.close_session(sid, timeout=self.UNLOAD_S)
+            self._unloaded = "session"
+        except Exception as exc:  # noqa: BLE001 — then everything of it goes
+            logger.warning("session %s is not dropped (%s) — ending the agent's process", sid, exc)
+            problem = self._end_child()
+            if problem is not None:
+                logger.error("the agent's process has not ended: %s", problem)
+            self._unloaded = "process"
 
     def _settle_left_steers(self) -> None:
         """The same for those of a daemon before this one; the journal has
@@ -3639,6 +3690,9 @@ class ChatSession:
                 logger.exception("chat job %s failed", job.get("kind"))
                 self._journal_do("turn_ended", "error", code="job_failed", by="adapter")
             try:
+                self._settle_steers(gone=not self._client_alive())  # nothing, but after a job that broke
+                if self._unloaded and not self._closed:
+                    self._restart_child()
                 self._between_jobs()
             except Exception:  # noqa: BLE001 — same rule as a job
                 logger.exception("chat: between jobs failed")
@@ -3653,7 +3707,6 @@ class ChatSession:
                 self._journal_do("stop_settled", None if self._jobs_command is None else True)
             with self._lock:
                 closed = self._closed
-                self._steer_turn = False
                 if not closed:
                     self._steers_wait_locked()
                 waits = bool((outcome or {}).get("waits")) and not closed
@@ -4127,7 +4180,8 @@ class ChatSession:
         outcome: dict = {"code": None, "detail": "", "usage": usage, "stopReason": stop_reason}
 
         def end_turn() -> None:
-            self._settle_steers(gone=not alive or bool((stop or {}).get("ended")))
+            self._settle_steers(gone=not alive or bool((stop or {}).get("ended")),
+                                stopped=stop is not None and not time_is_up or stop_reason == "cancelled")
             self._journal_turn_ended(outcome, result, stop)
 
         if not alive and not restart_failed:
@@ -4249,7 +4303,7 @@ class ChatSession:
                 # "not sent" (ADR-117 §5.2). Not writable: the turn fails and
                 # the message stays undelivered.
                 self._deliveries.handed_over(message_id)
-            self._prompt_out = self._steer_turn = True
+            self._prompt_out = True
             self._begin_steering_locked()
         try:
             result = self._prompt_when_free(client, sid, _model_text(text, context))
@@ -4327,11 +4381,13 @@ class ChatSession:
         next message, or the next setting, tries the SAME session again. A
         failed start of a process never ends a conversation."""
         self._expire_elicitations()
-        try:
-            self._client.close()
-        except Exception:  # noqa: BLE001
-            pass
-        self._settle_steers(gone=True)
+        opened, self._unloaded = self._opened_again() if self._unloaded == "session" else None, None
+        if opened is None:
+            try:
+                self._client.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._settle_steers(gone=True)
         self._to_open = self._to_open or {
             "sessionId": self._session_id,
             "transcript": str(self.transcript_path) if self.transcript_path else "",
@@ -4339,7 +4395,7 @@ class ChatSession:
         }
         self._session_id = None
         try:
-            self._connect(dict(self._to_open))
+            self._connect(dict(self._to_open), opened)
         except Exception as exc:  # noqa: BLE001 — a failed respawn stays visible
             logger.error("child restart failed: %s", exc)
             if self._opening is not None and self._opening["over"]:
@@ -4352,6 +4408,20 @@ class ChatSession:
         self._to_open = None
         self._opens_again()
         return True
+
+    def _opened_again(self) -> Any:
+        """The client, when its living process has opened the session it had
+        dropped. None: a new process has to."""
+        client = self._client
+        if not self._client_alive():
+            return None
+        try:
+            with self._muted_replay():
+                self._reopen(client, self._session_id)
+            return client
+        except Exception as exc:  # noqa: BLE001 — a new process says what is wrong
+            logger.warning("the session does not open again in its process: %s", exc)
+            return None
 
     def _opens_again(self) -> None:
         """Said before anything runs: no reader sees a message at work in a
@@ -5092,6 +5162,20 @@ def _ended_reason(outcome: Optional[dict]) -> str:
         return str(outcome["code"])
     return acp_chat_delivery.CANCELLED if outcome.get("stopReason") == "cancelled" \
         else acp_chat_delivery.ANSWERED
+
+
+#: What omp reads in a prompt as more than words (18.14.2): a command (also
+#: with blanks before it), a skill anywhere, a file it reads along (`@name`),
+#: a model it is to ask (`^name`). In a message that steers it does none of it
+#: or refuses it. The composer has the same rule (`frontend-v2`,
+#: `lib/chatCore/steers.ts`), and both read the same examples in their tests.
+_MORE_THAN_WORDS = re.compile(
+    r"""\A[\s\ufeff]*/|(?:\A|[\s\ufeff])(?:/skill:|\^)[^\s\ufeff]|(?:\A|[\s\ufeff(\[{<"'`])@[^\s\ufeff@]""")
+
+
+def steers_as_words(text: str) -> bool:
+    """The message means the same, whether it steers or begins a turn."""
+    return _MORE_THAN_WORDS.search(text) is None
 
 
 def _steer_reason(answered: Optional[bool]) -> str:

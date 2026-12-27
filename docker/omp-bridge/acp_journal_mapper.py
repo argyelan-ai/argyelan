@@ -37,7 +37,7 @@ import logging
 import re
 import uuid
 from collections import OrderedDict, deque
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Collection, Optional
 
 import acp_chat_events as wire
 import chat_journal
@@ -366,17 +366,26 @@ class JournalMapper:
             "role": "user", "origin": steer["origin"], "message": steer["id"], **self._text(steer["text"].strip()),
             "steered": True, **more}, ts=steer["place"])
 
-    def steers_ended(self, known: Optional[dict] = None) -> dict:
+    def steers_read(self) -> list:
+        """Of the turn's messages those the model was given, as reported."""
+        turn = self.prompt or self._ended
+        return [s["id"] for s in turn["steers"] if s["taken"]] if turn is not None else []
+
+    def steers_ended(self, known: Optional[dict] = None, over: Collection[str] = ()) -> dict:
         """The turn is at its end: which of its messages the agent has done
         anything after. The others say so in the chat. ``known``: what the
-        agent's own record says, by id."""
+        agent's own record says, by id. ``over``: a Stop ended their answer,
+        so there is nothing to say but that."""
         turn = self.prompt or self._ended
         out = {}
         for steer in turn["steers"] if turn is not None else []:
             if (known or {}).get(steer["id"], steer["answered"]) or steer.get("told"):
                 out[steer["id"]] = not steer.get("told")
                 continue
-            steer["told"], out[steer["id"]] = True, False
+            out[steer["id"]] = False
+            if steer["id"] in over:
+                continue
+            steer["told"] = True
             self._write_steer(turn, steer, unanswered=True)
         return out
 

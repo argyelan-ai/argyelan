@@ -27,7 +27,8 @@ import chat_journal  # noqa: E402
 from acp_journal_mapper import JournalMapper  # noqa: E402
 from test_acp_chat import SESSION_RESULT, FakeClient, make_session, read_lines, user_texts  # noqa: E402
 from test_acp_chat_interrupted import prompts, wait_for  # noqa: E402
-from test_acp_chat_journal import kill, lines, start  # noqa: E402
+from test_acp_chat_journal import kill, lines  # noqa: E402
+from test_acp_chat_journal import start as start_with_journal  # noqa: E402
 
 RECORDED = HERE / "fixtures" / "steering"
 A, B, C, D = ("m-1", "m-2", "m-3", "m-4")
@@ -39,31 +40,97 @@ def recorded(name: str) -> list[dict]:
 
 
 class Steered(FakeClient):
-    """`outcomes`: what each `_session/steering` answers, True / False / an
-    exception; the last one stays. `on_steer`: runs inside the call."""
+    """Keeps what steers as omp 18.14.2 does (measured): in a queue of its own
+    until the model takes its next step. A Stop leaves it there, and then the
+    model gets it with the next prompt, behind it. Only dropping the session
+    (`session/close`) or the end of the process empties it.
 
-    def __init__(self, *, outcomes=(True,), on_steer=None, can=True, **kw):
+    `outcomes`: what each `_session/steering` answers, True / False / an
+    exception; the last one stays. `on_steer`: runs inside the call. `model`:
+    all the model was given, in its order. `folder`: where its record goes."""
+
+    def __init__(self, *, outcomes=(True,), on_steer=None, can=True, can_close=True, **kw):
         super().__init__(session_result=SESSION_RESULT, **kw)
         self.can_steer = can
+        self.can_close = can_close
+        self.can_resume = True
         self.outcomes = list(outcomes)
         self.on_steer = on_steer
         self.reports = None
+        self.held: list[tuple[int, str]] = []
+        self.model: list[str] = []
+        self.is_open = True
+        self.fails: Exception | None = None  # how the turn that runs ends
+        self.folder: Path | None = None
 
     def on_report(self, cb):
         self.reports = cb
 
     def steer(self, session_id, text, timeout=30.0):
         self.calls.append(("steer", session_id, text))
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if outcome is True and self.is_open:
+            self.held.append((chat_journal.now_ms(), text))
         if self.on_steer is not None:
             self.on_steer(text)
-        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
 
+    def reads(self) -> None:
+        """The model takes its next step, and is given what was held."""
+        held, self.held = self.held, []
+        for at, text in held:
+            self.model.append(text)
+            self._writes({"role": "user", "steering": True, "timestamp": at, "content": [{"type": "text", "text": text}]})
+
+    def _writes(self, message: dict) -> None:
+        if self.folder is not None:
+            with open(self.folder / "2026-01-01T00-00-00-000Z_sid-1.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"type": "message", "id": f"n{len(self.calls)}", "message": message}) + "\n")
+
     def says(self, text, message_id="w2"):
+        self.reads()
         self.fire({"sessionId": "sid-1", "update": {"sessionUpdate": "agent_message_chunk", "messageId": message_id,
                                                     "content": {"type": "text", "text": text}}})
+        self._writes({"role": "assistant", "content": [{"type": "text", "text": text}]})
+
+    def prompt(self, session_id, text, timeout=600.0):
+        if not self.is_open:
+            raise acp_client.ACPError(f"session/prompt failed: Resource not found: {session_id}")
+        self.model.append(text)
+        self._cancelled.clear()
+        self.reads()
+        self.turns = self.turns or [{"chunks": ["ok"]}]
+        result = super().prompt(session_id, text, timeout)
+        if self.fails is not None:
+            failure, self.fails = self.fails, None
+            raise failure
+        return result
+
+    def close_session(self, session_id, timeout=30.0):
+        self.held, self.is_open = [], False
+        return super().close_session(session_id, timeout)
+
+    def resume_session(self, session_id, cwd, mcp_servers=None, timeout=60.0):
+        self.calls.append(("resume_session", session_id))
+        self.is_open = True
+        self.last_session_result = dict(self._session_result)
+        return self.last_session_result
+
+    def _ensure_process(self):
+        super()._ensure_process()
+        self.is_open = True
+
+    def close(self, timeout=5.0):
+        super().close(timeout)
+        self.held = []
+
+
+def start(tmp, client=None, **kw):
+    client = client or Steered()
+    client.folder = Path(tmp) / "sessions"
+    return start_with_journal(tmp, client, **kw)
 
 
 def steered_with(client) -> list[str]:
@@ -324,6 +391,224 @@ def test_a_new_turn_does_not_take_it_over(tmp_path):
     assert prompts(client) == ["Red.", "Green.", "Go on."]
 
 
+# ── nothing of it is left with the agent ──────────────────────────────────
+
+
+def stopped_after(tmp_path, *texts, more=(), **kw):
+    """The operator's message runs, `texts` went into it unread, then Stop."""
+    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}, *more], **kw)
+    sess = start(tmp_path, client)
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    for message_id, text in zip((B, C), texts):
+        send(sess, text, message_id)
+    assert wait_for(lambda: steered_with(client) == list(texts))
+    sess.cancel(take_back=[], others=[])
+    return sess, client
+
+
+@pytest.mark.parametrize("can_close", [True, False])
+def test_what_a_stop_left_unread_never_comes_with_a_later_message(tmp_path, can_close):
+    """Measured, omp 18.14.2: it came behind the next message, as the newest."""
+    sess, client = stopped_after(tmp_path, "Delete the folder.", can_close=can_close)
+    assert sess.wait_idle(5)
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "not_answered"}
+    assert ("close_session", "sid-1") in client.calls if can_close else client.closed
+    send(sess, "Hello again.", C)
+    assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
+    assert row(sess, C)["reason"] == "answered" and sess.state()["sessionId"] == "sid-1"
+    sess.close()
+    assert client.model == ["Red.", "Hello again."]
+
+
+def test_try_again_after_a_stop_gives_it_to_the_model_once(tmp_path):
+    sess, client = stopped_after(tmp_path, "Blue.")
+    assert sess.wait_idle(5)
+    assert sess.prompt("Blue.", mode="queue", origin="operator", message_id=B)["delivery"]["attempt"] == 2
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.model == ["Red.", "Blue."]
+
+
+def test_whoever_writes_while_the_stop_is_at_work_is_answered(tmp_path):
+    sess, client = stopped_after(tmp_path, "Blue.")
+    send(sess, "Hello again.", C)
+    assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
+    assert row(sess, C)["reason"] == "answered"
+    sess.close()
+    assert client.model == ["Red.", "Hello again."]
+
+
+def test_a_turn_that_broke_off_leaves_nothing_either(tmp_path):
+    sess, client, gate = at_work(tmp_path, turns=[])
+    client.fails = acp_client.ACPError("the model does not answer")
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    gate.set()
+    assert sess.wait_idle(5)
+    assert row(sess, B)["reason"] == "not_answered" and said(tmp_path, B)[-1]["unanswered"] is True
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.model == ["Five files, red.", "Hello again."]
+
+
+def test_what_the_model_has_read_costs_no_session(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    client.says("two")
+    gate.set()
+    assert sess.wait_idle(5)
+    assert row(sess, B)["reason"] == "answered"
+    sess.close()
+    assert not [c for c in client.calls if c[0] in ("close_session", "resume_session")], "and no time"
+
+
+def test_read_and_then_stopped_it_is_over_like_the_message_before_it(tmp_path):
+    """The model has it, so "try again" would give it a second time."""
+    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    client.reads()
+    sess.cancel()
+    assert sess.wait_idle(5)
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "cancelled"}
+    assert "unanswered" not in said(tmp_path, B)[-1]
+    assert send(sess, "Blue.", B)["duplicate"] is True
+    sess.close()
+    assert client.model == ["Red.", "Blue."]
+
+
+@pytest.mark.parametrize("arrives", [True, False])
+def test_no_answer_until_the_turn_was_over_and_then_it_goes_out_once(tmp_path, monkeypatch, arrives):
+    """Nobody knows whether the agent has it: it drops what it has, and the
+    message is one like any other."""
+    monkeypatch.setattr(acp_chat.ChatSession, "STEER_LAST_ANSWER_S", 0.05)
+    late = threading.Event()
+    sess, client, gate = at_work(tmp_path, outcomes=[arrives], on_steer=lambda _t: late.wait(5))
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: steered_with(client))
+    gate.set()
+    assert wait_for(lambda: prompts(client)[1:] == ["Blue."]) and sess.wait_idle(5)
+    late.set()
+    time.sleep(0.05)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
+    sess.close()
+    assert prompts(client) == client.model == ["Five files, red.", "Blue.", "Hello again."]
+
+
+def test_a_session_that_does_not_open_again_opens_in_a_new_process(tmp_path):
+    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    second = Steered()
+    clients = [client, second]
+    sess = make_session(tmp_path, client, journal=True)
+    client.folder = second.folder = tmp_path / "sessions"
+    sess._client_factory = lambda: clients.pop(0)
+    sess.start()
+
+    def refuses(*_a, **_k):
+        raise acp_client.ACPError("not now")
+
+    client.resume_session = client.load_session = refuses
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    sess.cancel()
+    assert sess.wait_idle(5)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    assert sess.state()["sessionId"] == "sid-1" and client.closed
+    sess.close()
+    assert (client.model, second.model) == (["Red."], ["Hello again."])
+
+
+# ── what it says ──────────────────────────────────────────────────────────
+
+WORDS = json.loads((RECORDED / "words.json").read_text())
+
+
+@pytest.mark.parametrize("text", WORDS["waits"])
+def test_what_is_more_than_words_waits_for_a_turn_of_its_own(tmp_path, text):
+    """There the agent runs the command, or reads the file along; steered, it
+    is words to the model or refused (measured, omp 18.14.2)."""
+    sess, client, gate = at_work(tmp_path)
+    assert send(sess, text, B)["queued"] is True
+    settled(sess, client, gate)
+    assert steered_with(client) == [] and prompts(client) == ["Five files, red.", text]
+
+
+@pytest.mark.parametrize("text", WORDS["steers"])
+def test_plain_words_steer(text):
+    assert acp_chat.steers_as_words(text)
+
+
+def test_an_answer_that_is_no_yes_makes_it_a_message_like_any_other(tmp_path, monkeypatch):
+    """omp 18.14.2 answers `failed` too. It is not asked twenty times."""
+    real = acp_client.ACPClient(command=["true"])
+    monkeypatch.setattr(real, "_request", lambda *a, **k: {"outcome": "failed", "reason": "cannot be queued"})
+    sess, client, gate = at_work(tmp_path)
+    monkeypatch.setattr(client, "steer", lambda sid, text, timeout=30.0: client.calls.append(("steer", sid, text)) or real.steer(sid, text))
+    assert send(sess, "Blue.", B)["ok"]
+    assert send(sess, "Green.", C)["ok"]
+    assert wait_for(lambda: row(sess, B)["state"] == "queued"), "said while the turn still runs"
+    settled(sess, client, gate)
+    assert steered_with(client) == ["Blue."] and prompts(client) == ["Five files, red.", "Blue.", "Green."]
+
+
+def test_a_stop_holds_the_second_one_that_was_not_given_yet(tmp_path):
+    hold = threading.Event()
+    client = Steered(on_steer=lambda t: t == "Blue." and hold.wait(5),
+                     turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    send(sess, "Green.", C)
+    assert wait_for(lambda: steered_with(client) == ["Blue."])
+    sess.cancel(take_back=[], others=[])  # the lists of a surface that has not heard of them yet
+    hold.set()
+    assert sess.wait_idle(5)
+    time.sleep(0.3)
+    sess.close()
+    assert client.model == ["Red."], "it went out by itself after the Stop"
+
+
+def test_the_context_comes_with_one_the_turn_did_not_take(tmp_path):
+    """Without it the agent takes up its own task a second time."""
+    client = Steered(outcomes=[False], on_steer=lambda _t: (gate.set(), time.sleep(0.05)))
+    gate = threading.Event()
+    client.turns = [{"chunks": ["one "], "gate": gate}, {"chunks": ["b"]}]
+    sess = start(tmp_path, client)
+    send(sess, "Red.", A, context="[CTX]")
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B, context="[CTX]")
+    assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
+    sess.close()
+    assert prompts(client) == ["[CTX]\n\nRed.", "[CTX]\n\nBlue."] and steered_with(client) == ["Blue."]
+
+
+def test_a_stop_while_the_agent_refuses_holds_it(tmp_path):
+    client = Steered(outcomes=[False], turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: len(steered_with(client)) >= 2)
+    assert row(sess, B)["state"] == "steering"
+    sess.cancel(take_back=[], others=[])
+    assert sess.wait_idle(5)
+    time.sleep(0.3)
+    sess.close()
+    assert prompts(client) == ["Red."], "it went out by itself after the Stop"
+
+
 # ── a restart ─────────────────────────────────────────────────────────────
 
 
@@ -529,7 +814,7 @@ def test_the_two_answers_as_recorded(monkeypatch):
         assert sent == [(asked["method"], asked["params"])]
 
 
-def test_a_refusal_is_a_no_and_anything_else_is_unknown(monkeypatch):
+def test_only_injected_is_a_yes_and_only_silence_is_unknown(monkeypatch):
     client = acp_client.ACPClient(command=["true"])
 
     def answers(what):
@@ -540,11 +825,15 @@ def test_a_refusal_is_a_no_and_anything_else_is_unknown(monkeypatch):
         monkeypatch.setattr(client, "_request", request)
 
     answers(acp_client.ACPRefused("_session/steering failed: method not handled"))
-    assert client.steer("s", "x") is False
-    for unknown in ({}, {"outcome": "later"}, acp_client.ACPTimeout("no response")):
-        answers(unknown)
-        with pytest.raises(acp_client.ACPError):
+    with pytest.raises(acp_client.ACPRefused):
+        client.steer("s", "x")
+    for no in ({}, {"outcome": "later"}, {"outcome": "failed", "reason": 'Extension command "/x" cannot be queued.'}):
+        answers(no)
+        with pytest.raises(acp_client.ACPRefused):
             client.steer("s", "x")
+    answers(acp_client.ACPTimeout("no response"))
+    with pytest.raises(acp_client.ACPTimeout):
+        client.steer("s", "x")
 
 
 # ── the journal ───────────────────────────────────────────────────────────

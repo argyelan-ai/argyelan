@@ -498,6 +498,7 @@ class ACPClient:
         # What `initialize` answered: who runs, and what it can do.
         self.agent_info: dict = {}
         self.can_resume = False
+        self.can_close = False
         #: It takes a message while it works (`steer`). It says so itself.
         self.can_steer = False
         self._withdrawn_cb: Optional[Callable[[Any], None]] = None
@@ -933,6 +934,7 @@ class ACPClient:
         self.agent_info = dict(info) if isinstance(info, dict) else {}
         offered = (result.get("agentCapabilities") or {}).get("sessionCapabilities")
         self.can_resume = isinstance(offered, dict) and "resume" in offered
+        self.can_close = isinstance(offered, dict) and "close" in offered
         meta = result.get("_meta")
         steering = meta.get("steering") if isinstance(meta, dict) else None
         self.can_steer = isinstance(steering, dict) and steering.get("supported") is True
@@ -1061,21 +1063,18 @@ class ACPClient:
         """A message into the turn that runs (`_session/steering`). True: the
         agent has it. False: no turn of its runs (any more), and it has kept
         nothing (measured, omp 18.14.2: also while its last answer is still on
-        the way here): it goes out as an ordinary prompt. Every other end
-        raises, and then only the agent's own record can say whether it
-        arrived."""
-        try:
-            result = self._request("_session/steering", {
-                "sessionId": session_id,
-                "prompt": [{"type": "text", "text": text}],
-            }, timeout=timeout)
-        except ACPRefused as exc:
-            logger.warning("steering refused: %s", exc)
-            return False
-        outcome = result.get("outcome")
-        if outcome not in ("injected", "promptRequired"):
-            raise ACPError(f"_session/steering answered {outcome!r}")
-        return outcome == "injected"
+        the way here): it goes out as an ordinary prompt. `ACPRefused`: any
+        other answer; it has not arrived, and asking once more is no use. No
+        answer at all raises too, and then only the agent's own record can say
+        whether it arrived."""
+        outcome = self._request("_session/steering", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }, timeout=timeout)
+        said = outcome.get("outcome")
+        if said not in ("injected", "promptRequired"):
+            raise ACPRefused(f"_session/steering answered {said!r}: {str(outcome.get('reason') or '')[:200]}")
+        return said == "injected"
 
     def cancel(self, session_id: Optional[str] = None) -> None:
         """Send `session/cancel` NOTIFICATION (no id, no reply).
