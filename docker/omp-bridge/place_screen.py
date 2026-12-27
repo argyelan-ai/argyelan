@@ -129,14 +129,21 @@ def split_jpegs(buffer: bytearray) -> list[bytes]:
         del buffer[:end + 2]
 
 
-def ffmpeg_command(width: int, height: int, display: str = DISPLAY) -> list[str]:
-    """:data:`FPS` pictures a second. What did not change is dropped here
+#: The display's framebuffer file (Xvfb ``-fbdir``), through the keeper's
+#: link in screen's run folder (ADR-122 §2).
+FRAMEBUFFER = os.path.join(RUN_DIR, "fb", "Xvfb_screen0")
+
+
+def ffmpeg_command() -> list[str]:
+    """:data:`FPS` pictures a second, read from the display's framebuffer
+    file, which ffmpeg opens anew for each one (measured). Not x11grab: with
+    MIT-SHM its segment was open to the agent, without it x11grab got no
+    picture (both measured). What did not change is dropped here
     (:meth:`Helper.pump`), not by ffmpeg: its ``mpdecimate`` holds a picture
     until the next one differs, so a still page never showed (measured)."""
     binary = os.environ.get("PLACE_SCREEN_FFMPEG") or shutil.which("ffmpeg") or "ffmpeg"
-    return [binary, "-nostdin", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0",
-            "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", display,
-            "-c:v", "mjpeg", "-q:v", str(QUALITY),
+    return [binary, "-nostdin", "-loglevel", "error", "-f", "image2", "-loop", "1", "-framerate", str(FPS),
+            "-c:v", "xwd", "-i", FRAMEBUFFER, "-c:v", "mjpeg", "-q:v", str(QUALITY),
             "-f", "image2pipe", "-"]
 
 
@@ -294,7 +301,7 @@ class Helper:
             env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pwd.getpwuid(os.getuid()).pw_dir,
                    "DISPLAY": display, "XAUTHORITY": XAUTH, "LANG": "C.UTF-8"}
             try:
-                self.grab = subprocess.Popen(ffmpeg_command(width, height, display), stdin=subprocess.DEVNULL,
+                self.grab = subprocess.Popen(ffmpeg_command(), stdin=subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
             except OSError:
                 self.out.json(interface_state({"screen": "failed", "reason": "grab_failed"}, False))

@@ -615,10 +615,22 @@ def test_the_helper_splits_a_stream_into_whole_pictures():
 
 
 def test_the_helper_grabs_at_most_five_pictures_a_second_and_only_changes():
-    cmd = helper_mod.ffmpeg_command(1280, 800)
+    cmd = helper_mod.ffmpeg_command()
     assert cmd[cmd.index("-framerate") + 1] == "5"
     assert "mpdecimate" not in " ".join(cmd), "it holds a still screen back: no first picture"
-    assert cmd[cmd.index("-i") + 1] == ":1" and "-nostdin" in cmd
+    assert "-nostdin" in cmd
+
+
+def test_the_helper_reads_the_framebuffer_file_not_the_display():
+    """No x11grab: without MIT-SHM it got no picture at all, and with it its
+    segment was open to the agent (both measured). The display's framebuffer
+    file is read anew for each picture (ffmpeg opens it each time, measured)."""
+    cmd = helper_mod.ffmpeg_command()
+    assert "x11grab" not in cmd
+    assert cmd[cmd.index("-i") + 1] == os.path.join(helper_mod.RUN_DIR, "fb", "Xvfb_screen0")
+    before = cmd[:cmd.index("-i")]
+    pairs = [before[i:i + 2] for i in range(len(before) - 1)]
+    assert ["-f", "image2"] in pairs and ["-loop", "1"] in pairs and ["-c:v", "xwd"] in pairs
 
 
 # ── the image ───────────────────────────────────────────────────────────
@@ -654,6 +666,14 @@ time.sleep(60)
 """
 
 
+def _fb_root(folder: str) -> str:
+    """A stand-in for /dev/shm: open to all, as that one is."""
+    root = os.path.join(folder, "shm")
+    os.makedirs(root, exist_ok=True)
+    os.chmod(root, 0o1777)
+    return root
+
+
 # A folder of `screen` that others could enter is closed again by its owner
 # (the real Xvfb opens it on every start); only a folder that is not its own
 # is refused.
@@ -676,7 +696,7 @@ async def test_the_display_socket_is_only_for_screen(x11, monkeypatch):
     folder, x11_dir, script, reason = x11
     monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, fb_root=_fb_root(folder))
     monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
     try:
         if reason is None:
@@ -690,6 +710,16 @@ async def test_the_display_socket_is_only_for_screen(x11, monkeypatch):
             assert "-extension" in argv and argv[argv.index("-extension") + 1] == "MIT-SHM"
             for listen in ("tcp", "local"):
                 assert ["-nolisten", listen] in [argv[i:i + 2] for i in range(len(argv) - 1)]
+            # The picture comes from the display's framebuffer file instead
+            # (ffmpeg's x11grab got no picture without MIT-SHM, measured): in
+            # memory, in a folder of a random name that only screen may enter,
+            # and found by the helper through screen's own run folder.
+            fb = argv[argv.index("-fbdir") + 1]
+            assert os.path.dirname(fb) == _fb_root(folder) and os.path.basename(fb).startswith("place-screen-")
+            assert stat.S_IMODE(os.stat(fb).st_mode) == 0o700 and os.stat(fb).st_uid == os.getuid()
+            assert os.path.realpath(os.path.join(folder, "fb")) == os.path.realpath(fb)
+            await screen.stop()
+            assert not os.path.exists(fb), "the pictures of a display that ended are gone"
         else:
             with pytest.raises(keeper_mod.CdpError) as got:
                 await screen._start_display()
@@ -1354,7 +1384,8 @@ async def test_a_lock_the_agent_planted_moves_the_display_and_never_hangs(x11, m
     _plant(lock_dir, 1, planted)
     monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir,
+                               fb_root=_fb_root(folder))
     monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
     try:
         await asyncio.wait_for(screen._start_display(), WAIT)
@@ -1374,7 +1405,8 @@ async def test_every_display_blocked_is_display_taken_not_starting_for_ever(x11,
     for n in range(keeper_mod.DISPLAY_NUMBER, keeper_mod.DISPLAY_NUMBER + keeper_mod.DISPLAY_TRIES):
         _plant(lock_dir, n, "folder_with_a_file")
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir,
+                               fb_root=_fb_root(folder))
     await asyncio.wait_for(screen._start(), WAIT)
     assert (keeper.state()["screen"], keeper.state()["reason"]) == ("failed", "display_taken")
     assert screen.xvfb is None
@@ -1513,7 +1545,7 @@ async def test_the_display_comes_back_after_it_died(x11, monkeypatch):
     folder, x11_dir, script, _ = x11
     monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, fb_root=_fb_root(folder))
     monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
     try:
         await asyncio.wait_for(screen._start_display(), WAIT)

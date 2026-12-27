@@ -54,10 +54,12 @@ import logging
 import os
 import pwd
 import secrets
+import shutil
 import signal
 import stat
 import struct
 import sys
+import tempfile
 import time
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
@@ -173,6 +175,12 @@ DOOR_RETRY_S = 2.0
 #: where the agent can put a file the keeper may not remove.
 DISPLAY_TRIES = 32
 LOCK_DIR = "/tmp"
+#: Where the display's framebuffer file lies (memory, not the disk: it
+#: changes with every picture), in a folder of a random name only ``screen``
+#: may enter; ``<run_dir>/fb`` points to it, for the helper. Not MIT-SHM: its
+#: segments are open to every user of the IPC namespace, the agent too.
+FB_ROOT = "/dev/shm"
+FB_LINK = "fb"
 #: The browser and the display go before the keeper when memory runs out.
 OOM_SCORE = 500
 _FLAT = frozenset({"Target.attachToTarget", "Target.setAutoAttach"})
@@ -1142,11 +1150,12 @@ class Screen:
 
     def __init__(self, keeper: Keeper, *, run_dir: str = RUN_DIR, display: int = DISPLAY_NUMBER,
                  xvfb: str = XVFB, chromium: str = CHROMIUM, proxy: str = PROXY,
-                 x11_dir: str = X11_DIR, lock_dir: str = LOCK_DIR) -> None:
+                 x11_dir: str = X11_DIR, lock_dir: str = LOCK_DIR, fb_root: str = FB_ROOT) -> None:
         self.keeper, self.run_dir, self.display = keeper, run_dir, display
         self.first_display = display
         self.xvfb_bin, self.chromium_bin, self.proxy = xvfb, chromium, proxy
-        self.x11_dir, self.lock_dir = x11_dir, lock_dir
+        self.x11_dir, self.lock_dir, self.fb_root = x11_dir, lock_dir, fb_root
+        self.fb_dir: str | None = None
         self.xvfb: asyncio.subprocess.Process | None = None
         self.browser: asyncio.subprocess.Process | None = None
         self._starting: asyncio.Task | None = None
@@ -1175,6 +1184,23 @@ class Screen:
         if self.keeper.screen != "live":
             raise CdpError(self.keeper.reason or "screen_failed")
 
+    def _new_fb(self) -> None:
+        """A new folder for the framebuffer file (0700, random name: nobody
+        can put one there first), and the link to it in the run folder."""
+        self._drop_fb()
+        self.fb_dir = tempfile.mkdtemp(prefix="place-screen-", dir=self.fb_root)
+        link = os.path.join(self.run_dir, FB_LINK)
+        tmp = link + ".new"
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        os.symlink(self.fb_dir, tmp)
+        os.replace(tmp, link)
+
+    def _drop_fb(self) -> None:
+        if self.fb_dir is not None:
+            shutil.rmtree(self.fb_dir, ignore_errors=True)
+            self.fb_dir = None
+
     async def stop(self) -> None:
         """Browser and display ended on purpose: ``off``, and nothing starts
         them again until the next request at the door."""
@@ -1188,6 +1214,7 @@ class Screen:
         if self.xvfb is not None:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(self.xvfb.wait(), 5)
+        self._drop_fb()
         self.keeper.set_screen("off")
 
     async def _start(self) -> None:
@@ -1230,13 +1257,14 @@ class Screen:
             raise CdpError("display_taken")
         sock = os.path.join(self.x11_dir, f"X{self.display}")
         write_xauthority(self.xauth, secrets.token_bytes(16), self.display)
+        self._new_fb()
         self.xvfb = await asyncio.create_subprocess_exec(
             self.xvfb_bin, f":{self.display}", "-screen", "0", f"{self.keeper.width}x{self.keeper.height}x24",
             "-nolisten", "tcp", "-nolisten", "local", "-auth", self.xauth, "-nocursor",
             # No shared memory: ffmpeg's x11grab took a segment of mode 0777,
             # and the agent shares the IPC namespace (it could read and write
             # every picture). Without MIT-SHM it reads the picture over the socket.
-            "-extension", "MIT-SHM",
+            "-extension", "MIT-SHM", "-fbdir", self.fb_dir,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             env=self.env(), start_new_session=True, preexec_fn=child_limits)
         deadline = time.monotonic() + 10
@@ -2341,6 +2369,7 @@ async def serve(run_dir: str = RUN_DIR) -> int:
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 proc.terminate()
+    screen._drop_fb()
     return 0
 
 
