@@ -1710,6 +1710,7 @@ async def test_again_on_two_devices_is_one_attempt(chat, daemon):
     daemon.busy = False
     said = await asyncio.gather(*[chat.again() for _ in range(4)])
     assert sorted(s[1]["duplicate"] for s in said) == [False, True, True, True] and daemon.ran == ["hello"]
+    assert len(daemon.seen) == 2, "the agent was asked again by more than one of them"
 
 
 @pytest.mark.postgres
@@ -1736,6 +1737,7 @@ async def test_again_while_another_device_reads_before_the_note_is_committed(cha
     said = await asyncio.gather(*[chat.again() for _ in range(4)])
     assert read, "nobody read in between, so nothing was tried"
     assert sorted(s[1]["duplicate"] for s in said) == [False, True, True, True] and daemon.ran == ["hello"]
+    assert len(daemon.seen) == 2, "the agent was asked again by more than one of them"
 
 
 async def test_again_when_the_other_device_was_faster_by_a_moment(chat, daemon, monkeypatch):
