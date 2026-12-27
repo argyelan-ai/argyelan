@@ -984,6 +984,7 @@ class Keeper:
                 if their_session:
                     out["sessionId"] = their_session
                 client.send(out)
+                client.answered()  # it counted against the connection's limit
                 self._pending.pop(mid, None)
 
     async def _close_strays(self) -> int | bool:

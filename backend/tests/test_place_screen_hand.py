@@ -231,10 +231,12 @@ async def test_a_call_of_the_agent_that_waits_hears_why_it_ends(rig):
     rig.keeper.transport = slow
     rig.keeper.from_client(a.client, {"id": 9, "method": "Runtime.evaluate", "params": {"expression": "1"}})
     await asyncio.sleep(0.02)
+    assert a.client.in_flight == 1
     rig.keeper.transport = real
     await rig.ask({"op": "take"})
     answer = await a.answer(9)
     assert "person_has_control" in answer["error"]["message"]
+    assert a.client.in_flight == 0, "answered: no longer counted against its limit"
 
 
 # ── input ───────────────────────────────────────────────────────────────
