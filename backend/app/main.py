@@ -140,6 +140,7 @@ from app.background import (
 from app.routers import vault as vault_router_module
 from app.routers import chat_commands as chat_commands_router_module
 from app.routers import chat_computer as chat_computer_router_module
+from app.routers import chat_projects as chat_projects_router_module
 from app.routers import chat_result_view as chat_result_view_module
 from app.routers import chat_new as chat_new_router_module
 from app.routers import chat_record as chat_record_router_module
@@ -622,6 +623,8 @@ app.include_router(usage.router)  # /api/v1/usage/page|pages — E0 page-usage b
 app.include_router(chat_new_router_module.router)  # /api/v1/chat-record/new-chat/{agent}/… — what a chat that is not made yet can ask
 app.include_router(chat_commands_router_module.router)  # /api/v1/chat-record/chats/{id}/… — commands by chat (ADR-117 §8)
 app.include_router(chat_computer_router_module.router)  # …/computer/{off,github,files} — Files and Computer menu (ADR-121)
+app.include_router(chat_projects_router_module.list_router)  # /api/v1/chat-projects — GitHub projects to start a chat on (ADR-124)
+app.include_router(chat_projects_router_module.router)  # …/project{,/fetch} — the project of one chat
 app.include_router(chat_result_view_module.mint_router)  # …/computer/view-url — a page of the files folder, for the sandboxed frame
 app.include_router(chat_result_view_module.view_router)  # /api/v1/chat-view — that page with its files, signed path token
 app.include_router(chat_record_router_module.router)  # /api/v1/chat-record — MC's own chat record (ADR-103), flag CHAT_RECORD_ENABLED

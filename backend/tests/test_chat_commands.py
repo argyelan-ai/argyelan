@@ -657,7 +657,7 @@ async def test_the_codes_are_the_ones_of_the_spec_in_both_directions():
 
 async def test_every_code_is_used_and_none_is_made_up():
     used = set()
-    for name in ("routers/chat_commands.py", "routers/chat_computer.py", "services/chat_place.py",
+    for name in ("routers/chat_commands.py", "routers/chat_computer.py", "routers/chat_projects.py", "services/chat_place.py",
                  "services/chat_messages.py", "services/chat_stops.py"):
         text = (APP / name).read_text()
         used |= set(re.findall(r'(?:Refused|_no)\("([a-z_]+)"[,)]', text))

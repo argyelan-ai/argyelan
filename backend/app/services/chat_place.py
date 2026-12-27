@@ -38,6 +38,7 @@ REFUSALS: dict[str, int] = {
     "chat_gone": 404, "chat_record_disabled": 404, "file_unknown": 404, "message_unknown": 404, "no_workspace": 404,
     "chat_archived": 409, "unsupported": 409, "agent_refused": 409, "agent_busy": 409, "chats_busy": 409, "nothing_running": 409, "turn_over": 409, "turn_not_alone": 409,
     "nothing_to_open": 409, "no_computer": 409, "turn_running": 409, "install_running": 409,
+    "projects_off": 404, "no_project": 409, "copy_exists": 409, "project_unknown": 409, "branch_unknown": 409, "project_no_github": 409, "projects_unreachable": 503,
     "place_off": 409, "place_waiting": 409, "place_deferred": 409, "place_failed": 409,
     "conflict": 409, "attachments_unsupported": 409, "attachment_not_delivered": 409, "already_running": 409, "too_early": 409, "outcome_unknown": 409, "earlier_unproven": 409, "message_id_conflict": 409, "message_withdrawn": 409, "queue_full": 409, "question_changed": 409, "question_gone": 409, "chat_paused": 409,
     "too_large": 413, "unsupported_file": 415,

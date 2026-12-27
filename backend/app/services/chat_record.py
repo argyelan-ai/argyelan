@@ -694,7 +694,8 @@ async def _leave_to_core(session: AsyncSession, chat: Chat, native: str) -> None
 
 
 async def create_chat(session: AsyncSession, user: Any, agent: Any, *, title: str | None = None, core: bool = False,
-                      chat_id: uuid.UUID | None = None, place: bool = False) -> Chat:
+                      chat_id: uuid.UUID | None = None, place: bool = False,
+                      project: dict[str, Any] | None = None) -> Chat:
     """A further chat on ``agent``'s harness, owned by ``user``. Claude Code
     gets its native session id now (MC starts the CLI with it); omp gets it
     from ``session/new`` later (:func:`pin_native_session`). ``core``: it is
@@ -702,7 +703,9 @@ async def create_chat(session: AsyncSession, user: Any, agent: Any, *, title: st
     program writes a journal (``chat_journals.writes_one``). ``place`` (with
     ``core``, ADR-121): the chat gets a place of its own, made in the same
     transaction (``places.no_place_for`` said yes); its program is then the
-    place's, never the agent's, and its folder the place's. Does not commit."""
+    place's, never the agent's, and its folder the place's. ``project`` (with
+    ``place``, ADR-124): what ``project_copy.choice`` says of the GitHub project
+    it works on. Does not commit."""
     harness = harness_name(agent)
     style = RESUME_STYLE.get(harness)
     if style is None:
@@ -742,7 +745,7 @@ async def create_chat(session: AsyncSession, user: Any, agent: Any, *, title: st
             raise ValueError("only a chat of the core has a place of its own")
         from app.models.chat_place import ChatPlace
 
-        row = ChatPlace()
+        row = ChatPlace(**(project or {}))
         session.add(row)
         await session.flush()
         chat.place_id = row.id

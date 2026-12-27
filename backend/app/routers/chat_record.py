@@ -43,6 +43,7 @@ from app.services import (
     reference_cleanup,
 )
 from app.services.chat_core import read as core_read
+from app.services.project_copy import ProjectChoice
 from app.services.chat_record_import import agent_snapshot
 from app.utils import utcnow
 
@@ -73,6 +74,8 @@ class CreateChatBody(BaseModel):
     #: An id the client made itself. Asking again with it (the answer was lost)
     #: gives the chat that exists, never a second one.
     id: uuid.UUID | None = None
+    #: The GitHub project it works on, in a copy of its own (ADR-124).
+    project: ProjectChoice | None = None
 
 
 class UpdateChatBody(BaseModel):
@@ -143,7 +146,10 @@ async def create_record_chat(
     With places on (ADR-121), a chat of the core on a harness that runs in
     a place, with a runtime the guard can reach, gets a place of its own in
     the same transaction, and the agent's program is not asked. Every other
-    chat is made as before, and ``place`` says why it has none."""
+    chat is made as before, and ``place`` says why it has none.
+
+    ``project``: it works on this GitHub project (ADR-124). Refused before there
+    is a chat when it cannot have one: it is never made without it instead."""
     _require_enabled()
     from app.models.agent import Agent
 
@@ -157,6 +163,7 @@ async def create_record_chat(
         if again is not None:
             return await _made_before(session, again, body)
     why_not = await _why_no_place(session, agent, body)
+    project = await _project_for(session, body, why_not)
     if body.core and why_not is not None:
         if settings.chat_core_mode != "on":
             raise HTTPException(status_code=409, detail={"reason": "core_is_not_on"})
@@ -172,7 +179,7 @@ async def create_record_chat(
             raise HTTPException(status_code=404, detail={"reason": "agent_not_found"})
     try:
         chat = await chat_record.create_chat(session, current_user, agent, title=body.title, core=body.core, chat_id=body.id,
-                                             place=why_not is None)
+                                             place=why_not is None, project=project)
         await session.commit()
     except chat_record.ChatRecordError as exc:
         _raise(exc)
@@ -184,7 +191,27 @@ async def create_record_chat(
         if again is None:
             raise
         return await _made_before(session, again, body)
-    return _with_place(await chat_record.chat_view(session, chat), body, why_not is None, why_not)
+    place_id = chat.place_id
+    view = _with_place(await chat_record.chat_view(session, chat), body, why_not is None, why_not)
+    if project is not None:
+        from app.services import places
+
+        places.manager().projects.begin(place_id)
+    return view
+
+
+async def _project_for(session: AsyncSession, body: CreateChatBody, why_not: str | None) -> dict[str, Any] | None:
+    if body.project is None:
+        return None
+    from app.routers.chat_commands import _no
+    from app.routers.chat_projects import chosen
+    from app.services import project_copy
+
+    if not project_copy.switched_on():
+        raise _no("projects_off")
+    if why_not is not None:
+        raise _no("no_computer")
+    return await chosen(session, body.project)
 
 
 async def _why_no_place(session: AsyncSession, agent: Any, body: CreateChatBody) -> str | None:

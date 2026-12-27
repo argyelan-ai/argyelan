@@ -23,6 +23,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -42,6 +43,15 @@ AT_ONCE = 2
 #: What a place's row holds of a project; none of it: no project.
 NONE = {"repo_id": None, "project_name": None, "project_branch": None, "base_sha": None, "base_at": None,
         "copy_state": None, "copied_at": None, "from_chat_id": None}
+
+
+class ProjectChoice(BaseModel):
+    """What a client names: a connected repository and one of its branches."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: uuid.UUID
+    branch: str = Field(min_length=1, max_length=255)
 
 
 class NoSuchProject(Exception):

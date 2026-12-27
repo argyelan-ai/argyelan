@@ -2718,6 +2718,15 @@
         ]
       }
     },
+    "/api/v1/chat-projects": {
+      "get": {
+        "operationId": "list_projects_api_v1_chat_projects_get",
+        "summary": "List Projects",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
     "/api/v1/chat-record/agent/me/chats/{chat_id}/native-session": {
       "put": {
         "operationId": "agent_pin_chat_session_api_v1_chat_record_agent_me_chats__chat_id__native_session_put",
@@ -3011,6 +3020,24 @@
       "post": {
         "operationId": "open_now_api_v1_chat_record_chats__chat_id__open_post",
         "summary": "Open Now",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
+    "/api/v1/chat-record/chats/{chat_id}/project": {
+      "put": {
+        "operationId": "change_project_api_v1_chat_record_chats__chat_id__project_put",
+        "summary": "Change Project",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
+    "/api/v1/chat-record/chats/{chat_id}/project/fetch": {
+      "post": {
+        "operationId": "fetch_again_api_v1_chat_record_chats__chat_id__project_fetch_post",
+        "summary": "Fetch Again",
         "tags": [
           "chat-record"
         ]
