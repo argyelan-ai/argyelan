@@ -474,16 +474,18 @@ Backend: `backend/app/routers/chat_computer.py`, `backend/app/services/place_scr
     their UI language) goes into the chat as every message does, so the agent goes on.
     Once, also when sent twice or when the line drops in the middle.
   - `{"type": "mouse", "kind": "move" | "down" | "up" | "wheel", "x": 0..1, "y": 0..1, "button": "left" | "middle" |
-    "right", "clicks": 1..3, "dx": <n>, "dy": <n>}` — shares of the picture; `button` and `clicks` only with `down`
-    and `up`, `dx` and `dy` (picture pixels, each -2000..2000) only with `wheel`.
-  - `{"type": "text", "text": "…"}` — 1 to 4000 characters, typed in whole.
+    "right", "clicks": 1..3, "dx": <n>, "dy": <n>}` — shares of the picture, which is the whole display: a click on a tab, the
+    address bar, back, a dialog's button, a select box or a menu works as on a desktop. `button` and `clicks` only with
+    `down` and `up`, `dx` and `dy` (picture pixels, each -2000..2000) only with `wheel`.
+  - `{"type": "text", "text": "…"}` — 1 to 4000 characters, typed where the focus is (a page field, the address bar,
+    a dialog's field), umlauts and emoji included.
   - `{"type": "key", "key": "Enter" | "Tab" | "Backspace" | "Delete" | "Escape" | "ArrowLeft" | "ArrowRight" |
     "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp" | "PageDown" | "a" | "c" | "v" | "x" | "z", "mods": ["ctrl" |
-    "shift"]}` — letters only with `ctrl`. A dialog the page left open: Enter says yes, Escape no.
+    "shift"]}` — letters only with `ctrl`. A dialog the page left open is answered with its buttons, Enter or Escape.
   - Input counts only while `control` is `"you"`. Every other message, binary ones, a `seen` with another number and
     anything malformed, is dropped and has no effect.
-- **A line that drops while in control:** the agent stays out, and the same person has control again when they come
-  back. After 5 minutes without a line it goes back to the agent, with the message "The person left the browser.".
+- **A line that drops while in control:** every key and button is let go at once; the agent stays out, and the same
+  person has control again when they come back. After 5 minutes without a line it goes back to the agent, with the message "The person left the browser.".
   Nothing a person types is written to a log, the history or the database.
 - **Closing:** `1000` after the state of an archived chat; `1001` when the backend stops; `1011` when MC could not look
   whether the person may still see the chat (connect again).

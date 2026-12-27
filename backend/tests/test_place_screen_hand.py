@@ -298,7 +298,7 @@ async def test_text_goes_through_the_display_wherever_the_focus_is(rig, focus_on
 
 async def test_long_text_goes_in_pieces(rig):
     await rig.ask({"op": "take"})
-    text = "ä" * (keeper_mod.TEXT_PIECE * 2 + 5)
+    text = "ä" * (keeper_mod.TEXT_PIECE * 2 + 5)  # lang-de-ok
     await rig.put({"type": "text", "text": text})
     assert [len(t) for t in typed(rig)] == [keeper_mod.TEXT_PIECE, keeper_mod.TEXT_PIECE, 5]
     assert "".join(typed(rig)) == text
@@ -502,7 +502,7 @@ async def test_nothing_the_person_types_goes_into_the_keepers_log(rig, caplog):
 # ── the X input child ─────────────────────────────────────────────────
 
 
-@pytest.fixture(params=[("a", 0x61), ("Ä", 0xC4), ("ß", 0xDF), ("€", 0x10020AC), ("🦊", 0x101F98A),
+@pytest.fixture(params=[("a", 0x61), ("Ä", 0xC4), ("ß", 0xDF), ("€", 0x10020AC), ("🦊", 0x101F98A),  # lang-de-ok
                         ("\n", 0xFF0D), ("\t", 0xFF09), ("\x07", None), ("\x85", None)],
                 ids=lambda c: hex(ord(c[0])))
 def char_case(request):
@@ -695,6 +695,14 @@ async def test_every_way_back_lets_go_of_all_keys_and_closes_menus_first(way_bac
         assert len(escapes) == 4, "one Escape for each open menu"
     finally:
         await _end(r)
+
+
+async def test_the_keeper_ending_lets_go_and_ends_its_x_child(rig):
+    await rig.ask({"op": "take"})
+    await rig.put({"type": "mouse", "kind": "down", "x": 0.5, "y": 0.5, "button": "left", "clicks": 1})
+    rig.x.acts.clear()
+    await rig.control.hand.end()
+    assert [a["op"] for a in rig.x.acts] == ["release", "end"]
 
 
 async def test_a_dialog_is_never_answered_by_the_give_back(rig):

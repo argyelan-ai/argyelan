@@ -27,10 +27,14 @@ was ended on purpose (``stop``).
   for user ``screen``) answers JSON lines: ``start``, ``stop`` (browser and
   display ended on purpose), ``state``, ``watch`` (state and the agent's
   pointer as they change; it starts nothing), ``door`` (open or cut), and the
-  person's hand (ADR-122 §5): ``take``, ``input``, ``hold``, ``done``.
+  person's hand (ADR-122 §5): ``take``, ``input``, ``hold``, ``release``,
+  ``done``.
 - **A person's input** reaches the browser only through that socket, only
   after ``take`` and only while the door is cut and the cut confirmed
-  (:class:`Hand`). Nothing a person types is ever written to the log.
+  (:class:`Hand`). It goes to the display, not over CDP: the picture is the
+  whole display, so a click on a tab, the address bar or a dialog's button
+  works. A child of this program (``--xinput``) does it with X's test input
+  (:class:`XInput`). Nothing a person types is ever written to the log.
 - **The display** needs a cookie (``-auth``), listens neither on TCP nor in the
   abstract namespace, and its socket must belong to this user; Xvfb and
   Chromium are only executable for group ``screen`` (the image does that).
@@ -1806,6 +1810,12 @@ class Hand:
             self.keeper.open_door()  # bound already: it cannot fail; never left cut
         self.keeper._changed()
 
+    async def end(self) -> None:
+        """The keeper ends: let go of everything, then end the X child."""
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(self._let_go(close_menus=False), INPUT_WAIT_S)
+        await self.x.end()
+
     async def _let_go(self, *, close_menus: bool) -> None:
         """Every key and button up; then, unless a page's dialog is open (Escape
         would answer it), Escape until no menu or popup is left."""
@@ -2281,6 +2291,7 @@ async def serve(run_dir: str = RUN_DIR) -> int:
         loop.add_signal_handler(sig, stop.set)
     logger.info("keeper_ready")
     await stop.wait()
+    await control.hand.end()
     for proc in (screen.browser, screen.xvfb):
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
