@@ -1,5 +1,8 @@
 """ADR-121 §2, §5–§7, §11 (P5): the place manager against one small Docker,
-a stand-in chat daemon and guard, an injected clock and Redis."""
+a stand-in chat daemon and guard, an injected clock and Redis. What starts and
+stops places at the same time is in ``test_place_locks_postgres.py``: on SQLite
+all sessions of a test share one connection, and a session that ends takes the
+open write of another with it."""
 from __future__ import annotations
 
 import asyncio
@@ -62,16 +65,6 @@ async def test_first_start_makes_the_template_and_the_list_goes_first(rig):
     for sub in ("work", "omp", "files"):
         assert (manager.folder(pid) / sub).is_dir()
     assert not manager.key_file(pid).parent.exists()
-
-
-async def test_two_starts_for_the_last_free_slot(rig):
-    manager, docker, daemon, guard, clock, runtime = rig
-    await _on(manager, runtime, places.PLACE_LIMIT - 1)
-    a, b = await make_place(runtime), await make_place(runtime)
-    outs = await asyncio.gather(manager.ensure_on(a), manager.ensure_on(b))
-    assert sorted(o.status for o in outs) == ["ready", "waiting"]
-    assert [o.working for o in outs if o.status == "waiting"] == [places.PLACE_LIMIT]
-    assert len(await manager._rows(*places.HOLDS)) == places.PLACE_LIMIT
 
 
 async def test_full_house_turns_off_the_longest_paused_nobody_watches(rig, redis):
@@ -419,25 +412,6 @@ async def test_guard_empty_gets_the_list_again(rig):
     assert len(guard.lists) == sent + 1 and sorted(guard.served) == sorted([str(a), str(b)])
     await manager.reconcile()
     assert [e.id for e in guard.lists[-1]] == [e.id for e in guard.lists[sent]]  # the same list again
-
-
-async def test_a_list_never_misses_a_paused_or_running_place(rig):
-    manager, docker, daemon, guard, clock, runtime = rig
-
-    async def check(entries):
-        listed = {e.id for e in entries}
-        live = {str(r.id) for r in await manager._rows("on", "paused")}
-        assert live <= listed, "a running or paused place would be cut"
-
-    guard.on_send = check
-    a, b, c = await _on(manager, runtime, 3)
-    clock.forward(places.QUIET_PAUSE_S + 1)
-    await manager.quiet_tick()
-    d = await make_place(runtime)
-    await asyncio.gather(manager.ensure_on(d), manager.turn_off(a), manager.delete(b),
-                         manager.ensure_on(c), manager.renew(c))
-    await manager.reconcile()
-    assert len(guard.lists) >= 6
 
 
 async def test_a_place_whose_runtime_is_gone_is_stopped_not_left_without_a_way_out(rig):
