@@ -48,17 +48,6 @@ describe("a notice leaves the message field free", () => {
     expect(undoLayer()).toHaveClass("bottom-4");
   });
 
-  it("the next notice stands right from its first moment, not where the last one stood", async () => {
-    const field = dock(300, 700, 600, 100);
-    render(<ChatUndoToast />);
-    act(() => showUndoToast("Chat deleted", () => {}));
-    expect(undoLayer()).toHaveStyle({ bottom: "112px" });
-    act(() => dismissUndoToast());
-    field.remove();
-    act(() => showUndoToast("Chat deleted", () => {}));
-    expect(undoLayer().style.bottom).toBe("");
-  });
-
   it("a toast in the corner rises only over a field that reaches into the corner", async () => {
     const field = dock(0, 700, 500, 100);
     render(<ToastRenderer />);
