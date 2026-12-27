@@ -180,7 +180,8 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
     body = (
       <Centered>
         <p className="max-w-80">{t(`trouble.${loaded.trouble}`)}</p>
-        {loaded.trouble === "tooLarge" ? null : (
+        {/* Named once: where the bar below stands, it holds the name. */}
+        {loaded.trouble === "tooLarge" || loaded.trouble === "failed" ? null : (
           <p data-testid="result-trouble-name" title={path} className="max-w-full truncate font-mono text-xs">
             {name}
           </p>

@@ -427,6 +427,69 @@ describe("the head's button opens and closes the computer", () => {
   });
 });
 
+describe("phone: the head's button always brings the sheet back", () => {
+  const button = () => screen.queryByTestId("computer-toggle");
+  // The operator's way (live 2026-12-27): sheet, Screen tab (only a strip is
+  // left above the chat), head button. The sheet has to come back.
+  for (const state of ["paused", "on", "failed"] as const) {
+    it(`sheet, Screen, button: the sheet is back, the strip gone (computer ${state})`, async () => {
+      vi.setSystemTime(Date.parse(stamp(60)) + 60 * 60_000); // the screen card rests: nothing watches
+      setPhone(true);
+      files.bodies.set("w/index.html", blob(PAGE));
+      chatWithResults();
+      server.state = state === "paused" ? server.state : { ...server.state!, place: place({ state }) };
+      render(wrap(<ConversationView chatId="c" />));
+      await tick();
+      await tick();
+      fireEvent.click(button()!);
+      await tick();
+      await tick();
+      let sheet = screen.getByRole("dialog", { name: en.conversation.computer.title });
+      expect(within(sheet).getByRole("tab", { selected: true })).toHaveAccessibleName(en.conversation.computer.result);
+      fireEvent.click(within(sheet).getByRole("tab", { name: en.conversation.screen.tab }));
+      await tick();
+      await tick();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByTestId("computer-strip")).toBeInTheDocument();
+      // Only the sheet counts as open on a phone.
+      expect(button()).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(button()!);
+      await tick();
+      await tick();
+      sheet = screen.getByRole("dialog", { name: en.conversation.computer.title });
+      expect(within(sheet).getByRole("tab", { selected: true })).toHaveAccessibleName(en.conversation.computer.result);
+      expect(screen.queryByTestId("computer-strip")).toBeNull();
+      expect(button()).toHaveAttribute("aria-expanded", "true");
+      fireEvent.click(button()!);
+      await tick();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(button()).toHaveAttribute("aria-expanded", "false");
+    });
+  }
+
+  it("the strip shut with its own ×, then the button: the sheet, not the strip", async () => {
+    vi.setSystemTime(Date.parse(stamp(60)) + 60 * 60_000);
+    setPhone(true);
+    files.bodies.set("w/index.html", blob(PAGE));
+    chatWithResults();
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("tab", { name: en.conversation.screen.tab }));
+    await tick();
+    fireEvent.click(within(screen.getByTestId("computer-strip")).getByTestId("computer-close"));
+    await tick();
+    expect(screen.queryByTestId("computer-strip")).toBeNull();
+    fireEvent.click(button()!);
+    await tick();
+    await tick();
+    expect(screen.getByRole("dialog", { name: en.conversation.computer.title })).toBeInTheDocument();
+    expect(screen.queryByTestId("computer-strip")).toBeNull();
+  });
+});
+
 describe("the Result tab is there whenever the chat has a result", () => {
   it("after a reload (nothing remembered) and after closing, also when opened on Files", async () => {
     files.bodies.set("w/index.html", blob(PAGE));
