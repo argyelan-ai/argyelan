@@ -56,6 +56,7 @@ class Steered(FakeClient):
         self.can_resume = True
         self.outcomes = list(outcomes)
         self.on_steer = on_steer
+        self.on_close = lambda: None
         self.reports = None
         self.held: list[tuple[int, str]] = []
         self.model: list[str] = []
@@ -109,6 +110,7 @@ class Steered(FakeClient):
         return result
 
     def close_session(self, session_id, timeout=30.0):
+        self.on_close()
         self.held, self.is_open = [], False
         return super().close_session(session_id, timeout)
 
@@ -154,6 +156,12 @@ def send(sess, text, message_id, **kw):
 
 def row(sess, message_id) -> dict:
     return sess.message_op("delivery", message_id)["delivery"]
+
+
+def row_of(tmp_path, message_id) -> str:
+    """How it ended, as the ledger has it on disk."""
+    rows = json.loads((tmp_path / "state" / delivery.FILENAME).read_text())["messages"]
+    return next(r["reason"] for r in rows if r["id"] == message_id)
 
 
 def said(tmp_path, message_id) -> list[dict]:
@@ -439,6 +447,52 @@ def test_whoever_writes_while_the_stop_is_at_work_is_answered(tmp_path):
     assert client.model == ["Red.", "Hello again."]
 
 
+def test_a_turn_at_its_end_takes_none_any_more(tmp_path):
+    """Its messages have their end before it has: one sent in between is no
+    part of it."""
+    sess, client, gate = at_work(tmp_path)
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    answers = []
+    client.on_close = lambda: answers.append(send(sess, "Green.", C))
+    gate.set()
+    assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
+    sess.close()
+    assert answers[0]["queued"] is True and row_of(tmp_path, B) == "not_answered"
+    assert client.model == ["Five files, red.", "Green."] and steered_with(client) == ["Blue."]
+    ends = {x["turn"]: x["n"] for x in lines(tmp_path, "turn_ended")}
+    for entry in (x for x in lines(tmp_path, "entry") if x["key"] == f"msg:{B}"):
+        assert entry["n"] < ends[entry["turn"]]
+
+
+def test_a_long_record_holds_up_nobody(tmp_path, monkeypatch):
+    """125 MB took 250 ms to read, under the lock every request needs. Only
+    what the turn has added is read, and beside the lock."""
+    folder = tmp_path / "sessions"
+    folder.mkdir()
+    before = json.dumps({"type": "message", "id": "old", "message": {"role": "user", "content": "x" * 1000}}) + "\n"
+    (folder / "2026-01-01T00-00-00-000Z_sid-1.jsonl").write_text(before)
+    sess, client, gate = at_work(tmp_path)
+    real, seen = acp_chat._read_lines_from, []
+
+    def reads(path, start, limit=None):
+        if threading.current_thread() is sess._worker and limit is None:
+            other = threading.Thread(target=lambda: seen.append((start, sess._lock.acquire(timeout=1) and not sess._lock.release())))
+            other.start()
+            other.join()
+        return real(path, start, limit)
+
+    monkeypatch.setattr(acp_chat, "_read_lines_from", reads)
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    client.says("two")
+    gate.set()
+    assert sess.wait_idle(5)
+    assert row(sess, B)["reason"] == "answered"
+    sess.close()
+    assert (len(before), True) in seen and all(free for _, free in seen), seen
+
+
 def test_a_turn_that_broke_off_leaves_nothing_either(tmp_path):
     sess, client, gate = at_work(tmp_path, turns=[])
     client.fails = acp_client.ACPError("the model does not answer")
@@ -668,10 +722,11 @@ def test_the_agents_record_has_it_not_so_it_is_said_and_can_go_again(tmp_path, a
     killed_after_sending(tmp_path, answered=answered)
     record(tmp_path, "record-has-it-not.jsonl", at=0)
     sess, client = after_the_restart(tmp_path)
-    assert row(sess, B) == {"state": "lost", "attempt": 1, "reason": "restarted"}
-    if answered:
+    if answered:  # it said that it has it, and the chat shows it there
+        assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "not_answered"}
         assert said(tmp_path, B)[-1]["unanswered"] is True
     else:
+        assert row(sess, B) == {"state": "lost", "attempt": 1, "reason": "restarted"}
         assert [x["status"] for x in lines(tmp_path, "message") if x["id"] == B] == ["accepted", "lost"]
     again = sess.prompt(STEER, mode="queue", origin="operator", message_id=B)
     assert again["delivery"]["attempt"] == 2 and "duplicate" not in again
@@ -885,6 +940,27 @@ def report(mapper, native, role, text="", **more):
 
 def chunk(mapper, wire_id, text):
     mapper.update({"update": {"sessionUpdate": "agent_message_chunk", "messageId": wire_id, "content": {"type": "text", "text": text}}})
+
+
+@pytest.mark.parametrize("answered", [None, False, True])
+def test_a_restart_after_its_turn_was_over_still_says_what_became_of_it(tmp_path, answered):
+    """Nobody but the agent's record knows, and no turn is open to say it in:
+    it stands in the one it was sent into, never in a later one."""
+    mapper, _ = mapped(tmp_path)
+    turn = mapper.prompt["id"]
+    mapper.message_accepted(B, STEER, origin="operator", steering=True)
+    mapper.turn_ended("completed")
+    mapper.journal.close()
+    after = JournalMapper(chat_journal.ChatJournal(tmp_path, "sid-1"), steers_in=lambda _session, asked: [answered] * len(asked))
+    after.restore()
+    after.interrupt("next_start")
+    after.journal.close()
+    entries = written(tmp_path, f"msg:{B}")
+    if answered is None:
+        rows = [x["status"] for x in chat_journal.read_lines(tmp_path / "sid-1.jsonl") if x["type"] == "message" and x["id"] == B]
+        assert entries == [] and rows == ["accepted", "lost"]
+    else:
+        assert [(x["turn"], x["data"].get("unanswered")) for x in entries] == [(turn, None if answered else True)]
 
 
 def test_the_report_of_it_names_that_message_and_not_the_first(tmp_path):

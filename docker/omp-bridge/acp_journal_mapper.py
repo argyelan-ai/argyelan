@@ -335,9 +335,10 @@ class JournalMapper:
     def message_accepted(self, message_id: str, text: str, *, attempt: int = 1,
                          origin: Optional[str] = None, queued: bool = False, steering: bool = False) -> None:
         """``steering``: it goes into the turn that runs, and the agent has
-        not said that it has it."""
+        not said that it has it. It belongs to that turn from here on."""
         facts = {"attempt": attempt, "origin": origin, "queued": queued, "text": text,
-                 **({"steering": True, "since": self.journal._clock()} if steering else {})}
+                 **({"steering": True, "since": self.journal._clock(), "turn": self.prompt["id"] if self.prompt else None}
+                    if steering else {})}
         self.accepted[message_id] = facts
         self.journal.write({"type": "message", "id": message_id, "status": "accepted", **facts},
                            sync=True)
@@ -345,8 +346,8 @@ class JournalMapper:
 
     # -- messages that steer the turn that runs ------------------------------
 
-    def message_steered(self, message_id: str) -> None:
-        """The agent has it: from here on it stands in the turn. Said twice
+    def message_steered(self, message_id: str, **more: Any) -> None:
+        """The agent has it: from here on it stands in its turn. Said twice
         (by its answer and by the report) it is one."""
         facts = self.accepted.get(message_id)
         turn = self.prompt or self._ended
@@ -354,11 +355,10 @@ class JournalMapper:
             return
         del self.accepted[message_id]
         if turn is None:  # its turn ended before the last process did
-            turn = _Turn.new("")
-            turn["id"] = None
+            turn = _Turn.new(facts.get("turn"))
         turn["steers"].append({"id": message_id, "text": facts["text"], "origin": facts["origin"], "at": facts["since"],
                                "place": self.journal.tick(), "wire": turn["wire"], "taken": False, "answered": False})
-        self._write_steer(turn, turn["steers"][-1])
+        self._write_steer(turn, turn["steers"][-1], **more)
         self._touch(True)
 
     def _write_steer(self, turn: _Turn, steer: dict, **more: Any) -> None:
@@ -401,7 +401,8 @@ class JournalMapper:
         known = {s["id"]: answered for s, answered in zip(all_, found)}
         for steer in waiting:
             if known[steer["id"]] is not None:
-                self.message_steered(steer["id"])
+                # Its turn has been said to be over: then nobody else says this.
+                self.message_steered(steer["id"], **({"unanswered": True} if turn is None and not known[steer["id"]] else {}))
         self.steers_ended({m: bool(answered) for m, answered in known.items()})
 
     def _steer_read(self, turn: _Turn, report: dict) -> None:
@@ -1524,7 +1525,7 @@ class JournalMapper:
         self._early = state["early"] if isinstance(state.get("early"), dict) else {}
         self._named = {call for line in left.requests.values() if isinstance(call := (line.get("data") or {}).get("call"), str)}
         self.accepted = {m: {**{k: line.get(k) for k in ("attempt", "origin", "queued", "text")},
-                             **({"steering": True, "since": line["since"]} if isinstance(line.get("since"), int) else {})}
+                             **({"steering": True, "since": line["since"], "turn": line.get("turn")} if isinstance(line.get("since"), int) else {})}
                          for m, line in left.messages.items()}
         self._usage_window = state.get("usage_window") or left.last_end.get("context")
         self._cost = state.get("cost") or left.last_end.get("cost")
