@@ -60,6 +60,7 @@ export function InsightsDetails() {
   const locale = useLocale();
   const [days, setDays] = useState<number>(30);
   const [open, setOpen] = useState<string | null>(null);
+  const usd = (cost: number | null) => (cost === null ? t("noPrice") : formatUsd(cost, locale));
   const toggle = (id: string) => setOpen((o) => (o === id ? null : id));
 
   const byModel = useQuery({ queryKey: ["intelligence-costs-by-model", days], queryFn: () => api.intelligence.byModel(days) });
@@ -123,7 +124,7 @@ export function InsightsDetails() {
                     output: formatTokens(m.output_tokens, locale),
                     cacheRead: formatTokens(m.cache_read_tokens, locale),
                   })}`}
-                  value={formatUsd(m.cost_usd, locale)}
+                  value={usd(m.cost_usd)}
                 />
               ))}
             </ul>
@@ -150,7 +151,7 @@ export function InsightsDetails() {
                     </span>
                   }
                   meta={t("taskMeta", { events: task.event_count, tokens: formatTokens(task.input_tokens, locale) })}
-                  value={formatUsd(task.cost_usd, locale)}
+                  value={usd(task.cost_usd)}
                 />
               ))}
             </ol>
@@ -171,7 +172,7 @@ export function InsightsDetails() {
                   key={a.agent_id}
                   main={<span className="text-sm" style={{ color: C.textPrimary }}>{costRowName(a, ts)}</span>}
                   meta={t("agentMeta", { input: formatTokens(a.tokens_in, locale), output: formatTokens(a.tokens_out, locale), events: a.event_count })}
-                  value={formatUsd(a.cost_usd, locale)}
+                  value={usd(a.cost_usd)}
                 />
               ))}
             </ul>
@@ -186,7 +187,7 @@ export function InsightsDetails() {
                   key={s.session_key}
                   main={<span className="font-mono text-sm" style={{ color: C.textPrimary }}>{sessionLabel(s.session_key)}</span>}
                   meta={`${t("sessionMeta", { agent: costRowName(s, ts), input: formatTokens(s.tokens_in, locale), output: formatTokens(s.tokens_out, locale) })}${s.last_event_at ? ` · ${timeAgo(s.last_event_at, locale)}` : ""}`}
-                  value={formatUsd(s.cost_usd, locale)}
+                  value={usd(s.cost_usd)}
                   as="div"
                 />
               ))}

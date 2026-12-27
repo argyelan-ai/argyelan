@@ -965,6 +965,9 @@ internal:
   - "table:install_log"
   # Token-harvester bookkeeping (per-file processed state).
   - "table:model_usage_harvest_state"
+  # Copies of the usage rows the count-once cleanup removed (ADR-123); the
+  # token harvester reads them so it never books those lines again.
+  - "table:model_usage_events_removed"
   # Machine-written notification rows; no router reads them (surfaces go
   # through activity events and system alerts).
   - "table:notifications"

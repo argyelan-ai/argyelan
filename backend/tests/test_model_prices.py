@@ -258,6 +258,41 @@ async def test_recompute_costs(auth_client: AsyncClient, session):
     assert abs(e.cost_usd - 3.0) < 0.001
 
 
+@pytest.mark.asyncio
+async def test_the_zero_fallback_is_no_price(auth_client: AsyncClient, session):
+    """"*" at 0 USD: the model shows as unmatched and recompute turns its 0
+    into "no price". A model priced at 0 on purpose stays at 0, a stored cost
+    without a price row stays."""
+    epoch = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    for pattern in ("*", "qwen*"):
+        session.add(ModelPrice(id=uuid.uuid4(), model_pattern=pattern, priority=0, valid_from=epoch))
+    for uuid_, model, stored in (("f1", "grok-4.7", 0.0), ("f2", "qwen3", 0.0), ("f3", "paid-run", 0.7)):
+        session.add(ModelUsageEvent(
+            id=uuid.uuid4(), harness="cli-bridge", model=model, session_id="s", message_uuid=uuid_,
+            input_tokens=10, output_tokens=5, cost_usd=stored, source_file="/f",
+            ts=datetime.now(timezone.utc) - timedelta(days=1)))
+    await session.commit()
+
+    resp = await auth_client.get("/api/v1/model-prices/unmatched")
+    assert {m["model"] for m in resp.json()} == {"grok-4.7", "paid-run"}
+
+    for updated in (1, 0):
+        resp = await auth_client.post("/api/v1/model-prices/recompute", json={})
+        assert resp.json() == {"updated": updated}
+    session.expire_all()
+    from sqlmodel import select
+    costs = {e.model: e.cost_usd for e in (await session.exec(select(ModelUsageEvent))).all()}
+    assert costs == {"grok-4.7": None, "qwen3": 0.0, "paid-run": 0.7}
+
+
+def test_a_fallback_with_a_real_price_counts():
+    from app.services.token_harvester import match_price
+
+    price = ModelPrice(id=uuid.uuid4(), model_pattern="*", input_per_mtok=1.0,
+                       valid_from=datetime(2020, 1, 1, tzinfo=timezone.utc))
+    assert match_price("anything", datetime.now(timezone.utc), [price])["input_per_mtok"] == 1.0
+
+
 # ── Aggregate Endpoints ───────────────────────────────────────────────────
 
 
@@ -422,3 +457,38 @@ async def test_costs_by_task(auth_client: AsyncClient, session):
     assert task_row is not None
     assert task_row["task_title"] == "Expensive Task"
     assert abs(task_row["cost_usd"] - 2.50) < 0.001
+
+
+@pytest.mark.postgres
+@pytest.mark.asyncio
+async def test_models_without_a_price_come_last_and_say_so(auth_client: AsyncClient, session, make_board, make_task):
+    """Postgres puts NULL first on DESC, SQLite last: only this lane sees it."""
+    board = await make_board("Usage", "usage-unpriced")
+    now = datetime.now(timezone.utc) - timedelta(days=1)
+    for model, stored in (("priced", 2.0), ("free", 0.0), ("unpriced", None)):
+        task = await make_task(board.id, title=model)
+        session.add(ModelUsageEvent(
+            id=uuid.uuid4(), harness="cli-bridge", model=model, session_id=model, message_uuid=model,
+            task_id=task.id, input_tokens=10, output_tokens=5, cost_usd=stored, source_file="/f", ts=now))
+    await session.commit()
+    want = [("priced", 2.0), ("free", 0.0), ("unpriced", None)]
+    base = "/api/v1/intelligence/costs"
+    models = (await auth_client.get(f"{base}/by-model")).json()
+    assert [(r["model"], r["cost_usd"]) for r in models] == want
+    tasks = (await auth_client.get(f"{base}/by-task")).json()
+    assert [(r["task_title"], r["cost_usd"]) for r in tasks] == want
+    overview = (await auth_client.get(f"{base}?include_sessions=true")).json()
+    assert [(r["session_key"], r["cost_usd"]) for r in overview["sessions"]] == want
+    assert overview["total_cost_usd"] == 2.0
+
+
+@pytest.mark.asyncio
+async def test_an_agent_with_only_unpriced_models_has_no_amount(auth_client: AsyncClient, session):
+    now = datetime.now(timezone.utc) - timedelta(days=1)
+    for harness, stored in (("operator-session", None), ("cli-bridge", 0.0)):
+        session.add(ModelUsageEvent(
+            id=uuid.uuid4(), harness=harness, model="m", session_id=harness, message_uuid=harness,
+            input_tokens=10, output_tokens=5, cost_usd=stored, source_file="/f", ts=now))
+    await session.commit()
+    agents = (await auth_client.get("/api/v1/intelligence/costs")).json()["agents"]
+    assert [(a["agent_id"], a["cost_usd"]) for a in agents] == [("", 0.0), ("operator", None)]

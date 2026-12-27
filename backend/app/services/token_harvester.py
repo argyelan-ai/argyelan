@@ -26,8 +26,18 @@ Data sources:
     docs/specs/head-launcher.md — attributed from the run's spec.json, see
     _harvest_heads)
 
-Dedup key: top-level `uuid` (UNIQUE) for Claude Code lines. message.id has
-1042+ collisions — NEVER dedupe on that! omp lines carry no top-level uuid at
+Dedup key: one row per ANSWER. Claude Code writes one answer of the API as
+several lines (one per content block), each with its own `uuid` and the usage
+of the whole answer, so counting lines counted most answers two or three
+times. The key is ``message.id`` plus ``requestId`` where the provider sends
+one (`message_key`), unique across all files in
+``model_usage_events.message_id``; the line with the highest output is
+booked, on a tie the last one (`_book_answers`). The line uuid stays UNIQUE
+and is the only key of lines without a message.id. This replaces the old rule
+"message.id has 1042+ collisions, never dedupe on that": those were the lines
+of one answer and copies of lines in resumed sessions, not different answers
+(docs/decisions/123-each-answer-counts-once.md).
+omp lines carry no top-level uuid at
 all (only a collision-prone top-level 8-hex `id`) — their dedup key is
 synthesized as ``{session_id}:{message.responseId or id}`` where session_id
 comes from the JSONL filename stem ``<ts>_<uuid>`` (omp writes one file per
@@ -53,14 +63,19 @@ import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from sqlalchemy import text, update
+from sqlalchemy import and_, bindparam, or_, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app.models.model_usage import ModelPrice, ModelUsageEvent, ModelUsageHarvestState
+from app.models.model_usage import (
+    ModelPrice,
+    ModelUsageEvent,
+    ModelUsageHarvestState,
+    ModelUsageRemoved,
+)
 from app.services.transcript_task_marker import (
     ROLE_WORK,
     line_may_name_task,
@@ -136,6 +151,17 @@ def parse_transcript_line(line: str, session_id: str | None = None) -> dict[str,
     return None
 
 
+def message_key(message_id: Any, request_id: Any) -> str | None:
+    """The answer key of a Claude Code line: ``<message.id>|<requestId>``, or
+    ``<message.id>`` when the provider behind Claude Code sends no requestId
+    (measured: minimax and GLM never do, Claude always does)."""
+    if not message_id or not isinstance(message_id, str):
+        return None
+    if request_id and isinstance(request_id, str):
+        return f"{message_id}|{request_id}"
+    return message_id
+
+
 def _parse_claude_line(d: dict[str, Any]) -> dict[str, Any] | None:
     """Parses a Claude Code transcript line (``type == "assistant"``).
 
@@ -169,7 +195,9 @@ def _parse_claude_line(d: dict[str, Any]) -> dict[str, Any] | None:
 
     return {
         "uuid": msg_uuid,
-        "msg_id": message.get("id"),  # For debug only — NOT for dedup!
+        "msg_id": message.get("id"),
+        # The answer this line belongs to (None: no message.id, book by uuid).
+        "message_key": message_key(message.get("id"), d.get("requestId")),
         "session_id": d.get("sessionId", ""),
         "timestamp": d.get("timestamp", ""),
         "cwd": d.get("cwd", ""),
@@ -246,7 +274,7 @@ def _parse_omp_line(d: dict[str, Any], session_id: str | None) -> dict[str, Any]
 
     return {
         "uuid": msg_uuid,
-        "msg_id": short_id,  # For debug only — NOT for dedup!
+        "msg_id": short_id,  # omp: collision-prone short id, never a key
         "session_id": sess,
         "timestamp": d.get("timestamp", ""),
         "cwd": d.get("cwd", ""),
@@ -581,7 +609,7 @@ def match_price(
 
     Matching logic:
     1. Only prices with valid_from <= ts
-    2. fnmatch glob on model_pattern
+    2. fnmatch glob on model_pattern ("*" at 0 USD is no price)
     3. Higher priority wins; on equal priority: newer valid_from wins
 
     Returns a dict with the price fields, or None if there's no match.
@@ -594,6 +622,14 @@ def match_price(
             valid_from = valid_from.replace(tzinfo=timezone.utc)
         ts_aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
         if valid_from > ts_aware:
+            continue
+        # The seeded catch-all row ("*" at 0 USD) is not a price: an unknown
+        # model has to stay visible as unpriced (cost NULL). Free models have
+        # their own 0 rows; a "*" row somebody gave a real price counts.
+        if price.model_pattern == "*" and not (
+            price.input_per_mtok or price.output_per_mtok
+            or price.cache_read_per_mtok or price.cache_write_per_mtok
+        ):
             continue
         # Glob match
         if fnmatch.fnmatch(model, price.model_pattern):
@@ -628,6 +664,72 @@ def _compute_cost_usd(
         + cache_read_tokens * price_info["cache_read_per_mtok"]
         + cache_write_tokens * price_info["cache_write_per_mtok"]
     ) / 1_000_000.0
+
+
+async def recompute_event_costs(
+    session: AsyncSession,
+    from_ts: datetime | None = None,
+    *,
+    apply: bool = True,
+    batch: int = 5_000,
+) -> int:
+    """Brings ``cost_usd`` of the booked rows in line with the price table and
+    returns how many rows differ. Commits per batch: a run that stops half way
+    is finished by the next one.
+
+    A model without a price: a 0 left behind by the old "*" fallback becomes
+    NULL (unpriced); any other stored cost stays, there is nothing to put in
+    its place.
+    """
+    prices = list((await session.exec(select(ModelPrice))).all())
+    by_model: dict[str, list[ModelPrice]] = {}
+    changed = 0
+    last_id: uuid.UUID | None = None
+    while True:
+        query = select(
+            ModelUsageEvent.id,
+            ModelUsageEvent.model,
+            ModelUsageEvent.ts,
+            ModelUsageEvent.input_tokens,
+            ModelUsageEvent.output_tokens,
+            ModelUsageEvent.cache_read_tokens,
+            ModelUsageEvent.cache_write_tokens,
+            ModelUsageEvent.cost_usd,
+        )
+        if from_ts is not None:
+            query = query.where(ModelUsageEvent.ts >= from_ts)
+        if last_id is not None:
+            query = query.where(ModelUsageEvent.id > last_id)
+        rows = (await session.exec(query.order_by(ModelUsageEvent.id).limit(batch))).all()
+        if not rows:
+            return changed
+        last_id = rows[-1].id
+        updates = []
+        for row in rows:
+            if row.model not in by_model:
+                by_model[row.model] = [p for p in prices if fnmatch.fnmatch(row.model, p.model_pattern)]
+            price = match_price(row.model, row.ts, by_model[row.model])
+            if price is not None:
+                cost: float | None = _compute_cost_usd(
+                    price,
+                    row.input_tokens,
+                    row.output_tokens,
+                    row.cache_read_tokens,
+                    row.cache_write_tokens,
+                )
+            else:
+                cost = row.cost_usd or None
+            if cost != row.cost_usd:
+                updates.append({"row_id": row.id, "cost": cost})
+        changed += len(updates)
+        if updates and apply:
+            await (await session.connection()).execute(
+                update(ModelUsageEvent.__table__)
+                .where(ModelUsageEvent.__table__.c.id == bindparam("row_id"))
+                .values(cost_usd=bindparam("cost")),
+                updates,
+            )
+            await session.commit()
 
 
 def _should_attribute_boss_path(cwd: str, git_branch: str | None) -> bool:
@@ -996,7 +1098,7 @@ async def run_harvest(
     - heads_root: head run folders (default: settings.heads_root)
 
     Returns:
-        {"files_scanned": N, "new_events": M, "skipped_private": K,
+        {"files_scanned": N, "new_events": M, "raised_events": U, "skipped_private": K,
          "operator_session_events": O, "backfilled_task_id": L, "reattributed_task_id": R,
          "grok_skipped_no_summary": G,
          "hermes_sessions_scanned": H, "source_errors": E}
@@ -1055,6 +1157,7 @@ async def run_harvest(
         "files_scanned": 0,
         "new_events": 0,
         "skipped_private": 0,
+        "raised_events": 0,
         "operator_session_events": 0,
         "backfilled_task_id": 0,
         "reattributed_task_id": 0,
@@ -1198,11 +1301,12 @@ async def run_harvest(
         stats["source_errors"] += 1
 
     logger.info(
-        "run_harvest: files=%d new=%d skipped_private=%d backfilled_task_id=%d "
+        "run_harvest: files=%d new=%d raised=%d skipped_private=%d backfilled_task_id=%d "
         "reattributed_task_id=%d grok_skipped_no_summary=%d "
         "hermes_sessions_scanned=%d source_errors=%d",
         stats["files_scanned"],
         stats["new_events"],
+        stats["raised_events"],
         stats["skipped_private"],
         stats["backfilled_task_id"],
         stats["reattributed_task_id"],
@@ -1250,6 +1354,10 @@ async def _process_jsonl_file(
 
     processed_lines = state.processed_lines if state else 0
 
+    # Counted BEFORE reading: a line written in between is read again next time
+    # (harmless, answers are keyed). Counted after, it would never be booked.
+    total_lines = _count_lines(path)
+
     # Read lines (from offset)
     records = harvest_file(path, processed_lines)
     if cwd_translate_slug and not privacy_filter:
@@ -1257,33 +1365,27 @@ async def _process_jsonl_file(
             rec["cwd"] = _translate_agent_cwd(rec.get("cwd", ""), cwd_translate_slug)
     if not records:
         # File changed but no new valid lines → update state
-        total_lines = _count_lines(path)
         await _update_harvest_state(session, state_map, path, current_mtime, total_lines)
         return
 
     # Batch dedup: which uuids are already in the DB, and which of those
     # still have task_id IS NULL (candidates for the backfill pass below)?
-    candidate_uuids = [r["uuid"] for r in records]
-    existing_result = await session.exec(
-        select(
-            ModelUsageEvent.message_uuid,
-            ModelUsageEvent.id,
-            ModelUsageEvent.task_id,
-        ).where(ModelUsageEvent.message_uuid.in_(candidate_uuids))
-    )
-    existing_rows = existing_result.all()
-    existing_uuids: set[str] = {row[0] for row in existing_rows}
+    booked_lines = {
+        row.message_uuid: row
+        for row in await _booked_rows(
+            session, ModelUsageEvent.message_uuid, [r["uuid"] for r in records]
+        )
+    }
     # uuid → event.id, only for rows still missing task_id
     existing_untasked: dict[str, Any] = {
-        row[0]: row[1] for row in existing_rows if row[2] is None
+        u: row.id for u, row in booked_lines.items() if row.task_id is None
     }
     # uuid → (event.id, task_id) for rows that already have a task — the
     # dispatch marker may correct them (see the re-attribution pass below)
     existing_tasked: dict[str, tuple[Any, Any]] = {
-        row[0]: (row[1], row[2]) for row in existing_rows if row[2] is not None
+        u: (row.id, row.task_id) for u, row in booked_lines.items() if row.task_id is not None
     }
 
-    new_records = [r for r in records if r["uuid"] not in existing_uuids]
     task_workspace_map = task_workspace_map or {}
     dispatch_tasks = (
         await _load_dispatch_tasks(session, records) if head is None else {}
@@ -1301,72 +1403,48 @@ async def _process_jsonl_file(
             return None
         return _resolve_task_id(candidates, rec.get("git_branch"), ts)
 
-    # Operator dirs under ~/.claude/projects (privacy_filter): MC-looking lines
-    # are counted on the passed-in (operator) bucket, private lines skipped.
-    new_events_count = 0
-    for rec in new_records:
-        if privacy_filter:
-            cwd = rec.get("cwd", "")
-            git_branch = rec.get("git_branch")
-            if not _should_attribute_boss_path(cwd, git_branch):
-                stats["skipped_private"] += 1
-                continue
-        eff_agent_id = agent_id
-
-        # Price matching
+    def _new_event(rec: dict[str, Any]) -> ModelUsageEvent:
         ts = _parse_ts(rec["timestamp"])
         model = rec["model"]
-        price_info = match_price(model, ts, all_prices)
-        cost_usd: float | None = None
-        if price_info is not None:
-            cost_usd = _compute_cost_usd(
-                price_info,
-                rec["input_tokens"],
-                rec["output_tokens"],
-                rec["cache_read_tokens"],
-                rec["cache_write_tokens"],
-            )
-
-        # Top-level `provider` (omp lines only) wins over the heuristic — it
-        # comes straight from the API response and avoids the heuristic
-        # misclassifying "Organization/model" style Qwen models as lmstudio.
-        provider = rec.get("provider") or _provider_from_model(model)
-        task_id = _resolve_task_for_rec(rec, ts)
-
-        event = ModelUsageEvent(
+        return ModelUsageEvent(
             id=uuid.uuid4(),
-            agent_id=eff_agent_id,
-            task_id=task_id,
+            agent_id=agent_id,
+            task_id=_resolve_task_for_rec(rec, ts),
             harness=harness,
             model=model,
-            provider=provider,
+            # Top-level `provider` (omp lines only) wins over the heuristic — it
+            # comes straight from the API response and avoids the heuristic
+            # misclassifying "Organization/model" style Qwen models as lmstudio.
+            provider=rec.get("provider") or _provider_from_model(model),
             session_id=rec["session_id"],
             message_uuid=rec["uuid"],
+            message_id=rec.get("message_key"),
             input_tokens=rec["input_tokens"],
             output_tokens=rec["output_tokens"],
             cache_read_tokens=rec["cache_read_tokens"],
             cache_write_tokens=rec["cache_write_tokens"],
-            cost_usd=cost_usd,
+            cost_usd=_cost_of_record(rec, ts, all_prices),
             ts=ts,
             source_file=path,
             head_run_id=head["head_run_id"] if head else None,
             locality=head["locality"] if head else None,
         )
 
-        # Idempotent insert: UNIQUE constraint as backstop (race condition
-        # when two harvester runs execute in parallel).
-        # Use a nested transaction (SAVEPOINT) so an IntegrityError only rolls
-        # back this one row instead of losing the whole batch.
-        try:
-            async with session.begin_nested():
-                session.add(event)
-            new_events_count += 1
-            if harness == OPERATOR_SESSION_HARNESS:
-                stats["operator_session_events"] = stats.get("operator_session_events", 0) + 1
-        except IntegrityError:
-            logger.debug("harvest: duplicate uuid %s (UNIQUE conflict) — skipped", rec["uuid"])
+    # Operator dirs under ~/.claude/projects (privacy_filter): MC-looking lines
+    # are counted on the passed-in (operator) bucket, private lines skipped.
+    countable: list[dict[str, Any]] = []
+    for rec in records:
+        if privacy_filter and not _should_attribute_boss_path(
+            rec.get("cwd", ""), rec.get("git_branch")
+        ):
+            stats["skipped_private"] += 1
+            continue
+        countable.append(rec)
 
+    new_events_count = await _book_answers(session, countable, booked_lines, _new_event, stats)
     stats["new_events"] += new_events_count
+    if harness == OPERATOR_SESSION_HARNESS:
+        stats["operator_session_events"] += new_events_count
 
     # Backfill pass: lines already harvested (dedup-skipped above) whose
     # event still has task_id IS NULL get re-attributed now that the task
@@ -1413,8 +1491,181 @@ async def _process_jsonl_file(
             stats["reattributed_task_id"] += 1
 
     # Update harvest state
-    total_lines = _count_lines(path)
     await _update_harvest_state(session, state_map, path, current_mtime, total_lines)
+
+
+_LOOKUP_CHUNK = 5_000  # a statement takes at most 32,767 parameters (asyncpg)
+
+
+async def _booked_rows(session: AsyncSession, column: Any, values: list[str]) -> list[Any]:
+    """The booked rows whose ``column`` (message_uuid or message_id) is one of
+    ``values``, as plain rows: another run may change them meanwhile."""
+    rows: list[Any] = []
+    for i in range(0, len(values), _LOOKUP_CHUNK):
+        rows += (
+            await session.exec(
+                select(
+                    ModelUsageEvent.id,
+                    ModelUsageEvent.message_uuid,
+                    ModelUsageEvent.message_id,
+                    ModelUsageEvent.task_id,
+                    ModelUsageEvent.output_tokens,
+                    ModelUsageEvent.ts,
+                ).where(column.in_(values[i : i + _LOOKUP_CHUNK]))
+            )
+        ).all()
+    return rows
+
+
+async def _removed_uuids(session: AsyncSession, uuids: list[str]) -> set[str]:
+    """The uuids among ``uuids`` that the count-once cleanup removed."""
+    found: set[str] = set()
+    for i in range(0, len(uuids), _LOOKUP_CHUNK):
+        found.update(
+            (
+                await session.exec(
+                    select(ModelUsageRemoved.message_uuid).where(
+                        ModelUsageRemoved.message_uuid.in_(uuids[i : i + _LOOKUP_CHUNK])
+                    )
+                )
+            ).all()
+        )
+    return found
+
+
+def _cost_of_record(rec: dict[str, Any], ts: datetime, all_prices: list[ModelPrice]) -> float | None:
+    """List-price cost of one parsed record (None: no price for the model)."""
+    price_info = match_price(rec["model"], ts, all_prices)
+    if price_info is None:
+        return None
+    return _compute_cost_usd(
+        price_info,
+        rec["input_tokens"],
+        rec["output_tokens"],
+        rec["cache_read_tokens"],
+        rec["cache_write_tokens"],
+    )
+
+
+async def _raise_row(session: AsyncSession, row_id: Any, line: ModelUsageEvent) -> bool:
+    """Puts the numbers of ``line`` on a booked row if ``line`` is the better
+    line of the answer: higher output, or the same output and later. The
+    condition is part of the UPDATE, so of two runs at once the better line
+    stays, whichever comes last. True when the row changed."""
+    result = await session.exec(
+        update(ModelUsageEvent)
+        .where(
+            ModelUsageEvent.id == row_id,
+            or_(
+                ModelUsageEvent.output_tokens < line.output_tokens,
+                and_(
+                    ModelUsageEvent.output_tokens == line.output_tokens,
+                    ModelUsageEvent.ts < line.ts,
+                ),
+            ),
+        )
+        .values(
+            input_tokens=line.input_tokens,
+            output_tokens=line.output_tokens,
+            cache_read_tokens=line.cache_read_tokens,
+            cache_write_tokens=line.cache_write_tokens,
+            cost_usd=line.cost_usd,
+            ts=line.ts,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    return bool(result.rowcount)
+
+
+async def _book_answers(
+    session: AsyncSession,
+    records: list[dict[str, Any]],
+    booked_lines: dict[str, Any],
+    new_event: Callable[[dict[str, Any]], ModelUsageEvent],
+    stats: dict[str, int],
+) -> int:
+    """Books the records of one file, one row per answer; returns the new rows.
+
+    The lines of one answer share a ``message_key``. The line with the highest
+    output wins, on a tie the last one, and all numbers come from that line.
+    A row that already stands for the answer is raised to it, never doubled:
+
+    1. the row that carries the key (an earlier run, another file);
+    2. a row from before the key existed, booked on one of these lines: it
+       gets the key;
+    3. a line the count-once cleanup removed: the answer is already counted
+       in the row that stayed, nothing is booked.
+
+    Lines without a key (no message.id, omp) are booked per uuid.
+    """
+    answers: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        answers.setdefault(rec.get("message_key") or f"uuid:{rec['uuid']}", []).append(rec)
+
+    booked = {
+        row.message_id: row
+        for row in await _booked_rows(
+            session,
+            ModelUsageEvent.message_id,
+            [key for key, lines in answers.items() if lines[0].get("message_key")],
+        )
+    }
+    unknown = [
+        rec["uuid"]
+        for key, lines in answers.items()
+        if key not in booked
+        for rec in lines
+        if rec["uuid"] not in booked_lines
+    ]
+    removed = await _removed_uuids(session, unknown)
+
+    new_rows = 0
+    for lines in answers.values():
+        _, best = max(
+            enumerate(lines), key=lambda il: (il[1]["output_tokens"], _parse_ts(il[1]["timestamp"]), il[0])
+        )
+        key = best.get("message_key")
+        row = booked.get(key) if key else None
+        if row is None:
+            known = [booked_lines[rec["uuid"]] for rec in lines if rec["uuid"] in booked_lines]
+            if known and key is None:
+                continue
+            if known:
+                row = max(known, key=lambda r: (r.output_tokens, _aware(r.ts)))
+                if row.message_id is None:
+                    await session.exec(
+                        update(ModelUsageEvent)
+                        .where(ModelUsageEvent.id == row.id)
+                        .values(message_id=key)
+                        .execution_options(synchronize_session=False)
+                    )
+        if row is None:
+            if any(rec["uuid"] in removed for rec in lines):
+                continue
+            event = new_event(best)
+            # Idempotent insert: the UNIQUE keys as backstop (race condition
+            # when two harvester runs execute in parallel). A nested
+            # transaction (SAVEPOINT) so an IntegrityError only rolls back
+            # this one row instead of losing the whole batch.
+            try:
+                async with session.begin_nested():
+                    session.add(event)
+                new_rows += 1
+                continue
+            except IntegrityError:
+                logger.debug("harvest: %s booked by a parallel run", key or best["uuid"])
+                if key is None:
+                    continue
+                parallel = await _booked_rows(session, ModelUsageEvent.message_id, [key])
+                if not parallel:
+                    continue
+                row = parallel[0]
+        if (row.output_tokens, _aware(row.ts)) < (
+            best["output_tokens"],
+            _parse_ts(best["timestamp"]),
+        ) and await _raise_row(session, row.id, new_event(best)):
+            stats["raised_events"] += 1
+    return new_rows
 
 
 _RUN_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -1544,10 +1795,12 @@ async def _update_harvest_state(
 
 
 def _count_lines(path: str) -> int:
-    """Counts lines in a file (for offset state)."""
+    """Counts the finished lines of a file (for offset state). A last line
+    without a line break may still be in the middle of being written: it is
+    left for the next read."""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return sum(1 for _ in f)
+            return sum(1 for line in f if line.endswith("\n"))
     except OSError:
         return 0
 

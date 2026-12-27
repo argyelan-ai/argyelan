@@ -27,7 +27,7 @@ from app.services.token_harvester import parse_transcript_line, _should_attribut
 def scan_paths(base_paths: list[str]) -> None:
     total_files = 0
     total_lines = 0
-    total_parsed = 0
+    best: dict[str, dict] = {}  # answer key -> the line that counts
     total_skipped_synth = 0
     total_skipped_user = 0
     total_skipped_boss_private = 0
@@ -80,16 +80,23 @@ def scan_paths(base_paths: list[str]) -> None:
                                 total_skipped_boss_private += 1
                                 continue
 
-                        total_parsed += 1
-                        m = rec["model"]
-                        by_model[m]["count"] += 1
-                        by_model[m]["input"] += rec["input_tokens"]
-                        by_model[m]["output"] += rec["output_tokens"]
-                        by_model[m]["cache_read"] += rec["cache_read_tokens"]
-                        by_model[m]["cache_write"] += rec["cache_write_tokens"]
+                        # One answer = several lines: the one with the
+                        # highest output counts (same rule as the harvester).
+                        key = rec.get("message_key") or rec["uuid"]
+                        if key not in best or rec["output_tokens"] >= best[key]["output_tokens"]:
+                            best[key] = rec
 
             except OSError as e:
                 print(f"    [FEHLER] {jsonl_path}: {e}")
+
+    total_parsed = len(best)
+    for rec in best.values():
+        m = rec["model"]
+        by_model[m]["count"] += 1
+        by_model[m]["input"] += rec["input_tokens"]
+        by_model[m]["output"] += rec["output_tokens"]
+        by_model[m]["cache_read"] += rec["cache_read_tokens"]
+        by_model[m]["cache_write"] += rec["cache_write_tokens"]
 
     print("\n" + "=" * 70)
     print(f"ZUSAMMENFASSUNG")

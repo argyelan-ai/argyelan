@@ -171,42 +171,15 @@ async def recompute_costs(
 ):
     """Recompute cost_usd for all events (from from_ts if given) using the current price table.
 
-    Returns {"updated": N}.
+    Returns {"updated": N}, N = events whose cost changed. A model without a
+    price loses the 0 USD of the old fallback and shows as unpriced.
     """
-    from app.services.token_harvester import match_price, _compute_cost_usd
+    from app.services.token_harvester import recompute_event_costs
 
-    # Load prices
-    prices_result = await session.exec(select(ModelPrice))
-    all_prices = list(prices_result.all())
-
-    # Load events (optionally from from_ts)
-    query = select(ModelUsageEvent)
-    if payload.from_ts:
-        from_ts = payload.from_ts
-        if from_ts.tzinfo is None:
-            from_ts = from_ts.replace(tzinfo=timezone.utc)
-        query = query.where(ModelUsageEvent.ts >= from_ts)
-
-    result = await session.exec(query)
-    events = result.all()
-
-    updated = 0
-    for event in events:
-        price_info = match_price(event.model, event.ts, all_prices)
-        if price_info is not None:
-            new_cost = _compute_cost_usd(
-                price_info,
-                event.input_tokens,
-                event.output_tokens,
-                event.cache_read_tokens,
-                event.cache_write_tokens,
-            )
-            event.cost_usd = new_cost
-            session.add(event)
-            updated += 1
-
-    await session.commit()
-    return {"updated": updated}
+    from_ts = payload.from_ts
+    if from_ts is not None and from_ts.tzinfo is None:
+        from_ts = from_ts.replace(tzinfo=timezone.utc)
+    return {"updated": await recompute_event_costs(session, from_ts)}
 
 
 @router.patch("/model-prices/{price_id}")

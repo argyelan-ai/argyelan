@@ -233,7 +233,7 @@ class WatchdogService(HealthChecksMixin, SessionMonitorMixin, TaskMonitorMixin):
                 try:
                     from app.services.token_harvester import run_harvest
                     harvest_stats = await run_harvest(session)
-                    if harvest_stats["new_events"] > 0:
+                    if harvest_stats["new_events"] > 0 or harvest_stats.get("raised_events", 0) > 0:
                         logger.info(
                             "Token harvester: %d new events, %d private skipped",
                             harvest_stats["new_events"],

@@ -389,6 +389,15 @@ describe("InsightsDetails", () => {
     expect(screen.queryByText("Operator sessions")).toBeNull();
   });
 
+  it("says that a model has no price, a free one stays at 0", async () => {
+    const [cloud, local] = mkByModel();
+    vi.spyOn(api.intelligence, "byModel").mockResolvedValue([local, { ...cloud, model: "unpriced", cost_usd: null }]);
+    wrap(<InsightsDetails />);
+    fireEvent.click(within(screen.getByTestId("details-models")).getByRole("button"));
+    expect((await screen.findByText("unpriced")).closest("li")).toHaveTextContent("no price");
+    expect(screen.getByText("local-flash").closest("li")).toHaveTextContent("$0.00");
+  });
+
   it("applies the time range to the details", async () => {
     wrap(<InsightsDetails />);
     fireEvent.click(screen.getByRole("radio", { name: "7 days" }));

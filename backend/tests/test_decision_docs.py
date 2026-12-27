@@ -100,7 +100,8 @@ from app.services.decision_docs import (
 # +1 on 2026-12-25: ADR-121 (a place per chat) — Accepted, operator
 #   decisions D1–D5 of 2026-12-25.
 # +1 on 2026-12-26: ADR-122 (the screen of a place) — Accepted.
-EXPECTED_DECISION_DOCS = 120
+# +1 on 2026-12-27: ADR-123 (each answer counts once) — Accepted.
+EXPECTED_DECISION_DOCS = 121
 
 
 def _repo_root() -> Path:
