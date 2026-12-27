@@ -97,6 +97,15 @@ export function pointAt(clientX: number, clientY: number, box: ScreenBox, rotate
   return { x: sy, y: clampUnit(1 - sx) };
 }
 
+export function edgeAt(clientX: number, clientY: number, box: ScreenBox): ScreenPoint | null {
+  if (![clientX, clientY, box.left, box.top, box.width, box.height].every(Number.isFinite)) return null;
+  if (box.width <= 0 || box.height <= 0) return null;
+  return {
+    x: clamp(clientX, box.left, box.left + box.width),
+    y: clamp(clientY, box.top, box.top + box.height),
+  };
+}
+
 export function keyOf(event: KeyEventLike): ScreenKeyMessage | ScreenTextMessage | null {
   if (event.isComposing) return null;
   const key = event.key;

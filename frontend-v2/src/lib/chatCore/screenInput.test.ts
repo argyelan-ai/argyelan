@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseScreenText } from "./screen";
-import { keyOf, pointAt, textMessages, wheelOf } from "./screenInput";
+import { edgeAt, keyOf, pointAt, textMessages, wheelOf } from "./screenInput";
 
 const box = { left: 100, top: 50, width: 200, height: 100 };
 
@@ -30,6 +30,21 @@ describe("pointAt", () => {
   it("clamps to the edge within the box", () => {
     expect(pointAt(100, 50, box, false)).toEqual({ x: 0, y: 0 });
     expect(pointAt(300, 150, box, true)).toEqual({ x: 1, y: 0 });
+  });
+});
+
+describe("edgeAt", () => {
+  it("clamps an outside point to the nearest edge of the box", () => {
+    expect(edgeAt(99, 100, box)).toEqual({ x: 100, y: 100 });
+    expect(edgeAt(301, 100, box)).toEqual({ x: 300, y: 100 });
+    expect(edgeAt(200, 49, box)).toEqual({ x: 200, y: 50 });
+    expect(edgeAt(200, 151, box)).toEqual({ x: 200, y: 150 });
+    expect(edgeAt(500, 20, box)).toEqual({ x: 300, y: 50 });
+  });
+
+  it("returns null for invalid or zero-size boxes", () => {
+    expect(edgeAt(Number.NaN, 100, box)).toBeNull();
+    expect(edgeAt(200, 100, { left: 0, top: 0, width: 0, height: 10 })).toBeNull();
   });
 });
 
