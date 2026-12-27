@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 /** Space between a notice and what it stands above (px). */
 const GAP = 12;
@@ -23,8 +23,8 @@ function read(): BottomDock | null {
   let right = -Infinity;
   for (const el of document.querySelectorAll("[data-bottom-dock]")) {
     const r = el.getBoundingClientRect();
-    // Hidden (the other layout) or slid out of the window: nothing to keep free.
-    if (r.width === 0 || r.height === 0 || r.top >= window.innerHeight) continue;
+    // Hidden (the other layout) or outside the window: nothing to keep free.
+    if (r.width === 0 || r.height === 0 || r.top <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
     top = Math.min(top, r.top);
     left = Math.min(left, r.left);
     right = Math.max(right, r.right);
@@ -42,7 +42,9 @@ function read(): BottomDock | null {
  */
 export function useBottomDock(active: boolean): BottomDock | null {
   const [dock, setDock] = useState<BottomDock | null>(null);
-  useEffect(() => {
+  // Before the first paint: a new notice never shows at the last one's place.
+  // After the end the place is kept, the notice still fades out there.
+  useLayoutEffect(() => {
     if (!active) return;
     let frame = 0;
     const tick = () => {

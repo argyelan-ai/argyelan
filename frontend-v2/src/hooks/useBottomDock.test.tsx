@@ -39,11 +39,24 @@ describe("a notice leaves the message field free", () => {
 
   it("a hidden field counts for nothing; without one the undo stands at the bottom", async () => {
     dock(0, 0, 0, 0);
+    dock(-700, 600, 600, 100);
+    dock(300, -90, 600, 80);
     render(<ChatUndoToast />);
     act(() => showUndoToast("Chat deleted", () => {}));
     await act(() => new Promise((r) => setTimeout(r, 50)));
     expect(undoLayer().style.bottom).toBe("");
     expect(undoLayer()).toHaveClass("bottom-4");
+  });
+
+  it("the next notice stands right from its first moment, not where the last one stood", async () => {
+    const field = dock(300, 700, 600, 100);
+    render(<ChatUndoToast />);
+    act(() => showUndoToast("Chat deleted", () => {}));
+    expect(undoLayer()).toHaveStyle({ bottom: "112px" });
+    act(() => dismissUndoToast());
+    field.remove();
+    act(() => showUndoToast("Chat deleted", () => {}));
+    expect(undoLayer().style.bottom).toBe("");
   });
 
   it("a toast in the corner rises only over a field that reaches into the corner", async () => {
