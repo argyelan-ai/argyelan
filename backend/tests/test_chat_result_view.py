@@ -150,9 +150,9 @@ async def test_a_page_at_the_top_of_the_files_folder(rig):
 async def test_a_page_with_spaces_and_accents_in_its_name(rig):
     folder = _files(rig) / "Wetter Woche"
     folder.mkdir()
-    (folder / "Übersicht.html").write_text("<p>ok</p>")
-    url = await _page(rig, "Wetter Woche/Übersicht.html")
-    assert url.endswith("/" + quote("Übersicht.html"))
+    (folder / "Übersicht.html").write_text("<p>ok</p>")  # lang-de-ok: accented file name under test
+    url = await _page(rig, "Wetter Woche/Übersicht.html")  # lang-de-ok: accented file name under test
+    assert url.endswith("/" + quote("Übersicht.html"))  # lang-de-ok: accented file name under test
     got = await _anon_get(rig.client, url)
     assert got.status_code == 200 and got.content.endswith(b"<p>ok</p>")
 
