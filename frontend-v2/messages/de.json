@@ -6892,7 +6892,8 @@
       "none": "Keine Datei passt.",
       "noFolder": "Dieser Chat hat keinen Ordner.",
       "error": "Die Dateien sind gerade nicht lesbar.",
-      "more": "Nur ein Teil eines grossen Ordners wurde durchsucht."
+      "more": "Nur ein Teil eines grossen Ordners wurde durchsucht.",
+      "changes": "{count, plural, one {Änderungen · # Datei} other {Änderungen · # Dateien}}"
     },
     "commands": {
       "label": "Befehle",
@@ -7378,6 +7379,31 @@
       "keyUp": "Pfeil oben",
       "keyDown": "Pfeil unten",
       "keyRight": "Pfeil rechts"
+    },
+    "result": {
+      "open": "Öffnen",
+      "openName": "{name} öffnen",
+      "download": "Herunterladen",
+      "downloadName": "{name} herunterladen",
+      "downloadFailed": "Herunterladen fehlgeschlagen",
+      "loading": "Wird geladen …",
+      "retry": "Nochmals versuchen",
+      "noPreview": "Diese Art Datei lässt sich hier nicht zeigen. Zum Öffnen herunterladen.",
+      "pdfTitle": "PDF {name}",
+      "kind": {
+        "html": "Webseite",
+        "image": "Bild",
+        "pdf": "PDF",
+        "markdown": "Dokument",
+        "svg": "Zeichnung",
+        "text": "Textdatei"
+      },
+      "trouble": {
+        "gone": "Diese Datei ist nicht mehr da.",
+        "tooLarge": "Diese Datei ist zu gross, um sie hier zu zeigen. Zum Öffnen herunterladen.",
+        "noAccess": "Du kannst diese Datei nicht öffnen.",
+        "failed": "Die Datei ist gerade nicht lesbar."
+      }
     }
   },
   "errorPage": {

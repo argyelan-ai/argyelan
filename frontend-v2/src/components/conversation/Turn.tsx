@@ -5,7 +5,7 @@
  * operator, the answer. The chain is open while the turn runs and folds when
  * its end arrives — read from the turn entry, nothing else (ADR-117 §2.2).
  */
-import { memo, useId, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useContext, useId, useMemo, useState, type MouseEvent, type ReactElement, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { IconChevronDown, IconChevronRight, IconCircleCheck, IconFileDiff, IconHandStop, IconPlayerStop, IconAlertCircle } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
@@ -21,6 +21,8 @@ import { Counts, Diff } from "./Diff";
 import { Guard } from "./Guard";
 import { Prose } from "./Prose";
 import { PermissionCard, isAnswerable } from "./PermissionCard";
+import { ChatId } from "./Picture";
+import { ResultCard } from "./ResultCard";
 import { QuestionCard, type AnswerFn } from "./QuestionCard";
 import { NoteText, StepRow, stepVerb } from "./StepRow";
 import { STEP_ICON } from "./stepIcons";
@@ -90,10 +92,30 @@ function openNearest(e: MouseEvent<HTMLElement>) {
 
 const fileName = (path: string) => path.split("/").pop() || path;
 
-function FilesCard({ files }: { files: FileChange[] }) {
+/** The line changes of a turn, in a dialog opened by `trigger`. */
+function ChangesDialog({ files, trigger }: { files: FileChange[]; trigger: ReactElement }) {
   const t = useTranslations("conversation");
   const changes = useMemo(() => files.map((f) => ({ ...f, whole: wholeChange(f) })), [files]);
-  const [first] = changes;
+  return (
+    <Dialog title={t("files.title")} className="md:w-[680px]" trigger={trigger}>
+      <div className="flex flex-col gap-4">
+        {changes.map((f) => (
+          <section key={f.path} className="flex flex-col gap-2">
+            <h3 className="flex gap-2 text-xs">
+              <span className="min-w-0 flex-1 font-mono wrap-anywhere">{f.path}</span>
+              <span className="shrink-0 text-ui-muted-foreground">{f.whole ? <Counts stats={f.whole} /> : t("files.edits", { count: f.edits.length })}</span>
+            </h3>
+            {(f.whole ? [f.whole] : f.edits.flatMap((e) => lineDiff(e) ?? [])).map((d, i) => <Diff key={i} diff={d} cut={t("step.cut")} />)}
+          </section>
+        ))}
+      </div>
+    </Dialog>
+  );
+}
+
+function FilesCard({ files }: { files: FileChange[] }) {
+  const t = useTranslations("conversation");
+  const first = files.length === 1 ? wholeChange(files[0]) : null;
   return (
     <div className="@container rounded-lg hairline bg-ui-card py-1.5 pr-1.5 pl-3">
       {/* Too little room beside the name (a very large font): the button goes below it. */}
@@ -103,25 +125,28 @@ function FilesCard({ files }: { files: FileChange[] }) {
         <div className="text-sm">{t("files.changed", { count: files.length })}</div>
         <div className="flex gap-1.5 text-xs text-ui-muted-foreground">
           <span className="truncate font-mono">{files.map((f) => fileName(f.path)).join(", ")}</span>
-          {files.length === 1 && first.whole ? <span className="shrink-0"><Counts stats={first.whole} /></span> : null}
+          {first ? <span className="shrink-0"><Counts stats={first} /></span> : null}
         </div>
       </div>
-      <Dialog title={t("files.title")} className="md:w-[680px]" trigger={<LineButton size="md">{t("files.view")}</LineButton>}>
-        <div className="flex flex-col gap-4">
-          {changes.map((f) => (
-            <section key={f.path} className="flex flex-col gap-2">
-              <h3 className="flex gap-2 text-xs">
-                <span className="min-w-0 flex-1 font-mono wrap-anywhere">{f.path}</span>
-                <span className="shrink-0 text-ui-muted-foreground">{f.whole ? <Counts stats={f.whole} /> : t("files.edits", { count: f.edits.length })}</span>
-              </h3>
-              {(f.whole ? [f.whole] : f.edits.flatMap((e) => lineDiff(e) ?? [])).map((d, i) => <Diff key={i} diff={d} cut={t("step.cut")} />)}
-            </section>
-          ))}
-        </div>
-      </Dialog>
+      <ChangesDialog files={files} trigger={<LineButton size="md">{t("files.view")}</LineButton>} />
       </div>
     </div>
   );
+}
+
+/** What the turn made in the chat's files folder (card B), or its line changes. */
+function TurnFiles({ files, results, version }: { files: FileChange[]; results?: string; version: string }) {
+  const t = useTranslations("conversation");
+  const chatId = useContext(ChatId);
+  const paths = useMemo(() => (results ? results.split("\n") : []), [results]);
+  if (!paths.length || !chatId) return <FilesCard files={files} />;
+  const trigger = (
+    <LineButton>
+      <IconFileDiff aria-hidden className="size-4 text-ui-muted-foreground" stroke={STROKE} />
+      {t("files.changes", { count: files.length })}
+    </LineButton>
+  );
+  return <ResultCard chatId={chatId} paths={paths} version={version} changes={<ChangesDialog files={files} trigger={trigger} />} />;
 }
 
 interface TurnProps {
@@ -146,9 +171,11 @@ interface TurnProps {
   latest?: boolean;
   /** The chat's computer for the running last turn. */
   screen?: ReactNode;
+  /** Files of the chat's files folder this turn wrote last, one per line, main first (`newestResults`). */
+  results?: string;
 }
 
-export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false, screen }: TurnProps) {
+export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false, screen, results }: TurnProps) {
   const t = useTranslations("conversation");
   const { turn } = item;
   const steps = item.steps.filter((s) => !inSight(s));
@@ -256,7 +283,7 @@ export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen,
           </Guard>
         );
       })}
-      {!running && item.files.length ? <FilesCard files={item.files} /> : null}
+      {!running && item.files.length ? <TurnFiles files={item.files} results={results} version={turn?.ended_at ?? item.key} /> : null}
       {screen}
     </section>
   );

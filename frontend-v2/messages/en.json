@@ -6892,7 +6892,8 @@
       "none": "No file matches.",
       "noFolder": "This chat has no folder.",
       "error": "The files cannot be read right now.",
-      "more": "Only part of a large folder was searched."
+      "more": "Only part of a large folder was searched.",
+      "changes": "{count, plural, one {Changes · # file} other {Changes · # files}}"
     },
     "commands": {
       "label": "Commands",
@@ -7378,6 +7379,31 @@
       "keyUp": "Up arrow",
       "keyDown": "Down arrow",
       "keyRight": "Right arrow"
+    },
+    "result": {
+      "open": "Open",
+      "openName": "Open {name}",
+      "download": "Download",
+      "downloadName": "Download {name}",
+      "downloadFailed": "Download failed",
+      "loading": "Loading …",
+      "retry": "Try again",
+      "noPreview": "This kind of file cannot be shown here. Download it to open it.",
+      "pdfTitle": "PDF {name}",
+      "kind": {
+        "html": "Web page",
+        "image": "Picture",
+        "pdf": "PDF",
+        "markdown": "Document",
+        "svg": "Drawing",
+        "text": "Text file"
+      },
+      "trouble": {
+        "gone": "This file is no longer there.",
+        "tooLarge": "This file is too large to show here. Download it to open it.",
+        "noAccess": "You cannot open this file.",
+        "failed": "The file cannot be read right now."
+      }
     }
   },
   "errorPage": {

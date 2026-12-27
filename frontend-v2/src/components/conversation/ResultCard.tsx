@@ -1,0 +1,186 @@
+"use client";
+
+/**
+ * Card B under an answer: what the turn made in the chat's files folder, with
+ * a still of the main file and "Open" (side panel plan, package 2). Several
+ * files: the main one leads, the others are rows below it. The line changes
+ * stay one tap away (`changes`, the button of the changes dialog).
+ *
+ * Cheap while scrolling, and nothing of a page runs here: the still is read
+ * only once the card comes near the screen, once per card, at most
+ * `STILL_MAX_BYTES` of it. A page is never drawn — its title, first heading
+ * and first lines are read with DOMParser (inert) and set in MC's own type
+ * (`pageStill`): pure markup can freeze MC when it is drawn, the reason the
+ * task previews wait for a tap (`HtmlPreview`). A picture is drawn from its
+ * bytes with the type of its name; a drawing (SVG) or a PDF shows its kind.
+ */
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useTranslations } from "next-intl";
+import { IconBrowser, IconFile, IconFileText, IconFileTypePdf, IconPhoto, IconVector, type Icon } from "@tabler/icons-react";
+import { Button } from "@/components/foundation/Button";
+import { Skeleton } from "@/components/foundation/Indicators";
+import { readPlaceFile } from "@/lib/chatCore/computer";
+import { PICTURE_TYPES, extensionOf, markdownStill, nameOf, pageStill, resultKind, type PageStill, type ResultKind } from "@/lib/chatCore/result";
+import { LineButton } from "./LineButton";
+import { openResult } from "./openResult";
+
+const STROKE = 1.75;
+/** Most bytes read for the still of a page or a Markdown text. */
+export const STILL_MAX_BYTES = 256 * 1024;
+/** Most bytes read for the still of a picture. */
+export const STILL_PICTURE_MAX_BYTES = 8 * 1024 * 1024;
+/** How far below the screen a card starts reading its still. */
+const AHEAD = "300px";
+
+const ICONS: Record<ResultKind, Icon> = {
+  html: IconBrowser,
+  image: IconPhoto,
+  pdf: IconFileTypePdf,
+  markdown: IconFileText,
+  svg: IconVector,
+  text: IconFileText,
+};
+
+type Still = { kind: "none" } | { kind: "words"; still: PageStill } | { kind: "picture"; url: string } | { kind: "missing" };
+
+/** Becomes true once the element is near the screen, and stays so. */
+function useNear<T extends Element>(): [React.RefObject<T | null>, boolean] {
+  const ref = useRef<T>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    if (near) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    const seen = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setNear(true), { rootMargin: `${AHEAD} 0px ${AHEAD} 0px` });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [near]);
+  return [ref, near];
+}
+
+function useStill(chatId: string, path: string, version: string, near: boolean): Still | null {
+  const kind = resultKind(path);
+  const wants = kind === "html" || kind === "markdown" || kind === "image";
+  const [still, setStill] = useState<Still | null>(wants ? null : { kind: "none" });
+  useEffect(() => {
+    if (!near || !wants) return;
+    const abort = new AbortController();
+    let url: string | null = null;
+    readPlaceFile(chatId, path, kind === "image" ? STILL_PICTURE_MAX_BYTES : STILL_MAX_BYTES, abort.signal).then(
+      async (blob) => {
+        if (abort.signal.aborted) return;
+        if (kind === "image") {
+          url = URL.createObjectURL(blob.slice(0, blob.size, PICTURE_TYPES[extensionOf(path)]));
+          setStill({ kind: "picture", url });
+          return;
+        }
+        const text = await blob.text();
+        if (!abort.signal.aborted) setStill({ kind: "words", still: kind === "html" ? pageStill(text) : markdownStill(text) });
+      },
+      (error) => {
+        if (abort.signal.aborted) return;
+        const gone = (error as { reason?: string } | null)?.reason === "file_unknown";
+        setStill(gone ? { kind: "missing" } : { kind: "none" });
+      },
+    );
+    return () => {
+      abort.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [chatId, path, version, near, wants, kind]);
+  return still;
+}
+
+function KindIcon({ path, className }: { path: string; className?: string }) {
+  const Glyph = ICONS[resultKind(path) ?? "text"] ?? IconFile;
+  return <Glyph aria-hidden className={className} stroke={STROKE} />;
+}
+
+/** The still of the main file: a page's words on paper, a picture, or its kind. */
+function StillArea({ path, still }: { path: string; still: Still | null }) {
+  const t = useTranslations("conversation.result");
+  if (still === null)
+    return (
+      <div className="flex h-32 flex-col justify-center gap-2 p-4">
+        <Skeleton className="h-5 w-2/3" />
+        <Skeleton className="h-3 w-5/6" />
+      </div>
+    );
+  if (still.kind === "picture")
+    // eslint-disable-next-line @next/next/no-img-element -- a blob of the chat's own file
+    return <img src={still.url} alt="" className="block h-44 w-full bg-ui-muted object-cover" />;
+  if (still.kind === "words" && (still.still.heading || still.still.text))
+    return (
+      // The page's own words, set by MC on paper: the page itself is not drawn here.
+      <div className="flex h-32 flex-col justify-center gap-1 overflow-hidden bg-ui-foreground px-4 py-3.5 text-ui-background" dir="auto">
+        {still.still.heading ? <p className="line-clamp-2 text-xl font-semibold tracking-tight">{still.still.heading}</p> : null}
+        {still.still.text ? <p className="line-clamp-3 text-sm">{still.still.text}</p> : null}
+      </div>
+    );
+  return (
+    <div className="flex h-28 items-center justify-center gap-2 bg-ui-muted text-sm text-ui-muted-foreground">
+      <KindIcon path={path} className="size-5" />
+      <span>{still.kind === "missing" ? t("trouble.gone") : t(`kind.${resultKind(path) ?? "text"}`)}</span>
+    </div>
+  );
+}
+
+interface ResultCardProps {
+  chatId: string;
+  /** Below the files folder, the main one first. */
+  paths: string[];
+  /** Changes when the turn is another one: the still is read again. */
+  version: string;
+  /** The button that opens the line changes of the turn. */
+  changes: ReactNode;
+}
+
+export function ResultCard({ chatId, paths, version, changes }: ResultCardProps) {
+  const t = useTranslations("conversation.result");
+  const [main, ...others] = paths;
+  const [ref, near] = useNear<HTMLDivElement>();
+  const still = useStill(chatId, main, version, near);
+  const words = still?.kind === "words" ? still.still : null;
+  const title = words?.title ?? words?.heading ?? nameOf(main);
+  const kind = resultKind(main) ?? "text";
+  return (
+    <div ref={ref} data-region="result-card" className="@container overflow-hidden rounded-lg hairline bg-ui-card">
+      {/* The still opens it too; the button below is the way for a keyboard and a screen reader. */}
+      <div aria-hidden className="cursor-pointer hairline-b" onClick={() => openResult(chatId, main)}>
+        <StillArea path={main} still={still} />
+      </div>
+      <div className="flex items-center gap-3 py-2 pr-2 pl-3.5 @max-[15rem]:flex-wrap">
+        <div className="min-w-0 flex-1 @max-[15rem]:basis-3/4">
+          <p className="truncate text-sm font-medium" dir="auto">{title}</p>
+          <p className="flex min-w-0 gap-1.5 text-xs text-ui-muted-foreground">
+            <span className="shrink-0">{t(`kind.${kind}`)}</span>
+            {title !== nameOf(main) ? (
+              <>
+                <span aria-hidden>·</span>
+                <span className="truncate font-mono">{nameOf(main)}</span>
+              </>
+            ) : null}
+          </p>
+        </div>
+        <Button variant="secondary" onClick={() => openResult(chatId, main)} aria-label={t("openName", { name: nameOf(main) })}>
+          {t("open")}
+        </Button>
+      </div>
+      {others.length ? (
+        <ul className="hairline-t py-1">
+          {others.map((path) => (
+            <li key={path} className="flex items-center gap-2.5 py-0.5 pr-2 pl-3.5">
+              <KindIcon path={path} className="size-4 shrink-0 text-ui-muted-foreground" />
+              <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>{path}</span>
+              <LineButton onClick={() => openResult(chatId, path)} aria-label={t("openName", { name: nameOf(path) })}>{t("open")}</LineButton>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="hairline-t py-1 pr-2 pl-1.5">{changes}</div>
+    </div>
+  );
+}
