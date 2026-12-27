@@ -52,8 +52,9 @@ class FakeClient:
         # empty = always session_result's id, the single-session default.
         self._new_ids = list(new_ids or [])
         self._new_raises = new_raises
-        self.last_session_result = session_result or {}
-        self._session_result = session_result or {}
+        session_result = session_result or {}
+        self._session_result = self.last_session_result = {**session_result, "availableCommands": [
+            *session_result.get("availableCommands", []), {"name": acp_chat.STOP_NOTE_COMMAND}]}  # of our extension
         self._load_raises = load_raises
         self.calls: list[tuple] = []
         self.closed = False

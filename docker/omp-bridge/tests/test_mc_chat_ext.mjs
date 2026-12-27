@@ -165,13 +165,17 @@ handlers.message_end({ message: { role: "user", timestamp: 77 } }, ctx); // neve
   check("the model reads a turn that is over, and then the new message alone", read.map((m) => m.role).join()
     === "user,user,assistant,toolResult,user,assistant,user,assistant,user" && read[6].content[0].text === "It is called off."
     && read[7].stopReason === "stop" && read[7].model === "x" && !("errorMessage" in read[7]) && read[8] === all[7]);
-  check("what was stopped is no interjection any more, what was answered stays as it was", read[4].content === "blue"
-    && read[4].steering === undefined && read[1] === old && steer.steering === true);
+  check("what steered the stopped turn is no interjection any more, also before a later step", read[4].content === "blue"
+    && read[4].steering === undefined && read[1].steering === undefined && steer.steering === true);
+  const { messages: twice } = heard.context({ messages: [task, old, work, task, steer, { ...note, role: "custom" }] });
+  check("one that steered a turn before it stays as it was", twice[1] === old && twice[4].steering === undefined);
   const later = {};
   extension({ on: (name, fn) => { later[name] = fn; } });
   later.agent_start({}, here);
   check("also after omp has started anew", typeof later.context === "function");
-  await commands["mc-stop-note"].handler("n-2 Another.", here);
+  await commands["mc-stop-note"].handler("n-2 Another.", { ...here, isIdle: () => false });
+  check("while omp works by itself it is not put into that work, and that is said", sent.length === 1 && reports().at(-1).id === null);
+  await commands["mc-stop-note"].handler("n-2 Another.", { ...here, isIdle: () => true });
   await commands["mc-stop-note"].handler("", here);
   check("the next Stop is another note, and no words are none", sent.length === 2 && reports().at(-1).id === "n-2");
 }

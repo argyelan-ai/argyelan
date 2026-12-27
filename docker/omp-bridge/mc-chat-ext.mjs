@@ -126,8 +126,8 @@ const NOTE_MS = [0, 5, 20, 100, 500];
 // omp gives a hidden message to the model as a developer's. A real model took
 // that for words of the assistant, and the stopped message above it for a part
 // of the user's new one: 3 of 6 were done after all (measured, 18.14.2). So the
-// model reads a Stop as a turn that is over: the messages that steered and were
-// not answered, without omp's "the user interjected"; the note in the user's
+// model reads a Stop as a turn that is over: the messages that steered it, without
+// omp's "User interjection during work: priority"; the note in the user's
 // turn; an answer to it; and then the new message, alone. Only what the model
 // reads: the conversation itself stays as it is. omp copies all of it for every
 // listener to `context`, so there is one only where a note is.
@@ -141,11 +141,11 @@ function asTold(messages) {
   for (const m of messages) {
     if (m && m.role === "assistant") spoke = m;
     if (!m || m.role !== "custom" || m.customType !== NOTE) { out.push(m); continue; }
+    // Back to the message that began the turn, also past steps that came after.
     for (let i = out.length - 1; i >= 0; i--) {
-      const before = out[i];
-      if (before && before.role === "user") {
-        if (before.steering === true) out[i] = { ...before, steering: undefined };
-      } else if (!before || before.role !== "assistant" || before.stopReason !== "aborted") break;
+      if (!out[i] || out[i].role !== "user") continue;
+      if (out[i].steering !== true) break;
+      out[i] = { ...out[i], steering: undefined };
     }
     out.push({ role: "user", content: [{ type: "text", text: textOf(m.content, "text", "text") }], attribution: "agent", timestamp: m.timestamp });
     if (spoke) {
@@ -169,6 +169,9 @@ async function stopNote(api, args, ctx) {
   if (cut < 1 || !words) return;
   const there = () => ctx.sessionManager.getBranch().some((e) => isNote(e) && e.details && e.details.id === id);
   keepPlace(api);
+  // At work by itself omp would put it into that work, and the model would answer
+  // it: then it stands in front of the message that waits for the end of that.
+  if (!there() && typeof ctx.isIdle === "function" && !ctx.isIdle()) return send({ type: "stop_note", session: ctx.sessionManager.getSessionId(), id: null });
   if (!there()) api.sendMessage({ customType: NOTE, content: words, display: false, details: { id }, attribution: "user" });
   for (const ms of NOTE_MS) {
     await new Promise((done) => setTimeout(done, ms));
