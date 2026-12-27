@@ -24,6 +24,12 @@ describe("results a command made", () => {
     expect(newestResults(withListed(turns, listing))).toEqual(new Map([["t1", "late.png"]]));
   });
 
+  it("after a short next turn's end: that turn's, not the one before", () => {
+    const ms = (s: number) => new Date(Date.parse(at(0)) + s * 1000).toISOString();
+    const turns: TurnSpan[] = [{ key: "t1", start: ms(0), end: ms(30), files: [] }, { key: "t2", start: ms(31), end: ms(31.2), files: [] }];
+    expect(newestResults(withListed(turns, [{ path: "late.png", modified: ms(31.5) }]))).toEqual(new Map([["t2", "late.png"]]));
+  });
+
   it("a file changed outside any turn, hidden, or not showable belongs to none", () => {
     const turns = [turn("t1", 0, 30)];
     const listing = [
