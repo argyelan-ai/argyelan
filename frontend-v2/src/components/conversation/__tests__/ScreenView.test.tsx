@@ -25,7 +25,7 @@ function show(
     state: ScreenState | null;
     pointer: { x: number; y: number; click: boolean } | null;
     connection: "connecting" | "open" | "lost" | "closed";
-    running?: boolean;
+    running?: boolean; mayRestart?: boolean;
   },
   locale: "en" | "de" = "en",
 ) {
