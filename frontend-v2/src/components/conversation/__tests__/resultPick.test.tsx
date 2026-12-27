@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import de from "../../../../messages/de.json";
 import en from "../../../../messages/en.json";
 import { Refused } from "@/lib/chatCore/transport";
@@ -65,17 +65,13 @@ describe("the choice between a chat's results", () => {
     expect(spy).toHaveBeenCalledWith("c1", "kopie.png");
   });
 
-  it("opened far down the list, the open one is scrolled into sight", async () => {
-    const seen = vi.fn();
-    const before = Element.prototype.scrollIntoView;
-    onTestFinished(() => void (Element.prototype.scrollIntoView = before));
-    Element.prototype.scrollIntoView = function (this: Element) { seen(this.textContent); } as never;
+  it("opened far down the list, the open one takes the focus and so is in sight", async () => {
     view(ALL, "a.md");
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
     await act(async () => fireEvent.click(await screen.findByTestId("result-name")));
-    await screen.findByRole("dialog", { name: "3 Ergebnisse in diesem Chat" }); // lang-de-ok
+    const list = await screen.findByRole("dialog", { name: "3 Ergebnisse in diesem Chat" }); // lang-de-ok
     await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(seen).toHaveBeenCalledWith("a.md19:28");
+    expect(document.activeElement).toBe(within(list).getAllByRole("button")[2]);
   });
 
   it("a clean list shows the position beside the name, in both languages", async () => {

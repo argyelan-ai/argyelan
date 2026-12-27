@@ -5,7 +5,7 @@
  * in the bottom bar becomes a button that opens every result, newest first,
  * each with its time.
  */
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { IconCheck, IconSelector } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
@@ -24,13 +24,8 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   useChoiceAsked(chatId, () => setOpen(true));
-  // Far down a long list: the open one is in sight at once.
-  const list = useRef<HTMLUListElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => list.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest" }));
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
+  // Far down a long list: the open one takes the focus, and so is in sight.
+  const current = useRef<HTMLButtonElement>(null);
   const names = useChatResults()?.names;
   const nameFor = (p: string) => names?.get(p) ?? nameOf(p);
   const name = nameFor(path);
@@ -43,6 +38,7 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
       open={open}
       onOpenChange={setOpen}
       className="w-80"
+      initialFocus={current}
       trigger={
         <Button variant="ghost" size="sm" data-testid="result-name" title={path} aria-label={truncated ? t("pickNameTruncated", { name }) : t("pickName", { name, count: all.length })} className="-ml-2.5 min-w-0 shrink justify-start gap-1 px-2.5 font-mono text-xs font-normal text-ui-muted-foreground hover:text-ui-foreground">
           <span className="min-w-0 truncate">{name}</span>
@@ -56,13 +52,14 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
       }
     >
       {/* Hundreds of results: the list scrolls in a bounded height, the heading stays. */}
-      <ul ref={list} data-testid="result-pick-list" className="-mx-2 flex max-h-[min(22rem,55dvh)] flex-col overflow-y-auto overscroll-contain">
+      <ul data-testid="result-pick-list" className="-mx-2 flex max-h-[min(22rem,55dvh)] flex-col overflow-y-auto overscroll-contain">
         {all.map((r) => {
           const here = r.path === path;
           return (
             <li key={r.path}>
               <button
                 type="button"
+                ref={here ? current : undefined}
                 aria-current={here || undefined}
                 onClick={() => {
                   openResult(chatId, r.path);
