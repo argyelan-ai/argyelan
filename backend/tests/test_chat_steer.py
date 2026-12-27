@@ -33,8 +33,8 @@ async def send(chat, message_id, text="blue", **body):
 # ── who steers ────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("body, steers", [({}, True), ({"deliver": "steer"}, True), ({"deliver": "queue"}, False)])
-async def test_a_persons_message_steers_unless_asked_to_wait(chat, daemon, body, steers):
+@pytest.mark.parametrize("body, steers", [({}, False), ({"deliver": "steer"}, True), ({"deliver": "queue"}, False)])
+async def test_a_persons_message_steers_when_the_surface_asks_for_it(chat, daemon, body, steers):
     daemon.busy = daemon.steers = True
     status, answer = await send(chat, ID, **body)
     assert (status, answer["delivery"]) == (200, said("steering" if steers else "queued"))
@@ -51,12 +51,12 @@ async def test_another_word_is_refused(chat, daemon):
 async def test_a_daemon_from_before_it_lets_it_wait(chat, daemon):
     """The new app before the new image."""
     daemon.busy = True
-    assert (await send(chat, ID))[1]["delivery"] == said("queued")
+    assert (await send(chat, ID, deliver="steer"))[1]["delivery"] == said("queued")
 
 
 async def test_a_second_attempt_is_a_turn_of_its_own(chat, daemon):
     daemon.busy = daemon.steers = True
-    await send(chat, ID)
+    await send(chat, ID, deliver="steer")
     daemon.ledger[ID].update(state="ended", reason="not_answered")
     assert (await chat.again())[1]["delivery"]["attempt"] == 2
     assert daemon.steered == [True, False]
@@ -90,7 +90,7 @@ async def test_the_wire_is_what_it_was_when_nobody_steers(monkeypatch):
 
 async def test_arrived_and_not_answered_can_go_again_answered_not(chat, daemon):
     daemon.busy = daemon.steers = True
-    await send(chat, ID)
+    await send(chat, ID, deliver="steer")
     daemon.ledger[ID].update(state="ended", reason="answered")
     assert (await chat.ask())[1]["delivery"] == said("ended", reason="answered")
     assert (await chat.again())[1]["duplicate"] is True
@@ -99,7 +99,7 @@ async def test_arrived_and_not_answered_can_go_again_answered_not(chat, daemon):
 
 async def test_lost_with_the_program_it_can_go_again(chat, daemon):
     daemon.busy = daemon.steers = True
-    await send(chat, ID)
+    await send(chat, ID, deliver="steer")
     daemon.ledger[ID].update(state="lost", reason="restarted")
     assert (await chat.ask())[1]["delivery"] == said("lost", reason="restarted")
     assert (await chat.again())[1]["delivery"] == said("queued", 2)
@@ -107,7 +107,7 @@ async def test_lost_with_the_program_it_can_go_again(chat, daemon):
 
 async def test_it_cannot_be_taken_back(chat, daemon):
     daemon.busy = daemon.steers = True
-    await send(chat, ID)
+    await send(chat, ID, deliver="steer")
     status, answer = await chat.back()
     assert (status, answer["detail"]["reason"]) == (409, "already_running")
 
@@ -115,7 +115,7 @@ async def test_it_cannot_be_taken_back(chat, daemon):
 async def test_its_second_attempt_waits_although_the_chat_shows_the_first(chat, daemon):
     """No turn is named after a message that steered: its entry says it."""
     daemon.busy = daemon.steers = True
-    await send(chat, ID)
+    await send(chat, ID, deliver="steer")
     async with _db() as s:
         session = ChatSession(chat_id=chat.id, native_session_id="s-1")
         s.add(session)

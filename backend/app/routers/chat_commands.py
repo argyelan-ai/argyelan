@@ -180,7 +180,9 @@ class MessageBody(BaseModel):
     attachments: list[uuid.UUID] = Field(default_factory=list, max_length=200)
     #: While the agent works: ``steer`` = it reads the message at its next
     #: step, where its program can take one; ``queue`` = it waits for the end.
-    deliver: Literal["steer", "queue"] = "steer"
+    #: Not said, it waits: a surface from before this shows nothing of a
+    #: message that steers.
+    deliver: Literal["steer", "queue"] = "queue"
 
 
 @router.post("/messages")

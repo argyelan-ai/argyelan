@@ -483,7 +483,10 @@ a harness name (PRINCIPLES §3 rule 4):
 **[O] A person's message steers (amended 2026-12-27).** What a person sends
 while a turn of theirs runs goes into that turn. It waits for the end only when
 the person chose that ("only when it is done"), when a message already waits (it
-never passes one), while the agent asks something, or where `steer` is `no`.
+never passes one), while the agent asks something, where `steer` is `no`, or when
+it is more than words to the harness: a command, a skill, a file or a model named
+in it. A surface asks for steering in so many words; one that says nothing gets
+the queue.
 What MC writes by itself (tasks, nudges, handoffs, a notice in a person's name)
 never steers. Until now `steer` was a word of the contract that no adapter
 offered, and every message during a turn was queued; the queue stays, as the
@@ -498,12 +501,22 @@ choice and as the fallback.
 | Sent after the last words of the answer: `promptRequired`, 22 of 22 not stored, in 11 of 12 runs although our side had not seen the end yet (7 to 70 ms) | `promptRequired` means "send it as an ordinary message", also while the turn still counts as running here |
 | Two in a row: both taken, in the order they were sent (9 of 9), each in a step of its own | one after the other, no number is needed |
 | A running command is sent into the background, says "completed" at once and once more when it ends (8 of 8) | the first one is "runs in the background"; steering is not a stop |
-| An id of ours is not stored (0 of 12). The harness writes the message down when the model takes it, up to 19 s later; killed before that it is gone (2 of 2) | the adapter keeps words and time of each one; when the harness's process has gone its own record decides: there = arrived, never sent again by itself; not there = `lost`, and a person can send it again (§5.2) |
+| An id of ours is not stored (0 of 12). The harness writes the message down when the model takes it, up to 19 s later; killed before that it is gone (2 of 2) | the adapter keeps words and time of each one; when the harness's process has gone its own record decides: there = arrived, never sent again by itself; not there = `lost`, or "not answered" when the harness had said `injected`, and a person can send it again (§5.2) |
 | It ends an open permission | while a request is open a message waits |
+| A message that was taken and not read stays with the harness when the turn is stopped or breaks off, and goes to the model behind the next prompt (6 of 6). No word of the protocol takes it back | at the end of the turn the adapter lets the harness drop the session and open it again (`session/close`, `session/resume`, 45 ms more than a Stop without one; no process ends), and only when something was not read. Without `session/close` its process is ended |
+| `/compact` steered is words to the model, an extension's command is refused (`failed`), a prompt template is replaced by its text, and `@file` is not read along. An attachment goes along: it is a line with its path | what is more than words waits. Every answer but `injected` means "not arrived" |
 
 A message that arrived and whose turn ended before the agent did anything after
-it is shown as arrived and not answered, with "try again". A message belongs to
-the turn it was sent into: no later turn takes it over.
+it is shown as arrived and not answered, with "try again".
+
+**[O] One turn, one end.** A message that steers belongs to the one turn it was
+sent into, and its end is written down before that turn's: `answered`;
+`cancelled`, when the model had read it and a person stopped the answer, as for
+the message that began the turn; `not_answered`, when it arrived and nothing came
+of it; `lost`, when the harness ended before it said that it has it. Or the turn
+did not take it: then it is a message like any other and waits. Nothing of it is
+left with the harness, so no later turn takes it over, and "try again" gives it
+to the model once.
 
 **[T] A question to the harness that travels as a prompt is asked only
 when the chat is idle.** Measured on the ACP harness: the context breakdown

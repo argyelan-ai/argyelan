@@ -32,7 +32,8 @@ beside it: when it was sent, into which session, and whether the agent has
 said that it has it. While it has not, a sender hears ``steering``. omp keeps
 no id of ours (measured, 18.14.2), so when its process has gone its own record
 of the session tells, by the words and the time (:func:`steers_in`): there =
-it arrived and is never sent again by itself; not there = ``lost``.
+it arrived and is never sent again by itself; not there = ``lost``, or
+``not_answered`` when it had said that it has it.
 
 A file of its own (`acp-chat-deliveries.json`, next to the pointer), not a
 field of the pointer `acp-chat.json`: the pointer's mtime and its session id

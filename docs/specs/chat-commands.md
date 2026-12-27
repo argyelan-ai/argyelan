@@ -56,11 +56,12 @@ program, and what it hears stands in the queue afterwards.
 {"messageId": "<uuid>", "text": "…", "attachments": ["<attachment id>"], "deliver": "steer"}
 ```
 
-`deliver` counts while a turn of a person runs. `steer` (also when it is left out): the message goes into that turn, and the agent
-reads it at its next step. `queue`: it waits for the end. It also waits with `steer` when another message waits before it, while the
-agent asks something, and where `capabilities.steer` is `no`. One that came too late for the turn goes out as an ordinary
+`deliver` counts while a turn of a person runs. `steer`: the message goes into that turn, and the agent
+reads it at its next step. `queue`, also when it is left out: it waits for the end. It also waits with `steer` when another message waits before it, while the
+agent asks something, where `capabilities.steer` is `no`, and when it is more than words to the agent's program: when it begins with `/`
+(blanks before it do not count), or has a word that begins with `/skill:`, `@` (a file) or `^` (a model). Attached files go along. One that came too late for the turn goes out as an ordinary
 message at once. After `…/again`, and when MC hands it over by itself later, it is always a turn of its own.
-An `ended` one with `reason: "not_answered"` arrived, and its turn ended before the agent did anything after it: `…/again` sends it once more.
+An `ended` one with `reason: "cancelled"` was read, and a Stop ended its answer. One with `reason: "not_answered"` arrived, and its turn ended before the agent did anything after it: `…/again` sends it once more.
 
 The client makes the id before anything leaves the device and never uses it for other words: a message with new words
 is a new id. `text` may be empty if there is at least one attachment. An attachment is a file of the chat's agent, also

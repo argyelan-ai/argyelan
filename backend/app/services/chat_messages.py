@@ -830,7 +830,8 @@ async def _deliver(place: Place, mine: str | None, *, before: dict[str, Any] | N
         try:
             sent = await _hand_over(
                 place, row.message_id, text, before=before if own else _waited(row), again=row.attempt > 1,
-                steer=steer and own)
+                # Behind one that waited it waits too: that one's turn is not its.
+                steer=steer and own and row is rows[0])
         except Exception as exc:
             if own:
                 raise
