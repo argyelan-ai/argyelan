@@ -462,7 +462,8 @@ function result(id) {
   c.placeFiles = { ...RESULT_FILES, "wetter/karte.png": { mime: "image/png", body: PICTURE, age: 1 }, "wetter/bericht.pdf": { mime: "application/pdf", body: RESULT_PDF, age: 1 } };
   const now = Date.now();
   const ok = (more) => ({ status: "done", result: "ok", ...more });
-  const write = (path, newText) => tool("edit", `write: ${path.split("/").pop()}`, ok({ locations: [path], diffs: [{ path, oldText: null, newText }] }));
+  // As omp really records it: a written file has no `diffs`, only its path and text.
+  const write = (path, content) => tool("edit", `write: ${path.split("/").pop()}`, ok({ name: "write", locations: [path], input: { path, content } }));
   const turnOf = (name, start, question, steps, answer) => {
     const at = { ts: stamp(start), turn: name };
     c.put(`turn:${name}`, { kind: "turn", status: "ended", trigger: "message", message: name, ended_at: stamp(start + 60_000), reason: "completed" }, at);

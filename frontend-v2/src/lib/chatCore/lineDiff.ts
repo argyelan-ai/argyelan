@@ -6,6 +6,8 @@ import type { FileDiff } from "./types";
 const CONTEXT = 2;
 /** More changed lines than this are not compared: it would take too long. */
 const MAX_EDITS = 1500;
+/** Of a text with nothing before it so many lines are shown; all are counted. */
+const MAX_NEW = 400;
 
 export interface LineDiff {
   path: string | null;
@@ -74,7 +76,15 @@ export function lineDiff(change: FileDiff): LineDiff | null {
   const { path } = change;
   const truncated = change.truncated === true;
   if (change.lines) return { path, lines: change.lines, additions: change.lines.filter((l) => l.t === "add").length, deletions: change.lines.filter((l) => l.t === "del").length, truncated };
-  const ops = compare(linesOf(change.oldText ?? ""), linesOf(change.newText ?? ""));
+  // Nothing before it: every line is new. Comparing would find the same, only
+  // slowly, and this runs for every written file while the chat is drawn.
+  if (change.oldText == null) {
+    const added = linesOf(change.newText ?? "");
+    if (!added.length) return null;
+    const lines: ToolDiffLine[] = [{ t: "hunk", text: "@@ -1 +1 @@" }, ...added.slice(0, MAX_NEW).map((text): ToolDiffLine => ({ t: "add", text }))];
+    return { path, lines, additions: added.length, deletions: 0, truncated: truncated || added.length > MAX_NEW };
+  }
+  const ops = compare(linesOf(change.oldText), linesOf(change.newText ?? ""));
   if (!ops || ops.every((o) => o.t === "ctx")) return null;
   const near = new Set<number>();
   ops.forEach((o, n) => {

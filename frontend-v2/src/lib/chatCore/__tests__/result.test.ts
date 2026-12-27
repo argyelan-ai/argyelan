@@ -1,4 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { lineDiff } from "../lineDiff";
+import { toolStep } from "../steps";
+import { EMPTY, reduce } from "../store";
+import { buildTimeline, type TurnItem } from "../timeline";
+import type { EntryEvent, ToolEvent } from "../types";
+import { FakeServer, turn } from "./fakeServer";
 import { filesPath, markdownStill, newestResults, pageStill, resultKind, resultsOf } from "../result";
 
 const f = (path: string) => ({ path, edits: [] });
@@ -47,5 +55,70 @@ describe("the still of a page", () => {
 
   it("reads a Markdown text's first heading and line", () => {
     expect(markdownStill("# Sources\n\n---\nMeteo, rounded.\n- a")).toEqual({ title: null, heading: "Sources", text: "Meteo, rounded." });
+  });
+});
+
+/** Runs events of one turn through the store and gives what the turn changed. */
+const changed = (...events: EntryEvent[]) => {
+  const server = new FakeServer();
+  server.write("turn:t", turn("ended"), { turn: "t" });
+  events.forEach((event, i) => server.write(`s${i}`, event, { turn: "t" }));
+  const item = buildTimeline(reduce(EMPTY, { type: "newest", page: server.page() })).items.find((i): i is TurnItem => i.type === "turn");
+  return item!.files;
+};
+const wrote = (more: object): EntryEvent => ({ kind: "tool", name: "write", tool_kind: "edit", status: "done", ...more }) as EntryEvent;
+
+describe("a file the agent wrote whole", () => {
+  // Recorded from the harness, not made up: a write has a path and a text, never a diff.
+  const file = join(__dirname, "../__fixtures__/recorded/31-what-tools-say-about-themselves.json");
+  const recorded = (JSON.parse(readFileSync(file, "utf8")) as { frames: { entry?: { event: EntryEvent & { name?: string; status?: string; diffs?: unknown } } }[] }).frames
+    .flatMap((f) => (f.entry?.event.name === "write" && f.entry.event.status === "done" ? [f.entry.event] : []));
+
+  it("counts as changed in a real recording, although it carries no diff", () => {
+    expect(recorded.length).toBeGreaterThan(0);
+    expect(recorded.every((e) => !e.diffs)).toBe(true);
+    const files = changed(recorded.at(-1)!);
+    expect(files.map((f) => f.path)).toEqual(["<cwd>/new.txt"]);
+    expect(files[0].edits[0].newText).toBeTruthy();
+  });
+
+  it("is a result when it lies in the files folder", () => {
+    const path = "/workspace/files/weather.html";
+    expect(resultsOf(changed(wrote({ locations: [path], input: { path, content: "<h1>Weather</h1>" } })))).toEqual(["weather.html"]);
+    expect(resultsOf(changed(wrote({ locations: [], input: { path, content: "<h1>Weather</h1>" } })))).toEqual(["weather.html"]);
+  });
+
+  it("is none when it failed, is no file, or says nothing of its text", () => {
+    const path = "/workspace/files/weather.html";
+    expect(changed(wrote({ status: "failed", locations: [path], input: { path, content: "x" } }))).toEqual([]);
+    expect(changed(wrote({ locations: [], input: { path: "proc://preview", content: "" } }))).toEqual([]);
+    expect(changed(wrote({ locations: [path], input: { path, old_string: "a", new_string: "b" } }))).toEqual([]);
+    expect(changed(wrote({ tool_kind: "read", locations: [path], input: { path, content: "x" } }))).toEqual([]);
+  });
+
+  it("keeps the diff where there is one", () => {
+    const path = "/workspace/files/a.html";
+    const files = changed(wrote({ locations: [path], input: { path, content: "whole" }, diffs: [{ path, oldText: "a", newText: "b" }] }));
+    expect(files[0].edits).toMatchObject([{ oldText: "a", newText: "b" }]);
+  });
+
+  it("shows no added lines while it runs or after it failed", () => {
+    const path = "/workspace/files/a.html";
+    for (const status of ["running", "failed"] as const) {
+      expect(toolStep("k", wrote({ status, locations: [path], input: { path, content: "x" } }) as ToolEvent, true, false).diffs).toBeUndefined();
+    }
+  });
+
+  it("counts every line of a long file without comparing it", () => {
+    const newText = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join("\n");
+    const whole = lineDiff({ path: "a", oldText: null, newText })!;
+    expect(whole).toMatchObject({ additions: 5000, deletions: 0, truncated: true });
+    expect(whole.lines).toHaveLength(401);
+    expect(lineDiff({ path: "a", oldText: null, newText: "one\ntwo\n" })).toMatchObject({ additions: 2, truncated: false });
+    expect(lineDiff({ path: "a", oldText: null, newText: "" })).toBeNull();
+    // Fast enough to do for every written file while drawing: the comparison took over 100 ms each.
+    const began = performance.now();
+    for (let i = 0; i < 20; i++) lineDiff({ path: "a", oldText: null, newText });
+    expect(performance.now() - began).toBeLessThan(400);
   });
 });

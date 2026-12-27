@@ -110,6 +110,19 @@ function objectOf(ev: ToolEvent, sort: ToolKind): string {
   }
 }
 
+/** What a step changed. A tool that writes a whole file reports no `diffs`,
+ *  only the path and the text it wrote (omp's `write`, every time): that is the
+ *  change, with nothing known of what stood there before. */
+function changesOf(ev: ToolEvent, sort: ToolKind): FileDiff[] | undefined {
+  if (ev.diffs?.length) return ev.diffs;
+  const content = ev.input?.content;
+  // Until it is done nobody knows whether the file is there.
+  if (ev.status !== "done" || sort !== "edit" || typeof content !== "string" || (ev.locations?.length ?? 0) > 1) return undefined;
+  const path = ev.locations?.[0] ?? text(ev.input?.path);
+  // Without a place reported only a whole path counts: `proc://…` is no file.
+  return path && (ev.locations?.length || path.startsWith("/")) ? [{ path, oldText: null, newText: content }] : undefined;
+}
+
 /**
  * `turnRuns`: the turn of the step runs. After its end nothing of it looks
  * alive, whatever the entry says — except what the state names (`works`: this
@@ -132,7 +145,7 @@ export function toolStep(key: string, ev: ToolEvent, turnRuns: boolean, works: b
     lost: !!ev.replaced,
     exitCode: ev.exit_code,
     found: ev.found,
-    diffs: ev.diffs?.map((d) => ({ ...d, path: d.path && plain(d.path), oldText: d.oldText && plain(d.oldText), newText: d.newText && plain(d.newText) })),
+    diffs: changesOf(ev, sort)?.map((d) => ({ ...d, path: d.path && plain(d.path), oldText: d.oldText && plain(d.oldText), newText: d.newText && plain(d.newText) })),
     output: ev.result && plain(ev.result),
     images: ev.images?.length,
     helpers,
