@@ -116,7 +116,8 @@ function objectOf(ev: ToolEvent, sort: ToolKind): string {
 function changesOf(ev: ToolEvent, sort: ToolKind): FileDiff[] | undefined {
   if (ev.diffs?.length) return ev.diffs;
   const content = ev.input?.content;
-  if (sort !== "edit" || typeof content !== "string" || (ev.locations?.length ?? 0) > 1) return undefined;
+  // Until it is done nobody knows whether the file is there.
+  if (ev.status !== "done" || sort !== "edit" || typeof content !== "string" || (ev.locations?.length ?? 0) > 1) return undefined;
   const path = ev.locations?.[0] ?? text(ev.input?.path);
   // Without a place reported only a whole path counts: `proc://…` is no file.
   return path && (ev.locations?.length || path.startsWith("/")) ? [{ path, oldText: null, newText: content }] : undefined;

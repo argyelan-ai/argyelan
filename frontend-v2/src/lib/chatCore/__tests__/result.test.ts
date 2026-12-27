@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { lineDiff } from "../lineDiff";
+import { toolStep } from "../steps";
 import { EMPTY, reduce } from "../store";
 import { buildTimeline, type TurnItem } from "../timeline";
-import type { EntryEvent } from "../types";
+import type { EntryEvent, ToolEvent } from "../types";
 import { FakeServer, turn } from "./fakeServer";
 import { filesPath, markdownStill, newestResults, pageStill, resultKind, resultsOf } from "../result";
 
@@ -98,5 +100,25 @@ describe("a file the agent wrote whole", () => {
     const path = "/workspace/files/a.html";
     const files = changed(wrote({ locations: [path], input: { path, content: "whole" }, diffs: [{ path, oldText: "a", newText: "b" }] }));
     expect(files[0].edits).toMatchObject([{ oldText: "a", newText: "b" }]);
+  });
+
+  it("shows no added lines while it runs or after it failed", () => {
+    const path = "/workspace/files/a.html";
+    for (const status of ["running", "failed"] as const) {
+      expect(toolStep("k", wrote({ status, locations: [path], input: { path, content: "x" } }) as ToolEvent, true, false).diffs).toBeUndefined();
+    }
+  });
+
+  it("counts every line of a long file without comparing it", () => {
+    const newText = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join("\n");
+    const whole = lineDiff({ path: "a", oldText: null, newText })!;
+    expect(whole).toMatchObject({ additions: 5000, deletions: 0, truncated: true });
+    expect(whole.lines).toHaveLength(401);
+    expect(lineDiff({ path: "a", oldText: null, newText: "one\ntwo\n" })).toMatchObject({ additions: 2, truncated: false });
+    expect(lineDiff({ path: "a", oldText: null, newText: "" })).toBeNull();
+    // Fast enough to do for every written file while drawing: the comparison took over 100 ms each.
+    const began = performance.now();
+    for (let i = 0; i < 20; i++) lineDiff({ path: "a", oldText: null, newText });
+    expect(performance.now() - began).toBeLessThan(400);
   });
 });
