@@ -238,6 +238,9 @@ describe("ResultView", () => {
       await view("p.html", {}, locale);
       expect(screen.getByText(words.failed)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: result.toFiles })).toBeInTheDocument();
+      // The bar names it and offers the download: not a second time above.
+      expect(screen.queryByTestId("result-trouble-name")).toBeNull();
+      expect(screen.getAllByText("p.html")).toHaveLength(1);
       files.bodies.set("p.html", blob(PAGE));
       fireEvent.click(screen.getByRole("button", { name: (locale === "de" ? de : en).conversation.result.retry }));
       await tick();

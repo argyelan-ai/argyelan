@@ -77,3 +77,62 @@ describe("the head's button", () => {
     expect(one.result.current).toEqual({ tab: "screen", result: { path: "a.html" } });
   });
 });
+
+describe("the head's button on a phone stands for the sheet", () => {
+  // The Screen tab is no sheet there but a strip above the chat, with its own ×.
+  const TABS = ["result", "files", "console"] as const;
+
+  it("the strip is up, the sheet is shut: the button opens the sheet where it was left, and the strip goes", () => {
+    const { result } = renderHook(() => useComputerWindow("c"));
+    act(() => openResult("c", "a.html"));
+    act(() => openComputer("c", "screen"));
+    act(() => toggleComputer("c", "a.html", { phone: true }));
+    expect(result.current).toEqual({ tab: "result", result: { path: "a.html" } });
+    act(() => toggleComputer("c", "a.html", { phone: true }));
+    expect(result.current).toBeNull();
+  });
+
+  it("all shut, the screen last: the button opens the sheet, never the strip", () => {
+    const { result } = renderHook(() => useComputerWindow("c"));
+    act(() => openComputer("c", "screen"));
+    act(() => closeComputer());
+    act(() => toggleComputer("c", null, { phone: true }));
+    expect(result.current?.tab).toBe("files");
+    act(() => closeComputer());
+    act(() => openComputer("c", "screen"));
+    act(() => closeComputer());
+    act(() => toggleComputer("c", "b.html", { phone: true }));
+    expect(result.current?.tab).toBe("files"); // Files was the last sheet tab
+  });
+
+  it("never seen: newest result, else Files; the strip first changes nothing", () => {
+    const { result } = renderHook(() => useComputerWindow("c"));
+    act(() => openComputer("c", "screen"));
+    act(() => toggleComputer("c", "b.html", { phone: true }));
+    expect(result.current).toEqual({ tab: "result", result: { path: "b.html" } });
+  });
+
+  for (const from of TABS) {
+    it(`sheet on ${from}, then the screen, then the button: back on ${from}`, () => {
+      const { result } = renderHook(() => useComputerWindow("c"));
+      act(() => openResult("c", "a.html"));
+      act(() => openComputer("c", from));
+      act(() => openComputer("c", "screen"));
+      act(() => toggleComputer("c", "a.html", { phone: true }));
+      expect(result.current?.tab).toBe(from);
+      act(() => toggleComputer("c", "a.html", { phone: true }));
+      expect(result.current).toBeNull();
+      act(() => toggleComputer("c", "a.html", { phone: true }));
+      expect(result.current?.tab).toBe(from);
+    });
+  }
+
+  it("a PC keeps its way: the open screen is open, the button shuts it and opens it there again", () => {
+    const { result } = renderHook(() => useComputerWindow("c"));
+    act(() => openComputer("c", "screen"));
+    act(() => toggleComputer("c", null));
+    expect(result.current).toBeNull();
+    act(() => toggleComputer("c", null));
+    expect(result.current?.tab).toBe("screen");
+  });
+});
