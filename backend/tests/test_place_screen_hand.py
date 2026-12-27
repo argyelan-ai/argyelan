@@ -87,7 +87,8 @@ class Rig:
         return json.loads(await asyncio.wait_for(self.reader.readline(), WAIT))
 
     async def put(self, event: dict) -> dict:
-        return await self.ask({"op": "input", "event": event})
+        """As MC sends it: with the number of the take it belongs to."""
+        return await self.ask({"op": "input", "event": event, "take": self.control.hand.takes})
 
     def sent(self, method: str) -> list[dict]:
         return [m for m in self.fake.seen if m["method"] == method]
@@ -306,6 +307,27 @@ async def test_long_text_goes_in_pieces(rig):
     assert "".join(typed(rig)) == text
 
 
+@pytest.fixture(params=["an_earlier_take", "no_take", "a_later_take", "not_a_number"])
+def stale_take(request):
+    return request.param
+
+
+async def test_a_line_of_another_take_never_types(rig, stale_take):
+    """Person A's text, still on its way after A's done and B's take, must
+    not type into B's control: each line carries the number of its take."""
+    a = (await rig.ask({"op": "take"}))["take"]
+    await rig.ask({"op": "done"})
+    b = (await rig.ask({"op": "take"}))["take"]
+    assert b == a + 1
+    req: dict = {"op": "input", "event": {"type": "text", "text": "A"}}
+    if stale_take != "no_take":
+        req["take"] = {"an_earlier_take": a, "a_later_take": b + 1, "not_a_number": str(b)}[stale_take]
+    assert await rig.ask(req) == {"type": "error", "reason": "not_in_control"}
+    assert typed(rig) == []
+    assert await rig.ask({**req, "take": b}) == {"type": "input", "ok": True}
+    assert typed(rig) == ["A"]
+
+
 async def test_text_stops_at_once_when_control_ends(rig):
     await rig.ask({"op": "take"})
     real = rig.x.ask
@@ -426,7 +448,8 @@ async def test_input_keeps_its_order(rig):
         return await real_x(req)
 
     rig.x.ask = note_x
-    w.write(b"".join(json.dumps({"op": "input", "event": e}).encode() + b"\n" for e in events))  # all at once
+    n = rig.control.hand.takes
+    w.write(b"".join(json.dumps({"op": "input", "event": e, "take": n}).encode() + b"\n" for e in events))  # all at once
     for _ in events:
         assert json.loads(await asyncio.wait_for(r.readline(), WAIT)) == {"type": "input", "ok": True}
     w.close()
@@ -948,7 +971,9 @@ async def _frames(proc, until, limit: float = WAIT) -> list[dict]:
 async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_keeper):
     rig, env, _ = helper_on_keeper
     code, answer = await _ask(env, "take")
-    assert (code, answer) == (0, {"type": "state", "control": "person", "door": "closed", "screen": "live"})
+    assert (code, answer) == (0, {"type": "state", "control": "person", "door": "closed", "screen": "live",
+                                  "take": rig.control.hand.takes})
+    n = answer["take"]
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-I", str(BRIDGE / "place_screen.py"), env=env, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
@@ -956,11 +981,17 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
         states = await _frames(proc, lambda m: any(s.get("type") == "state" for s in m))
         assert next(s for s in states if s["type"] == "state")["control"] == "person"
         text = "Grüße 🦊 " + MARKER  # lang-de-ok
-        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": text}},
+        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": text}, "take": n},
                                     ensure_ascii=False).encode() + b"\n")
+        # a line without the number of its take, or with a word for it, does not pass
+        for take in (None, "1", True):
+            line = {"op": "input", "event": {"type": "text", "text": MARKER}}
+            if take is not None:
+                line["take"] = take
+            proc.stdin.write(json.dumps(line).encode() + b"\n")
         # a watcher's stdin can neither give back nor take: only input passes
         proc.stdin.write(b'{"op":"done"}\n{"op":"door","open":true}\n' + b"x" * 70000 + b"\n")
-        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "key", "key": "Enter", "mods": []}}).encode()
+        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "key", "key": "Enter", "mods": []}, "take": n}).encode()
                          + b"\n")
         await proc.stdin.drain()
         for _ in range(100):
@@ -972,7 +1003,7 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
         assert (await _ask(env, "hold"))[1]["control"] == "person"
         code, answer = await _ask(env, "done")
         assert answer == {"type": "state", "control": "agent", "door": "open", "screen": "live"}
-        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": MARKER}}).encode() + b"\n")
+        proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": MARKER}, "take": n}).encode() + b"\n")
         await proc.stdin.drain()
         got = await _frames(proc, lambda m: any(x.get("type") == "refused" for x in m))
         assert {"type": "refused", "op": "input", "reason": "not_in_control"} in got

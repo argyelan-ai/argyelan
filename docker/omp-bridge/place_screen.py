@@ -177,7 +177,10 @@ class Helper:
             return
         if not isinstance(req, dict) or req.get("op") != "input" or not isinstance(req.get("event"), dict):
             return
-        data = json.dumps({"op": "input", "event": req["event"]}, ensure_ascii=False).encode() + b"\n"
+        take = req.get("take")
+        if isinstance(take, bool) or not isinstance(take, int):
+            return  # every line belongs to one take (ADR-122 §5)
+        data = json.dumps({"op": "input", "event": req["event"], "take": take}, ensure_ascii=False).encode() + b"\n"
         with self.ops_lock:
             for _ in range(2):  # a keeper that started again: once more on a new line
                 if self.ops is None:
@@ -367,6 +370,9 @@ def ask(op: str, stdout) -> int:
                       "door": got.get("door") if got.get("door") in ("open", "closed", "cut_failed", "taken") else None,
                       "screen": got.get("screen") if got.get("screen") in ("off", "starting", "live", "failed")
                       else "failed"}
+            take = got.get("take")
+            if op == "take" and isinstance(take, int) and not isinstance(take, bool):
+                answer["take"] = take
     stdout.write(json.dumps(answer).encode() + b"\n")
     stdout.flush()
     return 0 if sock is not None else 3

@@ -37,6 +37,7 @@ and nowhere else.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -96,6 +97,7 @@ class Record:
     msg: str | None = None
     why: str | None = None  # done | left | None (no message)
     tries: int = 0
+    take: int | None = None  # the keeper's number of this take; each input line carries it
 
     @classmethod
     def load(cls, raw: Any) -> Record | None:
@@ -131,7 +133,7 @@ class Control:
     def __init__(self, *, ask: Ask, redis: Callable[[], Awaitable[Any]], look: Callable[[uuid.UUID], Awaitable[Any]],
                  keep: Callable[[uuid.UUID], Awaitable[Any]], say: Callable[..., Awaitable[None]],
                  access: Callable[[str, str, uuid.UUID], Awaitable[str]], lang: Callable[[str], Awaitable[str]],
-                 notify: Callable[[uuid.UUID], None], send: Callable[[uuid.UUID, dict], bool],
+                 notify: Callable[[uuid.UUID], None], send: Callable[[uuid.UUID, dict, int | None], bool],
                  clock: Callable[[], float] = time.time, line_gone_s: float = LINE_GONE_S,
                  taking_s: float = TAKING_S) -> None:
         self._ask, self._redis, self._look, self._keep, self._say = ask, redis, look, keep, say
@@ -230,7 +232,15 @@ class Control:
                 reason = _TAKE_REASONS.get(answer.get("reason"), "failed")
                 logger.info("place_control_refused place=%s reason=%s", place_id, reason)
                 raise NotTaken(reason)
-            rec.state, rec.seen = "held", self._clock()
+            take = answer.get("take")
+            if isinstance(take, bool) or not isinstance(take, int):
+                # cut, but every line would be refused: give back at once
+                with contextlib.suppress(Exception):
+                    await self._ask(place_id, "done")
+                await self._drop(rec)
+                logger.warning("place_control_take_without_number place=%s", place_id)
+                raise NotTaken("failed")
+            rec.state, rec.seen, rec.take = "held", self._clock(), take
             await self._put(rec)
             logger.info("place_control_taken place=%s", place_id)
         await self._keep_awake(place_id)
@@ -327,7 +337,7 @@ class Control:
         bucket = self._buckets.setdefault((place_id, user_id), _Bucket())
         if not bucket.take(len(event.get("text", "")) if event["type"] == "text" else 0):
             return "too_fast"
-        return None if self._send(place_id, event) else "no_browser"
+        return None if self._send(place_id, event, rec.take) else "no_browser"
 
     # -- the reaper --------------------------------------------------------
 
@@ -413,8 +423,12 @@ async def ask_keeper(place_id: uuid.UUID, op: str) -> dict:
     if not isinstance(doc, dict):
         return {"type": "error", "reason": "failed"}
     if doc.get("type") == "state":
-        return {"type": "state", "control": "person" if doc.get("control") == "person" else "agent",
-                "door": doc.get("door") if doc.get("door") in ("open", "closed", "cut_failed", "taken") else None}
+        out = {"type": "state", "control": "person" if doc.get("control") == "person" else "agent",
+               "door": doc.get("door") if doc.get("door") in ("open", "closed", "cut_failed", "taken") else None}
+        take = doc.get("take")
+        if isinstance(take, int) and not isinstance(take, bool):
+            out["take"] = take
+        return out
     reason = doc.get("reason")
     return {"type": "error", "reason": reason if isinstance(reason, str) and reason.isidentifier() else "failed"}
 

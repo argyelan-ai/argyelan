@@ -340,9 +340,10 @@ class _Channel:
             for w in self.watchers:
                 w._offer(state=self.state)
 
-    def input(self, event: dict) -> bool:
-        """One event of the person with control to the helper, in order.
-        False: no helper runs, or it does not read (nothing is kept)."""
+    def input(self, event: dict, take: int | None) -> bool:
+        """One event of the person with control to the helper, in order, with
+        the number of its take. False: no helper runs, or it does not read
+        (nothing is kept)."""
         proc = self.proc
         if proc is None or proc.returncode is not None or proc.stdin is None:
             return False
@@ -350,7 +351,8 @@ class _Channel:
         if transport is not None and transport.get_write_buffer_size() > MAX_JSON * 16:
             return False
         try:
-            proc.stdin.write(json.dumps({"op": "input", "event": event}, ensure_ascii=False).encode() + b"\n")
+            proc.stdin.write(json.dumps({"op": "input", "event": event, "take": take},
+                                        ensure_ascii=False).encode() + b"\n")
         except Exception:  # noqa: BLE001 — a pipe that broke; never what was in it
             return False
         return True
@@ -588,9 +590,9 @@ class ScreenHub:
         if channel is not None:
             channel.poke()
 
-    def input(self, place_id: uuid.UUID, event: dict) -> bool:
+    def input(self, place_id: uuid.UUID, event: dict, take: int | None) -> bool:
         channel = self._channels.get(place_id)
-        return channel is not None and channel.input(event)
+        return channel is not None and channel.input(event, take)
 
     def running(self, place_id: uuid.UUID) -> bool:
         """Is an exec open for this place now."""

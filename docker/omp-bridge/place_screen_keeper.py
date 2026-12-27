@@ -1756,6 +1756,9 @@ class Hand:
         self.x = x if x is not None else XInput(screen)
         self._lock = asyncio.Lock()
         self._timer: asyncio.TimerHandle | None = None
+        #: Takes so far; each input line carries the number of its take, so a
+        #: line of an earlier one (still on its way) never types into the next.
+        self.takes = 0
 
     # -- take, hold, done -------------------------------------------------
 
@@ -1781,6 +1784,7 @@ class Hand:
                 await self._open()
                 raise CdpError(CUT_UNCONFIRMED)
             await self._let_go(close_menus=False, forget=True)  # nothing pressed, nothing copied from before
+            self.takes += 1
             k.person = True
             self._hold()
             logger.info("control_taken")
@@ -1854,11 +1858,11 @@ class Hand:
 
     # -- input --------------------------------------------------------------
 
-    async def input(self, event: Any) -> None:
+    async def input(self, event: Any, take: Any = None) -> None:
         ev = checked_input(event)
         async with self._lock:
             k = self.keeper
-            if not k.person or k.door_state() != "closed":
+            if not k.person or k.door_state() != "closed" or isinstance(take, bool) or take != self.takes:
                 raise CdpError(NOT_IN_CONTROL)
             if k.display is None:
                 raise CdpError("no_page")
@@ -2218,9 +2222,12 @@ class Control:
                     # somebody else holds the agent's door: no take-over, nothing to give back
                     reply = {"type": "error", "reason": DOOR_TAKEN}
                 elif op == "input":
-                    reply = await self._hand(self.hand.input, req.get("event"), answer={"type": "input", "ok": True})
+                    reply = await self._hand(self.hand.input, req.get("event"), req.get("take"),
+                                             answer={"type": "input", "ok": True})
                 elif op == "take":
                     reply = await self._hand(self.hand.take)
+                    if reply.get("type") == "state":
+                        reply = {**reply, "take": self.hand.takes}
                 elif op == "hold":
                     reply = await self._hand(self.hand.hold)
                 elif op == "done":

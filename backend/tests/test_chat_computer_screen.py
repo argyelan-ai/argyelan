@@ -486,8 +486,8 @@ async def test_take_type_and_give_back_through_the_socket(rig):
             break
         await asyncio.sleep(0.01)
     lines = [json.loads(b) for b in helper.stdin.written]
-    assert lines == [{"op": "input", "event": {"type": "text", "text": text}},
-                     {"op": "input", "event": {"type": "key", "key": "Enter", "mods": []}}]
+    assert lines == [{"op": "input", "event": {"type": "text", "text": text}, "take": 1},
+                     {"op": "input", "event": {"type": "key", "key": "Enter", "mods": []}, "take": 1}]
     ws.send('{"type":"done"}')
     for _ in range(200):
         if not rig.keeper.person and await rig.redis_get() is None:
@@ -535,7 +535,8 @@ async def test_the_holder_who_comes_back_has_control_again(rig):
         if helper.stdin.written:
             break
         await asyncio.sleep(0.01)
-    assert json.loads(helper.stdin.written[0])["event"]["text"] == "again"
+    line = json.loads(helper.stdin.written[0])
+    assert line["event"]["text"] == "again" and line["take"] == rig.keeper.takes, "the number of its take"
     await back.leave()
 
 

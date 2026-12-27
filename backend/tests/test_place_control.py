@@ -30,6 +30,7 @@ class FakeKeeper:
         self.fails: set[str] = set()  # ops that raise (Docker away)
         self.hold_done: asyncio.Event | None = None  # done waits for it
         self.order: list[str] = []
+        self.takes = 0
 
     async def __call__(self, place_id: uuid.UUID, op: str) -> dict:
         self.asked.append(op)
@@ -39,6 +40,8 @@ class FakeKeeper:
             if self.take_says is not None:
                 return self.take_says
             self.person, self.door = True, "closed"
+            self.takes += 1
+            return {"type": "state", "control": "person", "door": "closed", "take": self.takes}
         elif op == "done":
             if self.hold_done is not None:
                 await self.hold_done.wait()
@@ -71,6 +74,7 @@ class World:
         self.kept: list[uuid.UUID] = []
         self.notified = 0
         self.sent: list[dict] = []
+        self.sent_takes: list[int | None] = []
         self.channel = True
         self.now = 1000.0
 
@@ -102,9 +106,10 @@ class World:
         def notify(_):
             self.notified += 1
 
-        def send(_, event):
+        def send(_, event, take):
             if self.channel:
                 self.sent.append(event)
+                self.sent_takes.append(take)
             return self.channel
 
         return Control(ask=self.keeper, redis=redis, look=look, keep=keep, say=say, access=access, lang=lang,
@@ -200,6 +205,28 @@ async def test_input_only_from_the_person_with_control(world, control):
     assert world.sent == [event]
     world.channel = False
     assert control.input(world.place, ME, event) == "no_browser"
+
+
+async def test_each_input_carries_the_number_of_its_take(world, control):
+    """The keeper refuses a line of another take: what A typed, still on its
+    way after A's done and B's take, never types into B's control."""
+    event = {"type": "text", "text": "x"}
+    await control.take(world.place, world.chat, ME)
+    control.input(world.place, ME, event)
+    assert (await _record(world))["take"] == 1
+    await control.done(world.place, ME)
+    await control.take(world.place, world.chat, YOU)
+    control.input(world.place, YOU, event)
+    assert world.sent_takes == [1, 2]
+
+
+async def test_a_take_without_a_number_gives_nothing(world, control):
+    """A keeper that does not say the number of the take (an older image)
+    would refuse every line: the take fails and the door opens again."""
+    world.keeper.take_says = {"type": "state", "control": "person", "door": "closed"}
+    with pytest.raises(place_control.NotTaken):
+        await control.take(world.place, world.chat, ME)
+    assert control.view(world.place, ME, "person") != "you"
 
 
 async def test_input_too_fast_is_refused(world, control):
