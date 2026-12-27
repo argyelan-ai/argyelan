@@ -5,7 +5,7 @@
  * in the bottom bar becomes a button that opens every result, newest first,
  * each with its time.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { IconCheck, IconSelector } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
@@ -24,6 +24,13 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   useChoiceAsked(chatId, () => setOpen(true));
+  // Far down a long list: the open one is in sight at once.
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(() => list.current?.querySelector("[aria-current]")?.scrollIntoView?.({ block: "nearest" }));
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
   const names = useChatResults()?.names;
   const nameFor = (p: string) => names?.get(p) ?? nameOf(p);
   const name = nameFor(path);
@@ -49,7 +56,7 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
       }
     >
       {/* Hundreds of results: the list scrolls in a bounded height, the heading stays. */}
-      <ul data-testid="result-pick-list" className="-mx-2 flex max-h-[min(22rem,55dvh)] flex-col overflow-y-auto overscroll-contain">
+      <ul ref={list} data-testid="result-pick-list" className="-mx-2 flex max-h-[min(22rem,55dvh)] flex-col overflow-y-auto overscroll-contain">
         {all.map((r) => {
           const here = r.path === path;
           return (
