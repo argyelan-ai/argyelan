@@ -147,3 +147,56 @@ export function markdownStill(md: string): PageStill {
   const body = lines.find((l) => !/^(#|[-*_]{3,}|```|\|)/.test(l));
   return { title: null, heading: clean(head?.replace(/^#+\s*/, ""), 80), text: clean(body, 160) };
 }
+
+/** The only elements a page may have and still be known not to ask: words,
+ *  lists, tables and pictures. Anything else (a field, a form, a script, a
+ *  frame, an SVG, a template, a noscript the parser reads otherwise than the
+ *  frame, a style sheet's link, …) cannot be judged from the source. */
+const QUIET_ELEMENTS: ReadonlySet<string> = new Set(
+  ("html head body title style meta h1 h2 h3 h4 h5 h6 p br hr ul ol li dl dt dd blockquote pre code em strong b i u s small sub sup " +
+    "mark span div section article header footer main nav aside figure figcaption img picture source table thead tbody tfoot tr th " +
+    "td caption colgroup col a abbr time").split(" "),
+);
+const HTML_NS = "http://www.w3.org/1999/xhtml";
+/** CSS that makes any element a field, or brings in more CSS; an escape could hide either. */
+const LOUD_CSS = /user-modify|@import|\\/i;
+
+/**
+ * Whether a page may ask for typed words (where a person could be tempted to
+ * enter a password), read with DOMParser like `pageStill`: nothing runs. An
+ * allow list, not a block list: it says no only when every element is a plain
+ * HTML one from `QUIET_ELEMENTS` (a link only to a place on the page, a meta
+ * that does not refresh, a style that makes nothing editable), and no
+ * attribute can act (no handler, no `javascript:`, no editable spot, no
+ * style that makes one). Everything else says yes: then it cannot be known.
+ */
+export function pageMayAsk(html: string): boolean {
+  if (typeof DOMParser === "undefined") return true;
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    for (const el of Array.from(doc.querySelectorAll("*"))) {
+      const name = el.localName;
+      if (el.namespaceURI !== HTML_NS || !QUIET_ELEMENTS.has(name)) return true;
+      if (name === "meta" && el.hasAttribute("http-equiv")) return true;
+      if (name === "a" && el.hasAttribute("href") && !el.getAttribute("href")!.startsWith("#")) return true;
+      if (name === "style" && LOUD_CSS.test(el.textContent ?? "")) return true;
+      for (const at of Array.from(el.attributes)) {
+        if (/^on/i.test(at.name) || at.name === "contenteditable" || /^\s*javascript:/i.test(at.value)) return true;
+        if (at.name === "style" && LOUD_CSS.test(at.value)) return true;
+      }
+    }
+    return false;
+  } catch {
+    // Unreadable: nobody can say, so the line shows.
+    return true;
+  }
+}
+
+/** The main file of the newest finished turn that made one, or `null`. */
+export function newestResult(turns: readonly { files: readonly FileChange[] }[]): string | null {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const [main] = resultsOf(turns[i].files);
+    if (main) return main;
+  }
+  return null;
+}

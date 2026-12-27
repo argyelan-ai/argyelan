@@ -16,12 +16,20 @@ const LIVE = {
   pointer: null,
   connection: "open" as const,
 };
-const drawn = vi.hoisted(() => ({ live: false }));
+const drawn = vi.hoisted(() => ({ live: false, off: false }));
+const OFF = {
+  frame: null,
+  state: { screen: "off" as const, reason: null, width: 1280, height: 800, page: null, control: "agent" as const },
+  pointer: null,
+  connection: "open" as const,
+  send: { take: () => {}, done: () => {}, input: () => {} },
+};
 
 vi.mock("../useScreen", () => ({
   useScreen: (chatId: string, active: boolean) => {
     screenCalls.push({ chatId, active });
     if (drawn.live) return LIVE;
+    if (drawn.off) return OFF;
     return { frame: null, state: null, pointer: null, connection: "closed" as const };
   },
 }));
@@ -95,6 +103,7 @@ beforeEach(() => {
   window.localStorage.clear();
   screenCalls.length = 0;
   drawn.live = false;
+  drawn.off = false;
   setPhone(false);
 });
 
@@ -166,7 +175,7 @@ describe("ComputerWindow", () => {
     renderWindow({ isAdmin: false });
     const panel = await screen.findByRole("complementary", { name: en.conversation.computer.title });
     expect(within(panel).queryByText(en.conversation.computer.states.on)).toBeNull();
-    await userEvent.click(within(panel).getByTestId("computer-more"));
+    await userEvent.click(within(panel).getByRole("button", { name: en.conversation.computer.more }));
     const page = await screen.findByRole("dialog", { name: en.conversation.computer.title });
     expect(within(page).getByText(en.conversation.computer.states.on)).toBeInTheDocument();
     expect(within(page).queryByRole("switch")).toBeNull();
@@ -176,7 +185,7 @@ describe("ComputerWindow", () => {
     openComputer("c1", "screen");
     renderWindow({ isAdmin: true });
     const admin = await screen.findByRole("complementary", { name: en.conversation.computer.title });
-    await userEvent.click(within(admin).getByTestId("computer-more"));
+    await userEvent.click(within(admin).getByRole("button", { name: en.conversation.computer.more }));
     const adminPage = await screen.findByRole("dialog", { name: en.conversation.computer.title });
     expect(within(adminPage).getByRole("switch", { name: en.conversation.computer.github })).toBeInTheDocument();
   });
@@ -192,6 +201,7 @@ describe("ComputerWindow", () => {
       expect(within(dialog).getByRole("tab", { name: catalog.conversation.screen.tab })).toBeInTheDocument();
       expect(within(dialog).getByRole("tab", { name: catalog.conversation.computerFiles.title })).toBeInTheDocument();
       expect(within(dialog).getByText(catalog.conversation.screen.watching)).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: catalog.conversation.computer.more })).toHaveAttribute("title", catalog.conversation.computer.more);
     });
   }
 });
@@ -204,7 +214,10 @@ describe("the computer panel beside the chat", () => {
     renderWindow({ running: true });
     const panel = await screen.findByRole("complementary", { name: en.conversation.computer.title });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(within(panel).getByTestId("computer-more")).toBeInTheDocument();
+    // The ⋯ has its own name and tooltip: never the panel's (or the head button's) name.
+    const more = within(panel).getByRole("button", { name: en.conversation.computer.more });
+    expect(more).toHaveAttribute("title", en.conversation.computer.more);
+    expect(within(panel).queryByRole("button", { name: en.conversation.computer.title })).toBeNull();
     expect(within(panel).getByTestId("computer-fullscreen")).toBeEnabled();
     expect(within(panel).getByTestId("computer-resize-handle")).toHaveAttribute("role", "separator");
     await userEvent.click(within(panel).getByTestId("computer-close"));
@@ -366,4 +379,42 @@ describe("on a phone", () => {
     await screen.findByRole("region", { name: en.conversation.computer.title });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: en.conversation.computer.title })).toBeNull());
   });
+});
+
+describe("what the screen line says of a computer that is not awake", () => {
+  // Only a resting computer is woken by the next message; nothing is taken
+  // over where no computer runs.
+  const CASES: { name: string; place: Partial<ChatPlace>; says: "asleep" | "off"; take: boolean }[] = [
+    { name: "paused", place: { state: "paused" }, says: "asleep", take: false },
+    { name: "off", place: { state: "off" }, says: "asleep", take: false },
+    { name: "new", place: { state: "new" }, says: "asleep", take: false },
+    { name: "off with a full disk", place: { state: "off", disk: "low" }, says: "off", take: false },
+    { name: "off with an unreadable disk", place: { state: "off", disk: "unknown" }, says: "off", take: false },
+    { name: "paused with an unreadable disk", place: { state: "paused", disk: "unknown" }, says: "off", take: false },
+    { name: "failed", place: { state: "failed" }, says: "off", take: false },
+    { name: "disabled", place: { state: "disabled" }, says: "off", take: false },
+    { name: "gone", place: { state: "gone" }, says: "off", take: false },
+    { name: "on", place: { state: "on" }, says: "off", take: true },
+    { name: "starting", place: { state: "starting" }, says: "off", take: true },
+  ];
+  for (const locale of ["en", "de"] as const) {
+    const words = (locale === "de" ? de : en).conversation.screen;
+    for (const c of CASES) {
+      for (const where of ["panel", "phone strip"] as const) {
+        it(`${c.name}, ${where} (${locale})`, () => {
+          drawn.off = true;
+          setPhone(where === "phone strip");
+          openComputer("c1", "screen");
+          const at = place(c.place);
+          render(
+            <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
+              {where === "panel" ? <ComputerWindow chatId="c1" place={at} turnEnd={0} running={false} isAdmin /> : <ComputerScreenStrip chatId="c1" place={at} running={false} isAdmin />}
+            </NextIntlClientProvider>,
+          );
+          expect(screen.getByTestId("screen-status")).toHaveTextContent(words[c.says]);
+          expect(screen.queryAllByRole("button", { name: words.take })).toHaveLength(c.take ? 1 : 0);
+        });
+      }
+    }
+  }
 });

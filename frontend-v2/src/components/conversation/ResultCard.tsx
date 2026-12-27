@@ -1,10 +1,11 @@
 "use client";
 
 /**
- * Card B under an answer: what the turn made in the chat's files folder, with
- * a still of the main file and "Open" (side panel plan, package 2). Several
- * files: the main one leads, the others are rows below it. The line changes
- * stay one tap away (`changes`, the button of the changes dialog).
+ * Card B under an answer: what the turn made in the chat's files folder, as
+ * one piece (side panel plan, package 2): a still of the main file and one
+ * title line; the whole card opens it beside the chat. Several files: the main
+ * one leads, the others are rows below it. The line changes stay one quiet
+ * tap away beside the title (`changes`, the button of the changes dialog).
  *
  * Cheap while scrolling, and nothing of a page runs here: the still is read
  * only once the card comes near the screen, once per card, at most
@@ -17,12 +18,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { IconBrowser, IconFile, IconFileText, IconFileTypePdf, IconPhoto, IconVector, type Icon } from "@tabler/icons-react";
-import { Button } from "@/components/foundation/Button";
 import { Skeleton } from "@/components/foundation/Indicators";
+import { usePhone } from "@/components/foundation/Overlay";
 import { readPlaceFile } from "@/lib/chatCore/computer";
 import { PICTURE_TYPES, extensionOf, markdownStill, nameOf, pageStill, resultKind, type PageStill, type ResultKind } from "@/lib/chatCore/result";
 import { LineButton } from "./LineButton";
-import { openResult } from "@/lib/chatCore/computerWindow";
+import { openResult, useComputerWindow } from "@/lib/chatCore/computerWindow";
 
 const STROKE = 1.75;
 /** Most bytes read for the still of a page or a Markdown text. */
@@ -102,7 +103,7 @@ function KindIcon({ path, className }: { path: string; className?: string }) {
 }
 
 /** The still of the main file: a page's words on paper, a picture, or its kind. */
-function StillArea({ path, still }: { path: string; still: Still | null }) {
+function StillArea({ path, still, title }: { path: string; still: Still | null; title: string }) {
   const t = useTranslations("conversation.result");
   if (still === null)
     return (
@@ -114,11 +115,13 @@ function StillArea({ path, still }: { path: string; still: Still | null }) {
   if (still.kind === "picture")
     // eslint-disable-next-line @next/next/no-img-element -- a blob of the chat's own file
     return <img src={still.url} alt="" className="block h-44 w-full bg-ui-muted object-cover" />;
-  if (still.kind === "words" && (still.still.heading || still.still.text))
+  // The title line below says the heading already: it stands once.
+  const heading = still.kind === "words" && still.still.heading !== title ? still.still.heading : null;
+  if (still.kind === "words" && (heading || still.still.text))
     return (
-      // The page's own words, set by MC on paper: the page itself is not drawn here.
-      <div className="flex h-32 flex-col justify-center gap-1 overflow-hidden bg-ui-foreground px-4 py-3.5 text-ui-background" dir="auto">
-        {still.still.heading ? <p className="line-clamp-2 text-xl font-semibold tracking-tight">{still.still.heading}</p> : null}
+      // The page's own words, set by MC on paper (light in both themes): the page itself is not drawn here.
+      <div className="flex h-32 flex-col justify-center gap-1 overflow-hidden bg-ui-foreground px-4 py-3.5 text-ui-background light:bg-ui-secondary light:text-ui-foreground" dir="auto">
+        {heading ? <p className="line-clamp-2 text-xl font-semibold tracking-tight">{heading}</p> : null}
         {still.still.text ? <p className="line-clamp-3 text-sm">{still.still.text}</p> : null}
       </div>
     );
@@ -148,41 +151,47 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
   const words = still?.kind === "words" ? still.still : null;
   const title = words?.title ?? words?.heading ?? nameOf(main);
   const kind = resultKind(main) ?? "text";
+  const win = useComputerWindow(chatId);
+  const phone = usePhone();
+  const shownNow = win?.tab === "result" && win.result?.path === main;
   return (
-    <div ref={ref} data-region="result-card" className="@container overflow-hidden rounded-lg hairline bg-ui-card">
-      {/* The still opens it too; the button below is the way for a keyboard and a screen reader. */}
-      <div aria-hidden className="cursor-pointer hairline-b" onClick={() => openResult(chatId, main)}>
-        <StillArea path={main} still={still} />
+    <div ref={ref} data-region="result-card" className="@container relative overflow-hidden rounded-lg hairline bg-ui-card transition-colors has-[[data-card-open]:hover]:bg-ui-muted has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-ui-ring">
+      {/* The whole card opens the main file: one button under everything, the
+          rest lets the pointer through, only the changes and the other files
+          answer for themselves. The card clips its corners, so the button's
+          own ring would be cut off: the card wears it instead. */}
+      <button
+        type="button"
+        data-card-open
+        onClick={() => openResult(chatId, main)}
+        aria-label={t("openName", { name: title })}
+        aria-current={shownNow || undefined}
+        className="ui-focus-none absolute inset-0 z-0 cursor-pointer rounded-lg"
+      />
+      <div aria-hidden className="pointer-events-none relative hairline-b">
+        <StillArea path={main} still={still} title={title} />
       </div>
-      <div className="flex items-center gap-3 py-2 pr-2 pl-3.5 @max-[15rem]:flex-wrap">
-        <div className="min-w-0 flex-1 @max-[15rem]:basis-3/4">
-          <p className="truncate text-sm font-medium" dir="auto">{title}</p>
-          <p className="flex min-w-0 gap-1.5 text-xs text-ui-muted-foreground">
-            <span className="shrink-0">{t(`kind.${kind}`)}</span>
-            {title !== nameOf(main) ? (
-              <>
-                <span aria-hidden>·</span>
-                <span className="truncate font-mono">{nameOf(main)}</span>
-              </>
-            ) : null}
+      <div className="pointer-events-none relative flex min-h-12 items-center gap-2 py-1.5 pr-1.5 pl-3.5 @max-[15rem]:flex-wrap">
+        <div aria-hidden className="min-w-0 flex-1 @max-[15rem]:basis-full">
+          <p className="truncate text-sm font-medium" dir="auto" title={title}>{title}</p>
+          <p className="truncate text-xs text-ui-muted-foreground">
+            {t(`kind.${kind}`)}
+            {shownNow ? ` · ${t(phone ? "shownOpen" : "shownBeside")}` : ""}
           </p>
         </div>
-        <Button variant="secondary" onClick={() => openResult(chatId, main)} aria-label={t("openName", { name: nameOf(main) })}>
-          {t("open")}
-        </Button>
+        <div className="pointer-events-auto shrink-0 text-xs text-ui-muted-foreground [&_button]:text-ui-muted-foreground [&_button:hover]:text-ui-foreground">{changes}</div>
       </div>
       {others.length ? (
-        <ul className="hairline-t py-1">
+        <ul className="pointer-events-none relative hairline-t py-1">
           {others.map((path) => (
-            <li key={path} className="flex items-center gap-2.5 py-0.5 pr-2 pl-3.5">
+            <li key={path} className="flex items-center gap-2.5 py-0.5 pr-1.5 pl-3.5">
               <KindIcon path={path} className="size-4 shrink-0 text-ui-muted-foreground" />
               <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>{path}</span>
-              <LineButton onClick={() => openResult(chatId, path)} aria-label={t("openName", { name: nameOf(path) })}>{t("open")}</LineButton>
+              <LineButton className="pointer-events-auto text-ui-muted-foreground hover:text-ui-foreground" onClick={() => openResult(chatId, path)} aria-label={t("openName", { name: nameOf(path) })}>{t("open")}</LineButton>
             </li>
           ))}
         </ul>
       ) : null}
-      <div className="hairline-t py-1 pr-2 pl-1.5">{changes}</div>
     </div>
   );
 }

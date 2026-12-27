@@ -18,7 +18,7 @@ import { TabPanel, Tabs } from "@/components/foundation/Tabs";
 import { ResizeSeparator } from "@/components/shared/ResizeSeparator";
 import type { TimelineItem } from "@/lib/chatCore/timeline";
 import type { ChatPlace } from "@/lib/chatCore/types";
-import { closeComputer, openComputer, useComputerWindow, type ComputerResult, type ComputerTab, type ComputerView } from "@/lib/chatCore/computerWindow";
+import { closeComputer, openComputer, openResult, useComputerWindow, type ComputerResult, type ComputerTab, type ComputerView } from "@/lib/chatCore/computerWindow";
 import {
   COMPUTER_PANEL_MIN,
   COMPUTER_PANEL_STEP,
@@ -49,6 +49,11 @@ const otherLayerOpen = () =>
 const asTab = (value: string): ComputerTab =>
   value === "result" || value === "files" || value === "console" ? value : "screen";
 
+/** A tab chosen: the Result tab shows the result this window has, also the
+ *  chat's newest one that was never opened yet. */
+const choose = (chatId: string, win: ComputerView, value: string) =>
+  value === "result" && win.result ? openResult(chatId, win.result.path) : openComputer(chatId, asTab(value));
+
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 export interface ComputerWindowProps {
@@ -62,6 +67,9 @@ export interface ComputerWindowProps {
   more?: boolean;
   /** What the Result tab shows for a file; without it, the file's name. */
   result?: (result: ComputerResult) => ReactNode;
+  /** The chat's newest result (below the files folder): the Result tab is
+   *  there whenever the chat has one, also after a reload or a close. */
+  newest?: string | null;
 }
 
 /** Esc closes the panel, after everything that lies above it, and never while
@@ -113,6 +121,12 @@ export function useFocusReturn(open: boolean, root: React.RefObject<HTMLElement 
   }, [open]);
 }
 
+/** The computer runs: there can be a browser to take over. */
+const awake = (place: ChatPlace) => place.state === "on" || place.state === "starting";
+/** The computer rests and the next message wakes it: not when it is broken,
+ *  switched off, gone, or its disk is full or cannot be read (then none starts). */
+const asleep = (place: ChatPlace) => (place.state === "paused" || place.state === "off" || place.state === "new") && place.disk === null;
+
 function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatPlace; isAdmin: boolean }) {
   const t = useTranslations("conversation");
   return (
@@ -121,7 +135,7 @@ function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatP
       side="bottom"
       align="end"
       trigger={
-        <Button variant="ghost" size="icon-sm" aria-label={t("computer.title")} title={t("computer.title")} data-testid="computer-more">
+        <Button variant="ghost" size="icon-sm" aria-label={t("computer.more")} title={t("computer.more")} data-testid="computer-more">
           <IconDots aria-hidden stroke={STROKE} />
         </Button>
       }
@@ -136,7 +150,9 @@ function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatP
 export function ComputerWindow(props: ComputerWindowProps) {
   const { chatId, place } = props;
   const phone = usePhone();
-  const win = useComputerWindow(chatId);
+  const open = useComputerWindow(chatId);
+  const newest = props.newest ?? null;
+  const win = open && !open.result && newest ? { ...open, result: { path: newest } } : open;
 
   useEffect(() => () => closeComputer(), [chatId]);
   // Without a computer there is no window, and none may come back by itself.
@@ -161,42 +177,56 @@ function useTabs(win: ComputerView) {
   ];
 }
 
-/** The file's name on one line, then what shows it, filling the rest. */
+/** What shows the file fills the tab; its name stands in the view's own bar. */
 function ResultSlot({ result, render }: { result: ComputerResult; render?: (result: ComputerResult) => ReactNode }) {
+  if (render) return <div className="flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1">{render(result)}</div>;
   return (
-    <>
-      <p data-testid="result-name" title={result.path} className="shrink-0 truncate text-sm text-ui-muted-foreground">
-        {baseName(result.path)}
-      </p>
-      {render ? <div className="flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1">{render(result)}</div> : null}
-    </>
+    <p data-testid="result-name" title={result.path} className="truncate px-4 py-3 text-sm text-ui-muted-foreground">
+      {baseName(result.path)}
+    </p>
   );
 }
 
-/** Phone: Files and Console (and a result) as today, a sheet. */
+/** Phone: Result, Files and Console as a sheet whose head is the one row of
+ *  tabs and the close button; what the tab shows comes right under it. */
 function ComputerSheet({ chatId, place, win, turnEnd, items = [], more = false, result }: ComputerWindowProps & { place: ChatPlace; win: ComputerView }) {
   const t = useTranslations("conversation");
+  const common = useTranslations("common");
   const tabs = useTabs(win);
   const files = usePlaceFiles(chatId, win.tab === "files", turnEnd);
   void place;
   return (
     <Dialog
       open
+      bare
       onOpenChange={(next) => {
         if (!next) closeComputer();
       }}
       title={t("computer.title")}
     >
-      <Tabs items={tabs} value={win.tab} onValueChange={(value) => openComputer(chatId, asTab(value))} label={t("computer.title")} variant="segment" className="flex flex-col gap-4">
+      <Tabs
+        items={tabs}
+        value={win.tab}
+        onValueChange={(value) => choose(chatId, win, value)}
+        label={t("computer.title")}
+        variant="pill"
+        end={
+          <Button variant="ghost" size="icon" aria-label={common("close")} title={common("close")} data-testid="computer-close" onClick={() => closeComputer()}>
+            <IconX aria-hidden stroke={STROKE} />
+          </Button>
+        }
+        headClassName="h-12 shrink-0 pr-1 pl-3"
+        className="flex min-h-0 flex-col"
+      >
         {win.result ? (
-          <TabPanel value="result" className="flex h-[calc(100dvh-13rem)] min-h-0 flex-col gap-2">
+          <TabPanel value="result" className="flex h-[calc(100dvh-7rem)] min-h-0 flex-col hairline-t">
             <ResultSlot result={win.result} render={result} />
           </TabPanel>
         ) : null}
-        <TabPanel value="files" className="flex flex-col gap-4">
+        <TabPanel value="files" className="hairline-t px-1 py-2">
           <ChatFilesPage chatId={chatId} files={files} reload={files.reload} />
         </TabPanel>
-        <TabPanel value="console" className="flex flex-col gap-4">
+        <TabPanel value="console" className="hairline-t">
           <ConsoleView items={items} active={win.tab === "console"} more={more} />
         </TabPanel>
       </Tabs>
@@ -318,7 +348,7 @@ function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = 
       <Tabs
         items={tabs}
         value={win.tab}
-        onValueChange={(value) => openComputer(chatId, asTab(value))}
+        onValueChange={(value) => choose(chatId, win, value)}
         label={t("computer.title")}
         variant="pill"
         end={head}
@@ -326,7 +356,7 @@ function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = 
         className="flex min-h-0 flex-1 flex-col"
       >
         {win.result ? (
-          <TabPanel value="result" className="flex min-h-0 flex-1 flex-col gap-2 p-3">
+          <TabPanel value="result" className="flex min-h-0 flex-1 flex-col">
             <ResultSlot result={win.result} render={result} />
           </TabPanel>
         ) : null}
@@ -336,6 +366,8 @@ function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = 
             active={win.tab === "screen"}
             running={running}
             mayRestart={isAdmin}
+            awake={awake(place)}
+            asleep={asleep(place)}
             layout="panel"
             fullscreen={{ open: fullscreen, onOpenChange: setFullscreen, trigger: fullscreenButton }}
             onPicture={setPicture}
@@ -344,7 +376,7 @@ function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = 
         <TabPanel value="files" className="min-h-0 flex-1 overflow-y-auto px-1 py-3">
           <ChatFilesPage chatId={chatId} files={files} reload={files.reload} />
         </TabPanel>
-        <TabPanel value="console" className="min-h-0 flex-1 overflow-y-auto px-1 py-3">
+        <TabPanel value="console" className="flex min-h-0 flex-1 flex-col">
           <ConsoleView items={items} active={win.tab === "console"} more={more} />
         </TabPanel>
       </Tabs>
@@ -376,6 +408,8 @@ export function ComputerScreenStrip({ chatId, place, running, isAdmin }: { chatI
         active
         running={running}
         mayRestart={isAdmin}
+        awake={awake(place)}
+        asleep={asleep(place)}
         fit="30cqh"
         actions={
           <>

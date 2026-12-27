@@ -25,16 +25,24 @@ interface OpenWindow {
 
 let current: OpenWindow | null = null;
 const listeners = new Set<() => void>();
+/** What each chat showed last, kept while the page lives: the head's button
+ *  opens it again where the person left it. */
+const last = new Map<string, ComputerView>();
+const remember = () => {
+  if (current) last.set(current.chatId, current.view);
+};
 
 const emit = () => listeners.forEach((listener) => listener());
 
 /** Opens the chat's computer on a tab. A result opened before stays a tab of
- *  the same chat; the Result tab without a result opens the screen. */
+ *  the same chat, also after closing; the Result tab without a result opens
+ *  the screen. */
 export function openComputer(chatId: string, tab: ComputerTab): void {
-  const result = current?.chatId === chatId ? current.view.result : null;
+  const result = current?.chatId === chatId ? current.view.result : (last.get(chatId)?.result ?? null);
   const next: ComputerTab = tab === "result" && !result ? "screen" : tab;
   if (current?.chatId === chatId && current.view.tab === next) return;
   current = { chatId, view: { tab: next, result } };
+  remember();
   emit();
 }
 
@@ -42,6 +50,7 @@ export function openComputer(chatId: string, tab: ComputerTab): void {
 export function openResult(chatId: string, path: string): void {
   if (current?.chatId === chatId && current.view.tab === "result" && current.view.result?.path === path) return;
   current = { chatId, view: { tab: "result", result: { path } } };
+  remember();
   emit();
 }
 
@@ -49,6 +58,30 @@ export function closeComputer(): void {
   if (!current) return;
   current = null;
   emit();
+}
+
+/**
+ * The head's button: closes the chat's open window, or opens it on the tab
+ * this chat showed last; never seen here yet, on its newest result
+ * (`newest`, below the files folder), else on Files. It never chooses the
+ * Screen tab by itself: watching keeps the computer awake.
+ */
+export function toggleComputer(chatId: string, newest: string | null): void {
+  if (current?.chatId === chatId) return closeComputer();
+  const before = last.get(chatId);
+  if (before?.tab === "result" && before.result) return openResult(chatId, before.result.path);
+  if (before && before.tab !== "result") {
+    current = { chatId, view: { tab: before.tab, result: before.result } };
+    remember();
+    return emit();
+  }
+  if (newest) return openResult(chatId, newest);
+  openComputer(chatId, "files");
+}
+
+/** Forgets what every chat showed last (tests). */
+export function forgetComputerViews(): void {
+  last.clear();
 }
 
 function subscribe(listener: () => void) {

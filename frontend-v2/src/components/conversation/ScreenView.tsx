@@ -60,6 +60,13 @@ interface Placed {
   edge?: boolean;
   /** This person may turn the computer off and on: only then is that the advice. */
   mayRestart?: boolean;
+  /** The chat's computer runs (on or starting): only then can there be a
+   *  browser to take over. */
+  awake?: boolean;
+  /** The chat's computer sleeps and the next message wakes it: the line says
+   *  so in short. Not for one that is broken, switched off, gone, or has no
+   *  room to start. */
+  asleep?: boolean;
   /** The picture is never taller than this (a CSS length; `cqh` units measure
    *  the nearest size container). It keeps its proportions and stands centred. */
   fit?: string;
@@ -88,7 +95,7 @@ interface ScreenSurfaceProps {
 const insideScreenInput = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest('[data-testid="screen-input"]');
 
-function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart, fit, layout: shape = "inline", fullscreen: outside, onPicture, actions }: ScreenSurfaceProps & Placed) {
+function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart, awake = true, asleep = false, fit, layout: shape = "inline", fullscreen: outside, onPicture, actions }: ScreenSurfaceProps & Placed) {
   const t = useTranslations("conversation.screen");
   const [ownFullscreen, setOwnFullscreen] = useState(false);
   const fullscreen = outside ? outside.open : ownFullscreen;
@@ -214,13 +221,13 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       )
     : null;
 
-  const showTake = !!send && control === "agent" && connection === "open" && (phase === "live" || phase === "off" || phase === "starting");
+  const showTake = !!send && control === "agent" && connection === "open" && (phase === "live" || (awake && (phase === "off" || phase === "starting")));
   const showDone = !!send && inControl;
   const showKeyboard = !!send && inControl && touch;
 
   let status: string;
   if (connection === "lost") status = interactive && control === "you" ? t("lostYou") : t("lost");
-  else if (phase === "off") status = t("off");
+  else if (phase === "off") status = t(asleep ? "asleep" : "off");
   else if (phase === "failed") status = t(mayRestart ? failedText(state?.reason) : "failed");
   else if (connection === "closed") status = t("closed"); // for good: no picture may look live
   else if (interactive && control === "you") status = t("you");
@@ -359,7 +366,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       {t("fullscreen")}
     </Button>
   );
-  const side = edge ? "px-8" : panel ? "px-4" : "px-3";
+  const side = edge ? "px-8" : "px-4"; // the phone strip starts at the chat's own 16 px edge
   const below = (
     <>
       {refusedMessage ? (

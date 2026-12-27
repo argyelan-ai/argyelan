@@ -1,9 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import de from "../../../../messages/de.json";
 import en from "../../../../messages/en.json";
 import { FakeServer, answer, said, stamp, state, turn } from "@/lib/chatCore/__tests__/fakeServer";
 import { Refused, type Transport } from "@/lib/chatCore/transport";
+import type { EntryEvent } from "@/lib/chatCore/types";
 import type { ChatPlace } from "@/lib/chatCore/types";
 
 vi.unmock("next-intl");
@@ -39,7 +42,7 @@ vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>())
 const { NextIntlClientProvider } = await import("next-intl");
 const { ConversationView } = await import("../ConversationView");
 const { ResultView } = await import("../ResultView");
-const { closeComputer: closeResult } = await import("@/lib/chatCore/computerWindow");
+const { closeComputer: closeResult, forgetComputerViews, openResult, useComputerWindow } = await import("@/lib/chatCore/computerWindow");
 
 const PAGE = '<!doctype html><title>Weather</title><h1>13° on Thursday</h1><p>Dry until Friday.</p><script>parent.stolen = localStorage.getItem("mc_auth_token")</script>';
 const place = (more: Partial<ChatPlace> = {}): ChatPlace => ({ state: "paused", waiting: 0, full: null, working: null, disk: null, github: false, renewedAt: null, installing: null, ...more });
@@ -48,6 +51,7 @@ const blob = (text: string) => new Blob([text]);
 
 beforeEach(() => {
   closeResult();
+  forgetComputerViews();
   vi.useFakeTimers({ now: Date.parse(stamp(60)), shouldAdvanceTime: true });
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -115,7 +119,15 @@ describe("card B under the answer", () => {
       expect(files.reads).toEqual([{ path: "w/index.html", max: 256 * 1024 }]);
       expect((window as unknown as { stolen?: string }).stolen).toBeUndefined();
 
-      fireEvent.click(screen.getByRole("button", { name: words.result.openName.replace("{name}", "index.html") }));
+      // One title, once: the page's own; the whole card is the way to it.
+      expect(cards[0].querySelectorAll("[data-card-open]")).toHaveLength(1);
+      // The card clips its corners: its button's own ring would be cut off,
+      // so the button wears none and the card shows the ring while it has focus.
+      expect(cards[0].querySelector("[data-card-open]")!.className).toMatch(/(^|\s)ui-focus-none(\s|$)/);
+      expect(cards[0].querySelector("[data-card-open]")!.className).not.toMatch(/outline-none/);
+      expect(cards[0].className).toContain("has-[[data-card-open]:focus-visible]:outline-2");
+      expect(cards[0].textContent!.match(/Weather/g)).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: words.result.openName.replace("{name}", "Weather") }));
       await tick();
       await tick();
       const frame = document.querySelector<HTMLIFrameElement>('[data-region="result-view"] iframe');
@@ -154,14 +166,30 @@ describe("ResultView", () => {
     expect(document.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
-  it("shows the source on Code and says where the page runs", async () => {
+  it("shows the source on Code; a page with a script gets the password line (it may build a field)", async () => {
     files.bodies.set("p.html", blob(PAGE));
     await view("p.html");
-    expect(screen.getByText(en.filePreview.html.isolationLabel)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: en.filePreview.html.code }));
+    expect(screen.getByText(en.conversation.result.passwordHint)).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).toBeNull();
+    const code = screen.getByRole("button", { name: en.filePreview.html.code });
+    expect(code).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(code);
     await tick();
+    expect(code).toHaveAttribute("aria-pressed", "true");
     expect(document.querySelector("iframe")).toBeNull();
+    expect(screen.queryByText(en.conversation.result.passwordHint)).toBeNull();
     expect(document.querySelector('[data-region="result-view"]')).toHaveTextContent("<!doctype html>");
+  });
+
+  it("says nothing about passwords on a page of words, and says it where the page asks for them", async () => {
+    files.bodies.set("q.html", blob("<!doctype html><title>Weather</title><h1>13° on Thursday</h1><p>Dry.</p>"));
+    await view("q.html");
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(screen.queryByText(en.conversation.result.passwordHint)).toBeNull();
+    cleanup();
+    files.bodies.set("f.html", blob('<!doctype html><title>Sign in</title><form><input type="password"></form>'));
+    await view("f.html", {}, "de");
+    expect(screen.getByText(de.conversation.result.passwordHint)).toBeInTheDocument();
   });
 
   it("never draws a drawing, and renders Markdown without fetching its pictures", async () => {
@@ -187,8 +215,15 @@ describe("ResultView", () => {
     it(`says why a file cannot be shown (${locale})`, async () => {
       const words = (locale === "de" ? de : en).conversation.result.trouble;
       await view("gone.html", {}, locale);
-      expect(screen.getByText(words.gone)).toBeInTheDocument();
-      expect(screen.queryByRole("button")).toBeNull(); // nothing to switch or save
+      const result = (locale === "de" ? de : en).conversation.result;
+      // Quiet like the other notes of the panel, with the file's name and one way on.
+      expect(screen.getByText(words.gone)).not.toHaveClass("text-ui-foreground");
+      expect(screen.getByTestId("result-trouble-name")).toHaveTextContent("gone.html");
+      expect(screen.getAllByRole("button")).toHaveLength(1); // nothing to switch or save
+      act(() => openResult("c", "gone.html"));
+      const shown = renderHook(() => useComputerWindow("c"));
+      fireEvent.click(screen.getByRole("button", { name: result.toFiles }));
+      expect(shown.result.current?.tab).toBe("files");
       cleanup();
       files.bodies.set("big.txt", blob("x".repeat(2 * 1024 * 1024 + 1)));
       await view("big.txt", {}, locale);
@@ -197,10 +232,12 @@ describe("ResultView", () => {
       files.bodies.set("p.html", new Refused(404, "chat_gone"));
       await view("p.html", {}, locale);
       expect(screen.getByText(words.noAccess)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: result.toFiles })).toBeNull(); // no access: the files are closed too
       cleanup();
       files.bodies.set("p.html", new Error("offline"));
       await view("p.html", {}, locale);
       expect(screen.getByText(words.failed)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: result.toFiles })).toBeInTheDocument();
       files.bodies.set("p.html", blob(PAGE));
       fireEvent.click(screen.getByRole("button", { name: (locale === "de" ? de : en).conversation.result.retry }));
       await tick();
@@ -208,4 +245,44 @@ describe("ResultView", () => {
       expect(document.querySelector("iframe")).not.toBeNull();
     });
   }
+});
+
+describe("a real recorded chat", () => {
+  // Recorded from the harness, not made up: the whole conversation of the
+  // recording the file changes are proven with. The recording wrote every folder
+  // under /workspace as <cwd>; here it is the files folder, as in a chat with a
+  // computer. Nothing else of it is touched.
+  const frames = (JSON.parse(readFileSync(join(__dirname, "../../../lib/chatCore/__fixtures__/recorded/31-what-tools-say-about-themselves.json"), "utf8").replaceAll("<cwd>", "/workspace/files")) as {
+    frames: { entry?: { key: string; ts: string; turn: string | null; event: EntryEvent } }[];
+  }).frames;
+
+  it("its write shows the card, the head button and the Result tab", async () => {
+    expect(frames.some((f) => f.entry?.event.kind === "tool" && (f.entry.event as { name?: string }).name === "write")).toBe(true);
+    server.state = state(1, { place: place() });
+    for (const f of frames) if (f.entry) server.write(f.entry.key, f.entry.event, { ts: f.entry.ts, turn: f.entry.turn });
+    files.bodies.set("new.txt", blob("a\nb\n"));
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+
+    const cards = document.querySelectorAll('[data-region="result-card"]');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toHaveTextContent("new.txt");
+    const head = screen.getByTestId("computer-toggle");
+    expect(head).toHaveAccessibleName(en.conversation.computer.title);
+    expect(head).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(head);
+    await tick();
+    await tick();
+    const panel = screen.getByRole("complementary", { name: en.conversation.computer.title });
+    expect(within(panel).getByRole("tab", { name: en.conversation.computer.result, selected: true })).toBeInTheDocument();
+    expect(within(panel).getByText("new.txt")).toBeInTheDocument();
+    // Closed and opened again: still the Result tab, on the same file.
+    fireEvent.click(head);
+    await tick();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    fireEvent.click(head);
+    await tick();
+    expect(within(screen.getByRole("complementary", { name: en.conversation.computer.title })).getByRole("tab", { name: en.conversation.computer.result, selected: true })).toBeInTheDocument();
+  });
 });

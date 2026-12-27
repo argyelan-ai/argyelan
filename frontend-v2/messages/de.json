@@ -7285,6 +7285,7 @@
     },
     "computer": {
       "title": "Computer dieses Chats",
+      "more": "Mehr zum Computer",
       "result": "Ergebnis",
       "resize": "Breite des Computer-Bereichs",
       "states": {
@@ -7314,7 +7315,9 @@
       "githubChange": "Ändern",
       "turnOff": "Jetzt ausschalten",
       "turnOffStay": "Dateien und Chat bleiben",
-      "turningOff": "Wird ausgeschaltet …"
+      "turningOff": "Wird ausgeschaltet …",
+      "show": "Computer dieses Chats zeigen",
+      "hide": "Computer dieses Chats ausblenden"
     },
     "computerFiles": {
       "title": "Dateien",
@@ -7380,7 +7383,8 @@
       "keyLeft": "Pfeil links",
       "keyUp": "Pfeil oben",
       "keyDown": "Pfeil unten",
-      "keyRight": "Pfeil rechts"
+      "keyRight": "Pfeil rechts",
+      "asleep": "Der Computer schläft. Deine nächste Nachricht weckt ihn."
     },
     "result": {
       "open": "Öffnen",
@@ -7390,6 +7394,7 @@
       "downloadFailed": "Herunterladen fehlgeschlagen",
       "loading": "Wird geladen …",
       "retry": "Nochmals versuchen",
+      "toFiles": "Zu den Dateien",
       "noPreview": "Diese Art Datei lässt sich hier nicht zeigen. Zum Öffnen herunterladen.",
       "pdfTitle": "PDF {name}",
       "kind": {
@@ -7405,7 +7410,10 @@
         "tooLarge": "Diese Datei ist zu gross, um sie hier zu zeigen. Zum Öffnen herunterladen.",
         "noAccess": "Du kannst diese Datei nicht öffnen.",
         "failed": "Die Datei ist gerade nicht lesbar."
-      }
+      },
+      "passwordHint": "Diese Seite hat der Agent gebaut. Gib hier keine Passwörter ein.",
+      "shownBeside": "rechts offen",
+      "shownOpen": "offen"
     }
   },
   "errorPage": {

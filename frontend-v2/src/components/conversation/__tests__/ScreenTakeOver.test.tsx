@@ -348,3 +348,45 @@ describe("ScreenTakeOver layer and keyboard", () => {
     expect(screen.getByRole("button", { name: en.conversation.screen.fullscreen })).toBeInTheDocument();
   });
 });
+
+describe("a computer that is not awake", () => {
+  const renderAsleep = (locale: "en" | "de", asleep: boolean) =>
+    render(
+      <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
+        <ScreenView chatId="chat-1" active awake={!asleep} asleep={asleep} actions={<button type="button">x</button>} />
+      </NextIntlClientProvider>,
+    );
+
+  for (const locale of ["en", "de"] as const) {
+    const words = (locale === "de" ? de : en).conversation.screen;
+    it(`offers no take-over and says it sleeps, in short (${locale})`, () => {
+      setScreen({ frame: null, state: { screen: "off", page: null } });
+      renderAsleep(locale, true);
+      expect(screen.queryByRole("button", { name: words.take })).toBeNull();
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(words.asleep);
+      // Two lines at most beside the phone's buttons (about 40 letters a line).
+      expect(words.asleep.length).toBeLessThanOrEqual(80);
+      cleanup();
+      setScreen({ frame: null, state: { screen: "off", page: null } });
+      renderAsleep(locale, false);
+      expect(screen.getByRole("button", { name: words.take })).toBeInTheDocument();
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(words.off);
+      // Broken, switched off or gone: not awake, but no message wakes it.
+      cleanup();
+      setScreen({ frame: null, state: { screen: "off", page: null } });
+      render(
+        <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
+          <ScreenView chatId="chat-1" active awake={false} actions={<button type="button">x</button>} />
+        </NextIntlClientProvider>,
+      );
+      expect(screen.queryByRole("button", { name: words.take })).toBeNull();
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(words.off);
+    });
+  }
+
+  it("a live picture can still be taken over", () => {
+    setScreen();
+    renderAsleep("en", true);
+    expect(screen.getByRole("button", { name: en.conversation.screen.take })).toBeInTheDocument();
+  });
+});
