@@ -11,6 +11,7 @@ synthetic.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 
@@ -100,10 +101,11 @@ class TestOneRowPerAnswer:
         f.write_text(line("u1", "m1", out=5) + "\n")
         await harvest(db, tmp_path)
         with f.open("a") as fh:
-            fh.write(line("u2", "m1", out=80) + "\n")
+            fh.write(line("u2", "m1", out=80, ts="2026-06-01T10:00:09.000Z") + "\n")
         await harvest(db, tmp_path)
         (row,) = await rows(db)
         assert row.output_tokens == 80
+        assert row.ts.replace(tzinfo=timezone.utc) == datetime(2026, 6, 1, 10, 0, 9, tzinfo=timezone.utc)
         assert row.cost_usd == pytest.approx(cost(10, 80, 100, 5))
 
     async def test_final_then_a_smaller_late_line_changes_nothing(self, tmp_path, db):
@@ -208,6 +210,25 @@ class TestOneRowPerAnswer:
         await harvest(db, tmp_path)
         (row,) = await rows(db)
         assert row.output_tokens == 80
+
+    async def test_a_line_written_right_after_the_read_is_not_skipped(self, tmp_path, db, monkeypatch):
+        f = agent_dir(tmp_path) / "a.jsonl"
+        f.write_text(line("u1", "m1", out=5) + "\n")
+        real, late = token_harvester.harvest_file, [line("u2", "m2", out=80, rid="req_2") + "\n"]
+
+        def read(path, processed_lines=0):
+            records = real(path, processed_lines)
+            if late:
+                with f.open("a") as fh:
+                    fh.write(late.pop())
+            return records
+
+        monkeypatch.setattr(token_harvester, "harvest_file", read)
+        await harvest(db, tmp_path)
+        assert len(await rows(db)) == 1
+        os.utime(f, (1, 1))  # the write moved the mtime; coarse clocks may not show it
+        await harvest(db, tmp_path)
+        assert [r.output_tokens for r in await rows(db)] == [5, 80]
 
     async def test_a_line_still_being_written_is_read_next_time(self, tmp_path, db):
         f = agent_dir(tmp_path) / "a.jsonl"

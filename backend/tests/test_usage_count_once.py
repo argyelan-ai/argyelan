@@ -100,14 +100,18 @@ async def test_without_transcript_the_window_decides(session):
         session,
         booked("a1", out=5), booked("a2", out=80, at=2), booked("a3", out=80, at=500),  # one answer
         booked("b1", out=80, at=1101),                  # same numbers, more than 600 s later
-        booked("c1", out=80, at=3, inp=11),             # other input
+        # each differs from the answer above in one thing only
+        booked("c1", out=80, at=3, inp=11), booked("c2", out=80, at=3, cr=101),
+        booked("c3", out=80, at=3, cw=6), booked("c4", out=80, at=3, model="claude-sonnet-4-5"),
         booked("d1", out=80, at=3, file="/gone/b.jsonl"),  # other file
         booked("e1", out=80, at=3, harness="grok"), booked("e2", out=80, at=4, harness="grok"),
         # a provider that reports nothing: no evidence, so no merge
+        booked("s1", out=0, model="<synthetic>"), booked("s2", out=0, at=1, model="<synthetic>"),
         booked("z1", out=0, inp=0, cr=0, cw=0), booked("z2", out=0, at=1, inp=0, cr=0, cw=0),
     )
     assert (await run(session))[0] == 2
-    assert set(await state(session)) == {"a3", "b1", "c1", "d1", "e1", "e2", "z1", "z2"}
+    assert set(await state(session)) == {
+        "a3", "b1", "c1", "c2", "c3", "c4", "d1", "e1", "e2", "s1", "s2", "z1", "z2"}
     assert await removed_uuids(session) == {"a1", "a2"}
     assert await run(session) == (0, 0, 0)
 
@@ -165,6 +169,42 @@ async def test_a_row_that_changed_since_the_plan_stops_the_run(session):
     with pytest.raises(cleanup.CleanupMismatch):
         await cleanup.apply_plan(session, plan)
     assert len(await state(session)) == 2 and not await removed_uuids(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gone", ["a1", "a2"])
+async def test_a_row_gone_since_the_plan_stops_the_run(session, gone):
+    """a2 is the row that stays: without it the answer would be lost whole."""
+    rows = {"a1": booked("a1", out=5), "a2": booked("a2", out=80, at=2)}
+    await seed(session, *rows.values())
+    plan = cleanup.make_plan(await cleanup.load_rows(session), {})
+    await session.delete(rows.pop(gone))
+    await session.commit()
+    with pytest.raises(cleanup.CleanupMismatch):
+        await cleanup.apply_plan(session, plan)
+    assert set(await state(session)) == set(rows) and not await removed_uuids(session)
+
+
+@pytest.mark.asyncio
+async def test_saved_and_deleted_must_match_before_the_commit(session, monkeypatch):
+    """A delete that reaches fewer rows than were copied: nothing is written."""
+    await seed(session, booked("a1", out=5), booked("a2", out=80, at=2))
+    real = cleanup.delete
+    monkeypatch.setattr(cleanup, "delete", lambda table: real(table).where(table.c.message_uuid == "nobody"))
+    with pytest.raises(cleanup.CleanupMismatch, match="1 saved, 0 deleted"):
+        await run(session)
+    assert set(await state(session)) == {"a1", "a2"} and not await removed_uuids(session)
+
+
+@pytest.mark.asyncio
+async def test_recompute_reaches_every_batch_and_respects_the_start(session):
+    await seed(session, *[booked(f"r{i}", out=80, at=i, cost=9.0) for i in range(5)])
+    right = pytest.approx((10 * 3 + 80 * 15 + 100 * 0.3 + 5 * 3.75) / 1e6)
+    assert await recompute_event_costs(session, T0 + timedelta(seconds=3), batch=1) == 2
+    assert {u: v[2] for u, v in (await state(session)).items()} == {
+        "r0": 9.0, "r1": 9.0, "r2": 9.0, "r3": right, "r4": right}
+    assert await recompute_event_costs(session, batch=2) == 3
+    assert [v[2] for v in (await state(session)).values()] == [right] * 5
 
 
 @pytest.mark.asyncio

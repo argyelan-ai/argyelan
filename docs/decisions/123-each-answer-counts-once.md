@@ -43,7 +43,8 @@ price, so a model without a price never showed as one.
    input and cache tokens are left alone: equal zeros prove nothing.
 4. **Removed rows are kept** in `model_usage_events_removed`. The harvester
    never books a `uuid` that stands there, so reading an old file again adds
-   nothing. The migration's way back restores them.
+   nothing. The migration's way back restores the rows, but not the amounts
+   from before the recompute: those come only from the database backup.
 5. **`*` at 0 USD is not a price.** The cost is NULL and the model shows under
    "unmatched". Models that are free on purpose have their own row at 0.
 

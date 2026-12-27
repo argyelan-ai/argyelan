@@ -1765,7 +1765,7 @@ export interface CostAgentSummary {
   agent_name: string;
   tokens_in: number;
   tokens_out: number;
-  cost_usd: number;
+  cost_usd: number | null; // null = no price known
   event_count: number;
 }
 
@@ -1775,7 +1775,7 @@ export interface CostSessionSummary {
   session_key: string;
   tokens_in: number;
   tokens_out: number;
-  cost_usd: number;
+  cost_usd: number | null; // null = no price known
   event_count: number;
   last_event_at: string | null;
 }
@@ -1845,7 +1845,7 @@ export interface CostByModel {
   output_tokens: number;
   cache_read_tokens: number;
   cache_write_tokens: number;
-  cost_usd: number;
+  cost_usd: number | null; // null = no price known
 }
 
 export interface CostTimeseries {
@@ -1861,7 +1861,7 @@ export interface CostByTask {
   event_count: number;
   input_tokens: number;
   output_tokens: number;
-  cost_usd: number;
+  cost_usd: number | null; // null = no price known
 }
 
 // ── Runtimes ──────────────────────────────────────────────────────────────────

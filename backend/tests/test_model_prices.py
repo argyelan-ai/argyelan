@@ -457,3 +457,38 @@ async def test_costs_by_task(auth_client: AsyncClient, session):
     assert task_row is not None
     assert task_row["task_title"] == "Expensive Task"
     assert abs(task_row["cost_usd"] - 2.50) < 0.001
+
+
+@pytest.mark.postgres
+@pytest.mark.asyncio
+async def test_models_without_a_price_come_last_and_say_so(auth_client: AsyncClient, session, make_board, make_task):
+    """Postgres puts NULL first on DESC, SQLite last: only this lane sees it."""
+    board = await make_board("Usage", "usage-unpriced")
+    now = datetime.now(timezone.utc) - timedelta(days=1)
+    for model, stored in (("priced", 2.0), ("free", 0.0), ("unpriced", None)):
+        task = await make_task(board.id, title=model)
+        session.add(ModelUsageEvent(
+            id=uuid.uuid4(), harness="cli-bridge", model=model, session_id=model, message_uuid=model,
+            task_id=task.id, input_tokens=10, output_tokens=5, cost_usd=stored, source_file="/f", ts=now))
+    await session.commit()
+    want = [("priced", 2.0), ("free", 0.0), ("unpriced", None)]
+    base = "/api/v1/intelligence/costs"
+    models = (await auth_client.get(f"{base}/by-model")).json()
+    assert [(r["model"], r["cost_usd"]) for r in models] == want
+    tasks = (await auth_client.get(f"{base}/by-task")).json()
+    assert [(r["task_title"], r["cost_usd"]) for r in tasks] == want
+    overview = (await auth_client.get(f"{base}?include_sessions=true")).json()
+    assert [(r["session_key"], r["cost_usd"]) for r in overview["sessions"]] == want
+    assert overview["total_cost_usd"] == 2.0
+
+
+@pytest.mark.asyncio
+async def test_an_agent_with_only_unpriced_models_has_no_amount(auth_client: AsyncClient, session):
+    now = datetime.now(timezone.utc) - timedelta(days=1)
+    for harness, stored in (("operator-session", None), ("cli-bridge", 0.0)):
+        session.add(ModelUsageEvent(
+            id=uuid.uuid4(), harness=harness, model="m", session_id=harness, message_uuid=harness,
+            input_tokens=10, output_tokens=5, cost_usd=stored, source_file="/f", ts=now))
+    await session.commit()
+    agents = (await auth_client.get("/api/v1/intelligence/costs")).json()["agents"]
+    assert [(a["agent_id"], a["cost_usd"]) for a in agents] == [("", 0.0), ("operator", None)]

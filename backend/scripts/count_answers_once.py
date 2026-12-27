@@ -6,11 +6,17 @@ them and recomputes every cost with the current price table. It can be
 stopped and started again at any time; a second run changes nothing. How the
 rows are matched: app/services/usage_count_once.py.
 
-Before --apply: stop the token harvester (it runs in the backend), take a
-database backup, then look at the dry run. The container below applies pending
-migrations before it runs the script, also for the dry run.
+Before --apply:
+1. Stop the token harvester. It runs in the mc-worker, not in the backend:
+   docker compose -p mission-control stop mc-worker
+   (If it runs, the script stops with CleanupMismatch: nothing is lost, start
+   it again. Afterwards: docker compose -p mission-control start mc-worker)
+2. Take a database backup. Only the backup has the old amounts: the way back
+   of migration 0250 restores the removed rows, not the costs from before.
+3. Look at the dry run. The container below applies pending migrations before
+   it runs the script, also for the dry run.
 
-Usage (a one-off backend container, so the backend itself can stay down):
+Usage (a one-off backend container; the backend itself can keep running):
     docker compose -p mission-control run --rm --no-deps backend python -m scripts.count_answers_once
     docker compose -p mission-control run --rm --no-deps backend python -m scripts.count_answers_once --apply --backup-done
 """

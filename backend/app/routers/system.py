@@ -498,10 +498,11 @@ async def intelligence_costs(
     for row in agent_rows:
         a_in = row.total_in or 0
         a_out = row.total_out or 0
-        a_cost = float(row.total_cost or 0.0)
+        # None: none of the group's models has a price (not the same as free)
+        a_cost = None if row.total_cost is None else float(row.total_cost)
         total_in += a_in
         total_out += a_out
-        total_cost += a_cost
+        total_cost += a_cost or 0.0
 
         # agent_id NULL → "Heads" (head runs), "Operator sessions" (the
         # operator's own host Claude Code) or "Unattributed" (anything else).
@@ -513,7 +514,7 @@ async def intelligence_costs(
             "agent_name": aname,
             "tokens_in": a_in,
             "tokens_out": a_out,
-            "cost_usd": round(a_cost, 4),
+            "cost_usd": None if a_cost is None else round(a_cost, 4),
             "event_count": row.event_count,
         })
 
@@ -522,7 +523,11 @@ async def intelligence_costs(
         "total_tokens_in": total_in,
         "total_tokens_out": total_out,
         "total_cost_usd": round(total_cost, 4),
-        "agents": sorted(agent_costs, key=lambda x: x["cost_usd"], reverse=True),
+        "agents": sorted(
+            agent_costs,
+            key=lambda x: (x["cost_usd"] is not None, x["cost_usd"] or 0.0),
+            reverse=True,
+        ),
     }
 
     # Optional: session-level breakdown (top 100, sorted by cost)
@@ -540,7 +545,7 @@ async def intelligence_costs(
             )
             .where(ModelUsageEvent.ts >= cutoff)
             .group_by(ModelUsageEvent.agent_id, no_agent_kind, ModelUsageEvent.session_id)
-            .order_by(func.sum(ModelUsageEvent.cost_usd).desc())
+            .order_by(func.sum(ModelUsageEvent.cost_usd).desc().nulls_last())
             .limit(100)
         )
         sessions = []
@@ -553,7 +558,7 @@ async def intelligence_costs(
                 "session_key": row.session_id or "",
                 "tokens_in": row.total_in or 0,
                 "tokens_out": row.total_out or 0,
-                "cost_usd": round(float(row.total_cost or 0.0), 4),
+                "cost_usd": None if row.total_cost is None else round(float(row.total_cost), 4),
                 "event_count": row.event_count,
                 "last_event_at": row.last_event_at.isoformat() if row.last_event_at else None,
             })
@@ -572,7 +577,7 @@ async def costs_by_model(
 
     Response: list of {model, harness_list, event_count, input_tokens,
     output_tokens, cache_read_tokens, cache_write_tokens, cost_usd}
-    Sorted by cost_usd DESC.
+    Sorted by cost_usd DESC; null = the model has no price, last.
     """
     import datetime as dt
     from sqlalchemy import func
@@ -593,7 +598,7 @@ async def costs_by_model(
         )
         .where(ModelUsageEvent.ts >= cutoff)
         .group_by(ModelUsageEvent.model)
-        .order_by(func.sum(ModelUsageEvent.cost_usd).desc())
+        .order_by(func.sum(ModelUsageEvent.cost_usd).desc().nulls_last())
     )
 
     # Harness list per model (separate query)
@@ -615,7 +620,7 @@ async def costs_by_model(
             "output_tokens": row.output_tokens or 0,
             "cache_read_tokens": row.cache_read_tokens or 0,
             "cache_write_tokens": row.cache_write_tokens or 0,
-            "cost_usd": round(float(row.cost_usd or 0.0), 6),
+            "cost_usd": None if row.cost_usd is None else round(float(row.cost_usd), 6),
         }
         for row in result.all()
     ]
@@ -676,7 +681,7 @@ async def costs_by_task(
     """Most expensive tasks — top N by cost_usd.
 
     Response: [{task_id, task_title, event_count, input_tokens, output_tokens, cost_usd}]
-    Only events with task_id != NULL.
+    Only events with task_id != NULL. cost_usd null = no model with a price, last.
     """
     import datetime as dt
     from sqlalchemy import func
@@ -699,7 +704,7 @@ async def costs_by_task(
             ModelUsageEvent.task_id.isnot(None),
         )
         .group_by(ModelUsageEvent.task_id)
-        .order_by(func.sum(ModelUsageEvent.cost_usd).desc())
+        .order_by(func.sum(ModelUsageEvent.cost_usd).desc().nulls_last())
         .limit(limit)
     )
 
@@ -719,7 +724,7 @@ async def costs_by_task(
             "event_count": row.event_count,
             "input_tokens": row.input_tokens or 0,
             "output_tokens": row.output_tokens or 0,
-            "cost_usd": round(float(row.cost_usd or 0.0), 6),
+            "cost_usd": None if row.cost_usd is None else round(float(row.cost_usd), 6),
         }
         for row in rows
     ]

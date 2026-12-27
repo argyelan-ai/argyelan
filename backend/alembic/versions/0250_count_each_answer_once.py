@@ -26,8 +26,10 @@
 The ``*`` row stays in the table; at 0 USD it no longer counts as a price
 (``token_harvester.match_price``).
 
-Way back: ``downgrade`` puts the removed rows back into the usage table, then
-drops the table, the column and the price rows it added.
+Way back: ``downgrade`` puts the removed rows back into the usage table (one
+row per ``message_uuid``), then drops the table, the column and the price rows
+it added. It does not bring back the amounts from before a recompute: those
+come only from the database backup.
 
 Revision ID: 0250_count_each_answer_once
 Revises: 0249_places_renewed_at
@@ -159,7 +161,9 @@ def downgrade() -> None:
         )
 
     # The removed rows go back. An agent or task deleted since then is dropped
-    # from its row, as deleting it would have done.
+    # from its row, as deleting it would have done. A line can stand there
+    # twice (booked again by an older version, then removed again): the first
+    # copy goes back, message_uuid is unique.
     columns = [name for name, _, _ in _ROW_COLUMNS]
     values = [
         f"(SELECT p.id FROM {parent} p WHERE p.id = r.{name})" if parent else f"r.{name}"
@@ -168,8 +172,10 @@ def downgrade() -> None:
     ]
     op.execute(
         f"INSERT INTO model_usage_events ({', '.join(columns)}) "
-        f"SELECT {', '.join(values)} FROM model_usage_events_removed r "
-        "WHERE NOT EXISTS (SELECT 1 FROM model_usage_events e WHERE e.message_uuid = r.message_uuid)"
+        f"SELECT {', '.join(values)} FROM (SELECT c.*, row_number() OVER "
+        "(PARTITION BY c.message_uuid ORDER BY c.removed_at, c.id) AS copy_no "
+        "FROM model_usage_events_removed c) r "
+        "WHERE r.copy_no = 1 AND NOT EXISTS (SELECT 1 FROM model_usage_events e WHERE e.message_uuid = r.message_uuid)"
     )
     op.drop_index(
         "ix_model_usage_events_removed_message_uuid", table_name="model_usage_events_removed"
