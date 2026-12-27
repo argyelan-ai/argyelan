@@ -162,17 +162,19 @@ async function openMenu() {
 async function openFiles() {
   const menu = await openMenu();
   await userEvent.click(within(menu).getByRole("menuitem", { name: /^Files/ }));
-  const dialog = await screen.findByRole("dialog", { name: "Computer of this chat" });
-  expect(within(dialog).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
-  return dialog;
+  const panel = await screen.findByRole("complementary", { name: "Computer of this chat" });
+  expect(within(panel).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+  return panel;
 }
 
 async function openComputer() {
   const menu = await openMenu();
   await userEvent.click(within(menu).getByRole("menuitem", { name: /^Computer/ }));
-  const dialog = await screen.findByRole("dialog", { name: "Computer of this chat" });
-  expect(within(dialog).getByRole("tab", { name: "Screen" })).toHaveAttribute("aria-selected", "true");
-  return dialog;
+  const panel = await screen.findByRole("complementary", { name: "Computer of this chat" });
+  expect(within(panel).getByRole("tab", { name: "Screen" })).toHaveAttribute("aria-selected", "true");
+  // State, switches and Turn off live behind the panel's ⋯, not under the picture.
+  await userEvent.click(within(panel).getByTestId("computer-more"));
+  return screen.findByRole("dialog", { name: "Computer of this chat" });
 }
 
 beforeEach(() => {
@@ -263,11 +265,13 @@ describe("header menu without a computer", () => {
     expect(within(menu).getByRole("menuitem", { name: /^Computer/ })).toBeInTheDocument();
     const filesItem = within(menu).getByRole("menuitem", { name: /^Files/ });
     await userEvent.click(filesItem);
-    const dialog = await screen.findByRole("dialog", { name: "Computer of this chat" });
-    await waitFor(() => expect(within(dialog).getByText(en.conversation.computerFiles.empty)).toBeInTheDocument());
-    await userEvent.click(within(dialog).getByRole("tab", { name: "Screen" }));
-    expect(within(dialog).getByText("On")).toBeInTheDocument();
-    expect(within(dialog).queryByRole("switch")).toBeNull();
+    const panel = await screen.findByRole("complementary", { name: "Computer of this chat" });
+    await waitFor(() => expect(within(panel).getByText(en.conversation.computerFiles.empty)).toBeInTheDocument());
+    await userEvent.click(within(panel).getByRole("tab", { name: "Screen" }));
+    await userEvent.click(within(panel).getByTestId("computer-more"));
+    const page = await screen.findByRole("dialog", { name: "Computer of this chat" });
+    expect(within(page).getByText("On")).toBeInTheDocument();
+    expect(within(page).queryByRole("switch")).toBeNull();
   });
 });
 
@@ -347,14 +351,14 @@ describe("header menu with a computer", () => {
     expect(within(dialog).getByText(en.conversation.computerFiles.truncated)).toBeInTheDocument();
 
     await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Computer of this chat" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Computer of this chat" })).toBeNull());
   });
 
   it("Escape closes the Computer window and leaves the header menu button", async () => {
     mount(further, place());
     await openFiles();
     await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Computer of this chat" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Computer of this chat" })).toBeNull());
     expect(screen.getByTestId("chat-header-more")).toBeInTheDocument();
   });
 
@@ -369,7 +373,7 @@ describe("header menu with a computer", () => {
     mount(further, place());
     await openMenu();
     await userEvent.click(screen.getByRole("menuitem", { name: /^Files/ }));
-    const failed = await screen.findByRole("dialog", { name: "Computer of this chat" });
+    const failed = await screen.findByRole("complementary", { name: "Computer of this chat" });
     await waitFor(() => expect(within(failed).getByText(en.conversation.reason.no_computer)).toBeInTheDocument());
   });
 

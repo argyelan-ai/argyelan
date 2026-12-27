@@ -22,7 +22,7 @@ import { useWaitingBack } from "@/components/layout/useWaitingBack";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
 import { LineButton } from "./LineButton";
 import { Composer } from "./Composer";
-import { ComputerWindow } from "./ComputerWindow";
+import { ComputerScreenStrip, ComputerWindow } from "./ComputerWindow";
 import { ScreenCard } from "./ScreenCard";
 import { Context, hasContext } from "./ModelRow";
 import { usePhone } from "@/components/foundation/Overlay";
@@ -216,11 +216,15 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   // The keyboard is not padded here: the app shell already ends at the visible
   // edge (`.app-shell-height` subtracts `--keyboard-inset`), a second padding
   // lifted the message field by the keyboard's height once more.
+  // One row: the conversation, and from md up the computer panel beside it.
+  // The conversation is always the row's first child, so opening and closing
+  // the panel never draws it anew: draft and scroll position stay.
   return (
+    <div data-conversation-row className="ui-scope relative flex h-full min-h-0 min-w-0 bg-ui-background">
     <section
       aria-label={title || undefined}
       data-conversation
-      className="ui-scope relative flex h-full min-h-0 min-w-0 flex-col justify-end overflow-hidden bg-ui-background antialiased [container-name:view] [container-type:size]"
+      className="ui-scope relative flex h-full min-h-0 min-w-0 flex-1 flex-col justify-end overflow-hidden bg-ui-background antialiased [container-name:view] [container-type:size]"
       onDragOver={(e) => {
         if (!files(e)) return;
         e.preventDefault();
@@ -243,6 +247,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
         <h1 title={title} className="min-w-0 flex-1 truncate text-lg font-semibold md:px-0 md:text-sm md:font-medium">{title || <span className="sr-only">{t(chat.store.gone ? "notAvailable" : chat.loadFailed ? "untitled" : "loading")}</span>}</h1>
         {ring || shown ? <div className="flex shrink-0 items-center md:contents max-md:h-11 max-md:rounded-full max-md:bg-ui-secondary max-md:px-1 max-md:hairline empty:hidden">{ring}{shown}</div> : null}
       </header>
+      <ComputerScreenStrip chatId={chatId} place={place} running={running} isAdmin={isAdmin} />
       <div aria-hidden className="pointer-events-none relative z-10 -mb-5 h-5 shrink-0 bg-linear-to-b from-ui-background to-transparent md:hidden" />
       <LinkStrip chat={chat} typed={draft.message()} onClose={session.dismissLink} />
       <Incomplete session={session} chat={chat} />
@@ -258,9 +263,10 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       {unmade?.lead && chat.store.loaded && !chat.timeline.items.length && !chat.outbox.length ? <div data-region="lead" className="shrink-0 px-4 pb-1 md:px-6">{unmade.lead}</div> : null}
       <PlaceLine place={chat.store.state?.place} />
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
-      <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} />
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
     </section>
+    <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} />
+    </div>
   );
 }
 
