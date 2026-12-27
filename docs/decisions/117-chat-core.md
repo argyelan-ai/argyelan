@@ -518,6 +518,17 @@ did not take it: then it is a message like any other and waits. Nothing of it is
 left with the harness, so no later turn takes it over, and "try again" gives it
 to the model once.
 
+**[T] What dropping the session costs** (omp 18.14.2). Opened again, in the same
+process and under the same id, it keeps the conversation, the model and the
+thinking level. It has forgotten its mode, so nothing the adapter remembers as
+set counts beyond one opening: it sets the chosen mode again, and while plan mode
+cannot be set no message goes out. It has also forgotten what was allowed "for
+this session": the agent asks again. That stays so, because a question too many
+is the safe side. Commands that work in the background end with the session
+(1 of 1). A Stop ends them anyway; a turn that ends by itself with something
+unread would end them too, but in 6 of 6 tries with a failing model the harness
+read the message in a step of its own before the turn ended.
+
 **[T] A question to the harness that travels as a prompt is asked only
 when the chat is idle.** Measured on the ACP harness: the context breakdown
 is only available as such a prompt, and sent during an answer it cancels the

@@ -621,9 +621,13 @@ class ChatSession:
         # What the operator chose, kept on disk (`_read_choices`): a session
         # that is opened again has forgotten its mode (omp 18.14.2).
         self._choices: dict[str, Any] = {}
-        # Where the mode is confirmed: `(client, session id)`; and the last
+        # Where the mode is confirmed (`_here`); and the last
         # one the agent named by itself, with where it did.
         self._mode_in: Optional[tuple] = None
+        #: Counts the openings: what was set in a session, or read from it, is
+        #: true of that one opening alone (`_here`).
+        self._openings = 0
+        self._options_in: Optional[tuple] = None  # the one `_config_options` are from
         self._mode_said: Optional[tuple] = None
         self._own_resolver = model_resolver
         self._commands: list[dict] = []
@@ -1920,13 +1924,21 @@ class ChatSession:
                 logger.warning("model resolver failed", exc_info=True)
         self._choose(model={"value": self._model, "over": over} if self._model_resolver is None and over else None)
 
+    def _here(self) -> tuple:
+        """This opening of this session by this child. Whatever this daemon
+        remembers as set holds only where it was set: opened again, also by
+        the same process, a session has forgotten its mode (measured, omp
+        18.14.2; the model and the level it keeps, which nobody relies on)."""
+        return self._client, self._session_id, self._openings
+
     def _as_chosen(self) -> None:
         """A session was opened: set again what it has forgotten."""
         level, option = self._choices.get("thinking"), self._thinking_option_id()
         # A level this model does not know is no fault to show at every opening.
         known = {v.get("value") for o in self._config_options if o.get("id") == option
                  for v in o.get("options") or [] if isinstance(v, dict)}
-        if level in known and self._config_value(option) not in (None, level):
+        shown = self._config_value(option)
+        if level in known and shown is not None and (shown != level or self._options_in != self._here()):
             with self._config_lock:
                 if not self._config_locked(option, level, quiet=True).get("ok"):
                     self._choose(thinking=None)
@@ -1940,7 +1952,7 @@ class ChatSession:
             why = self._ask_for_mode()
             if self._choices.get("mode") != PLAN_MODE:
                 with self._lock:  # asked once; nothing waits for the answer
-                    self._mode_in = (self._client, self._session_id)
+                    self._mode_in = self._here()
         if why is None or self._choices.get("mode") != PLAN_MODE:
             return None
         with self._lock:
@@ -1955,7 +1967,7 @@ class ChatSession:
         """Caller holds `_config_lock`."""
         with self._lock:
             client, sid = self._client, self._session_id
-            here, wanted = (client, sid), self._choices.get("mode")
+            here, wanted = self._here(), self._choices.get("mode")
             if client is None or not sid or self._mode_in == here:
                 return None
             if wanted is None:
@@ -1990,7 +2002,7 @@ class ChatSession:
         is a change: it leaves plan mode when the operator approves a plan.
         Before that it is only what a session begins with."""
         with self._lock:
-            here = (self._client, self._session_id)
+            here = self._here()
             self._mode_said = (here, mode)
             confirmed = self._mode_in == here
         if confirmed and isinstance(mode, str):
@@ -2198,6 +2210,8 @@ class ChatSession:
         journal is on and the agent offers it, else (or when that fails)
         with `session/load`, whose errors the callers know."""
         self._claim(client, session_id)
+        with self._lock:
+            self._openings += 1
         try:
             if self._journal is not None and getattr(client, "can_resume", False):
                 try:
@@ -3368,7 +3382,7 @@ class ChatSession:
         opened = self._reopen_if_dead(only_at_rest=True)
         why = self._confirm_mode() if opened else "the agent's process could not be opened"
         with self._lock:
-            here, chosen = (self._client, self._session_id), self._choices.get("mode")
+            here, chosen = self._here(), self._choices.get("mode")
             if why is None and chosen == PLAN_MODE and self._mode_in == here:
                 return {"ok": True, "configOptions": json.loads(json.dumps(self._config_options))}
             why = why or "it was switched off meanwhile"
@@ -3389,7 +3403,7 @@ class ChatSession:
                     "detail": f"{value} only restores old conversations"}
         with self._lock:
             client, sid = self._client, self._session_id
-            pushes, shown = self._config_pushes, self._config_value("mode")
+            pushes, shown, here = self._config_pushes, self._config_value("mode"), self._here()
             if option_id == "mode":
                 if self._elicitations:
                     return {"ok": False, "error": "question_open"}
@@ -3427,7 +3441,7 @@ class ChatSession:
             if option_id == "mode":
                 # Only by the agent's own word (`_confirm_mode` asks again).
                 said = any(o.get("id") == "mode" and o.get("currentValue") == value for o in reply or [])
-                self._mode_in = (client, sid) if said else None
+                self._mode_in = here if said else None
                 if not said:
                     for opt in self._config_options:
                         if opt.get("id") == "mode":
@@ -3758,7 +3772,7 @@ class ChatSession:
                             and not (probed and self._tries >= len(OPEN_AGAIN_S) and not self._asked_for):  # that it has given up is said
                         self._open_again_later_locked()
                     refused, self._plan_refused = self._plan_refused, None
-                    if refused is not None and self._mode_in != (self._client, self._session_id):
+                    if refused is not None and self._mode_in != self._here():
                         self._choose(**refused)
                 else:
                     job = self._claim_locked(self._queue.pop(0))
@@ -5022,7 +5036,7 @@ class ChatSession:
         copied = self._shown_options(
             json.loads(json.dumps([o for o in options if isinstance(o, dict)])))
         with self._lock:
-            self._config_options = copied
+            self._config_options, self._options_in = copied, self._here()
             self._config_pushes += 1
 
     @staticmethod

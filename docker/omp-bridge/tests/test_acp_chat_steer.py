@@ -47,10 +47,18 @@ class Steered(FakeClient):
 
     `outcomes`: what each `_session/steering` answers, True / False / an
     exception; the last one stays. `on_steer`: runs inside the call. `model`:
-    all the model was given, in its order. `folder`: where its record goes."""
+    all the model was given, in its order. `folder`: where its record goes.
+
+    A session that is opened again has forgotten its mode, and keeps its model
+    and level (measured); what is allowed "always" is gone too, which only the
+    agent itself remembers. `modes`: the one each prompt met. `tells`: whether
+    the opening is answered with the settings. `takes_mode`: False = refused."""
 
     def __init__(self, *, outcomes=(True,), on_steer=None, can=True, can_close=True, **kw):
         super().__init__(session_result=SESSION_RESULT, **kw)
+        self.settings = {"mode": "default", "thinking": "medium"}
+        self.modes: list[str] = []
+        self.tells = self.takes_mode = True
         self.can_steer = can
         self.can_close = can_close
         self.can_resume = True
@@ -66,6 +74,23 @@ class Steered(FakeClient):
 
     def on_report(self, cb):
         self.reports = cb
+
+    def _options(self) -> list[dict]:
+        mode = {"id": "mode", "category": "mode", "options": [{"value": "default"}, {"value": "plan"}]}
+        return [{**o, "currentValue": self.settings.get(o["id"], o.get("currentValue"))}
+                for o in [mode, *SESSION_RESULT["configOptions"]]]
+
+    def new_session(self, cwd, mcp_servers=None, timeout=60.0):
+        made = super().new_session(cwd, mcp_servers, timeout)
+        self.last_session_result["configOptions"] = self._options()
+        return made
+
+    def set_config_option(self, session_id, key, value, timeout=30.0):
+        super().set_config_option(session_id, key, value, timeout)
+        if key == "mode" and not self.takes_mode:
+            raise acp_client.ACPError("session/set_config_option failed: not now")
+        self.settings[key] = value
+        return {"configOptions": self._options()}
 
     def steer(self, session_id, text, timeout=30.0):
         self.calls.append(("steer", session_id, text))
@@ -100,6 +125,7 @@ class Steered(FakeClient):
         if not self.is_open:
             raise acp_client.ACPError(f"session/prompt failed: Resource not found: {session_id}")
         self.model.append(text)
+        self.modes.append(self.settings["mode"])
         self._cancelled.clear()
         self.reads()
         self.turns = self.turns or [{"chunks": ["ok"]}]
@@ -117,7 +143,8 @@ class Steered(FakeClient):
     def resume_session(self, session_id, cwd, mcp_servers=None, timeout=60.0):
         self.calls.append(("resume_session", session_id))
         self.is_open = True
-        self.last_session_result = dict(self._session_result)
+        self.settings["mode"] = "default"
+        self.last_session_result = {**self._session_result, "configOptions": self._options()} if self.tells else {}
         return self.last_session_result
 
     def _ensure_process(self):
@@ -451,6 +478,61 @@ def test_whoever_writes_while_the_stop_is_at_work_is_answered(tmp_path):
     assert row(sess, C)["reason"] == "answered"
     sess.close()
     assert client.model == ["Red.", "Hello again."]
+
+
+def in_plan_mode(tmp_path, client):
+    """Plan mode is on, a message steered and was not read, then Stop."""
+    client.turns = [{"chunks": ["one "], "block": True, "stopReason": "cancelled"}]
+    sess = start(tmp_path, client)
+    assert sess.config("mode", "plan")["ok"] and sess.config("thinking", "high")["ok"]
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    return sess
+
+
+def mode_shown(sess) -> str:
+    return next(o["currentValue"] for o in sess.state()["configOptions"] if o["id"] == "mode")
+
+
+@pytest.mark.parametrize("tells", [True, False])
+def test_opened_again_the_session_has_what_was_chosen(tmp_path, tells):
+    """The same process, the same session id, and its plan mode is off: the
+    next message made the agent write (measured, omp 18.14.2)."""
+    client = Steered()
+    client.tells = tells
+    sess = in_plan_mode(tmp_path, client)
+    before = len(client.calls)
+    sess.cancel()
+    assert sess.wait_idle(5)
+    since = client.calls[before:]
+    assert ("resume_session", "sid-1") in since
+    assert ("set_config_option", "sid-1", "mode", "plan") in since
+    # What the agent has just said of itself is no memory; without its word it is set.
+    assert (("set_config_option", "sid-1", "thinking", "high") in since) is not tells
+    assert mode_shown(sess) == "plan"
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.model == ["Red.", "Hello again."] and client.modes == ["plan", "plan"]
+
+
+def test_a_mode_that_cannot_be_set_again_holds_the_message_back(tmp_path):
+    client = Steered()
+    sess = in_plan_mode(tmp_path, client)
+    client.takes_mode = False
+    sess.cancel()
+    assert sess.wait_idle(5)
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    assert client.model == ["Red."], "never in the wrong mode"
+    assert row(sess, C)["state"] == "lost" and mode_shown(sess) == "default"
+    client.takes_mode = True
+    sess.prompt("Hello again.", mode="queue", origin="operator", message_id=C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.model == ["Red.", "Hello again."] and client.modes == ["plan", "plan"]
 
 
 def test_a_turn_at_its_end_takes_none_any_more(tmp_path):
