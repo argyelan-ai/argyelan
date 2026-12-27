@@ -73,7 +73,7 @@ export function ComputerWindow({
       >
         <TabPanel value="screen" className="flex flex-col gap-4">
           <div className={phone ? "-mx-5" : undefined}>
-            <ScreenView chatId={chatId} active={win.tab === "screen"} running={running} edge={phone} />
+            <ScreenView chatId={chatId} active={win.tab === "screen"} running={running} edge={phone} mayRestart={isAdmin} />
           </div>
           <ComputerPage chatId={chatId} place={place} isAdmin={isAdmin} />
         </TabPanel>

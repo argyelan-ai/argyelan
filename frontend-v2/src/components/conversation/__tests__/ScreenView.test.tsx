@@ -66,8 +66,8 @@ describe("ScreenView states", () => {
     });
 
     it(`says what to do about a screen that failed in ${locale}`, () => {
-      const said = (reason: string | null) => {
-        show({ frame: null, state: state({ screen: "failed", page: null, reason }), pointer: null, connection: "open" }, locale);
+      const said = (reason: string | null, mayRestart = true) => {
+        show({ frame: null, state: state({ screen: "failed", page: null, reason }), pointer: null, connection: "open", mayRestart }, locale);
         const text = screen.getByTestId("screen-status").textContent;
         cleanup();
         return text;
@@ -75,6 +75,8 @@ describe("ScreenView states", () => {
       const texts = catalog.conversation.screen;
       for (const reason of ["door_taken", "display_taken", "display_open"]) expect(said(reason)).toContain(texts.refusedDoorTaken);
       for (const reason of ["display_failed", "browser_cannot_start", "browser_not_answering", "browser_keeps_ending"]) expect(said(reason)).toContain(texts.failedStart);
+      // Whoever only watches cannot turn it off and on.
+      for (const reason of ["door_taken", "browser_cannot_start"]) expect(said(reason, false)).toContain(texts.failed);
       for (const reason of [null, "grab_failed", "anything_new"]) expect(said(reason)).toContain(texts.failed);
     });
 
