@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { createContext, useContext, useEffect, useId, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Button } from "@/components/foundation/Button";
 import { Switch } from "@/components/foundation/Choice";
 import { computerRefusal, setGithubAccess, turnOffComputer } from "@/lib/chatCore/computer";
 import type { ChatPlace } from "@/lib/chatCore/types";
 import { reasonText } from "./format";
+
+/** The chat works on a GitHub project: its computer never gets the GitHub key, so the switch is not offered. */
+export const InProject = createContext(false);
 
 /**
  * The Computer page of a chat with a computer of its own (ADR-121): its state
@@ -18,6 +21,7 @@ export function ComputerPage({ chatId, place, isAdmin }: { chatId: string; place
   const tc = useTranslations("conversation.computer");
   const common = useTranslations("common");
   const hintId = useId();
+  const inProject = useContext(InProject);
   // Only what the chat's state document says, never what a click should have led to.
   const { state, github } = place;
   const [pending, setPending] = useState<boolean | null>(null);
@@ -60,7 +64,7 @@ export function ComputerPage({ chatId, place, isAdmin }: { chatId: string; place
     }
   };
 
-  const offersSwitch = isAdmin && state !== "disabled" && state !== "gone";
+  const offersSwitch = isAdmin && !inProject && state !== "disabled" && state !== "gone";
   const canTurnOff = isAdmin && (state === "on" || state === "paused");
 
   return (

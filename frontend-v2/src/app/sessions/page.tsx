@@ -20,6 +20,7 @@ import { ChatDoorNotice } from "@/components/chat/ChatDoorNotice";
 import { forgetCoreSend, sendIntoCoreChat } from "@/lib/coreChatStart";
 import { ConversationView } from "@/components/conversation/ConversationView";
 import { draftTransport } from "@/lib/chatCore/draftTransport";
+import { chooseProject, projectChoice } from "@/lib/chatCore/project";
 import { carryDraftText } from "@/lib/chatCore/useChat";
 import { Refused, Unreachable } from "@/lib/chatCore/transport";
 import type { SentFile } from "@/components/chat/Composer";
@@ -1017,7 +1018,7 @@ function SessionsPageContent() {
    *  device's, still uploading its first message. This draft's own chat is
    *  kept in `draftChat` and reused from there (a first line that failed). */
   async function beginInCore(agentId: string, id?: string): Promise<RecordChat> {
-    const made = await api.chatRecord.createChat(agentId, { core: true, id });
+    const made = await api.chatRecord.createChat(agentId, { core: true, id, project: projectChoice() });
     const row: RecordChat = { ...made, legacyAgentId: made.legacyAgentId ?? agentId, core: true };
     qc.setQueryData<RecordChatList>(RECORD_CHATS_QUERY_KEY, (old) => ({
       enabled: true,
@@ -1255,6 +1256,8 @@ function SessionsPageContent() {
           onOpenChat={(id) => {
             void qc.invalidateQueries({ queryKey: RECORD_CHATS_QUERY_KEY });
             rememberChat({ kind: "agent", id: draftAgent.id });
+            // The next new chat begins without a project again.
+            chooseProject(null);
             dropRoute(routeHere);
             router.replace(coreViewHref(id), { scroll: false });
           }}

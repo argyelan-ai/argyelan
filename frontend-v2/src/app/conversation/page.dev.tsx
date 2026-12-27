@@ -13,6 +13,7 @@ import { BASE_URL } from "@/lib/authToken";
 import { Ring } from "@/components/foundation/Indicators";
 import { Button } from "@/components/foundation/Button";
 import { api } from "@/lib/api";
+import { chooseProject, projectChoice } from "@/lib/chatCore/project";
 import { draftTransport } from "@/lib/chatCore/draftTransport";
 import { IconDots } from "@tabler/icons-react";
 
@@ -37,7 +38,7 @@ function DraftView() {
   const agents = Number(useSearchParams().get("agents")) || 1;
   const [agent, setAgent] = useState("a1");
   const lead = agents > 1 ? <div className="flex gap-2">{["a1", "a2"].slice(0, agents).map((a) => <Button key={a} variant={a === agent ? "secondary" : "ghost"} size="sm" onClick={() => setAgent(a)}>{`With ${a}`}</Button>)}</div> : undefined;
-  return <ConversationView key={agent} chatId={`new-${agent}`} onBack={() => router.push("/conversation")} onOpenChat={(id) => router.replace(`/conversation?chat=${encodeURIComponent(id)}`)} draft={{ transport: () => draftTransport({ agentId: agent, create: (id) => api.chatRecord.createChat(agent, { core: true, id }) }), lead }} />;
+  return <ConversationView key={agent} chatId={`new-${agent}`} onBack={() => router.push("/conversation")} onOpenChat={(id) => { chooseProject(null); router.replace(`/conversation?chat=${encodeURIComponent(id)}`); }} draft={{ transport: () => draftTransport({ agentId: agent, create: (id) => api.chatRecord.createChat(agent, { core: true, id, project: projectChoice() }) }), lead }} />;
 }
 
 /** `&panel=380`: the chat in a panel of that width beside something else. */

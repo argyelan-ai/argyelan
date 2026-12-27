@@ -5,7 +5,7 @@
  * that says nothing usable stands as "this version cannot show it".
  */
 import type { ElicitationChoice, ElicitationProperty, ElicitationSchema } from "@/lib/chatTypes";
-import type { ChatEntry, ChatPlace, ChatStateDoc, EntryEvent, FileDiff, Helper, Known, Origin, PlanEvent, QueuedMessage, RequestEvent, SentAttachment, ToolEvent, ToolKind, TurnEvent, Written } from "./types";
+import type { ChatEntry, ChatPlace, ChatProject, ChatStateDoc, EntryEvent, FileDiff, Helper, Known, Origin, PlanEvent, QueuedMessage, RequestEvent, SentAttachment, ToolEvent, ToolKind, TurnEvent, Written } from "./types";
 import type { PermissionChoice } from "@/lib/permission";
 
 type Raw = Record<string, unknown>;
@@ -173,6 +173,25 @@ const place = (v: unknown): ChatPlace | null => {
   };
 };
 
+const COPY = ["fetching", "ready", "unreachable"] as const satisfies readonly ChatProject["copy"][];
+
+const project = (v: unknown): ChatProject | null => {
+  if (!isObject(v) || !str(v.name) || !str(v.branch)) return null;
+  const copy = COPY.find((c) => c === v.copy);
+  if (!copy) return null;
+  return {
+    name: v.name as string,
+    // Not said: treated as public, the careful way round.
+    public: v.public !== false,
+    branch: v.branch as string,
+    main: str(v.main),
+    at: str(v.at),
+    copy,
+    why: copy === "unreachable" ? str(v.why) : null,
+    tooBig: copy === "unreachable" && isObject(v.tooBig) && str(v.tooBig.what) && typeof v.tooBig.most === "number" ? { what: v.tooBig.what as string, most: v.tooBig.most } : null,
+  };
+};
+
 /** `null` = nothing usable: nothing is known. */
 export function cleanState(raw: unknown): ChatStateDoc | null {
   if (!isObject(raw)) return null;
@@ -197,6 +216,7 @@ export function cleanState(raw: unknown): ChatStateDoc | null {
     ...(typeof raw.canSend === "boolean" ? { canSend: raw.canSend } : {}),
     ...(raw.paused === true ? { paused: true } : {}),
     place: place(raw.place),
+    project: project(raw.project),
     record: isObject(record) ? { complete: record.complete !== false } : null,
     capabilities: isObject(capabilities)
       ? {

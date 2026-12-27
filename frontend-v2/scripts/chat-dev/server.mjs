@@ -16,7 +16,7 @@
  * Dictation with ElevenLabs goes to `scripts/chat-dev/fake-elevenlabs.mjs`
  * (`--eleven http://127.0.0.1:8098`), never to ElevenLabs.
  *
- * Chats: `weather-running`, `weather-done`, `result` and `result-long` (pages
+ * Chats: `weather-running`, `weather-done`, `project` (works on a GitHub project, see `__dev/project`), `result` and `result-long` (pages
  * the agent made), `rec-result` (a recording with a computer), `steer-<moment>`
  * (a message sent while the agent works), `playground` (a made-up agent
  * answers; see `play`), `empty`, `long`, and every recorded conversation as
@@ -389,6 +389,8 @@ async function shortTurn(a) {
 
 async function next(chat) {
   if (chat.turn || !chat.agentAlive) return;
+  // Nothing starts without the copy of the project: what was sent waits.
+  if (chat.known.project && chat.known.project.copy !== "ready") return;
   const messageId = chat.queue.find((id) => chat.sent.get(id).state === "queued");
   if (!messageId) return;
   const sent = chat.sent.get(messageId);
@@ -602,6 +604,63 @@ function steering(id, moment) {
   return c;
 }
 
+// ── GitHub projects ───────────────────────────────────────────────────────
+
+const daysAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString();
+/** The connected projects, as `GET /chat-projects` lists them. */
+const PROJECTS = () => [
+  { id: "p1", name: "website", public: false, main: "main", branches: [{ name: "redesign", at: daysAgo(15) }, { name: "new-prices", at: daysAgo(40) }, { name: "main", at: daysAgo(177) }] },
+  { id: "p2", name: "newsletter", public: false, main: "main", branches: [{ name: "main", at: daysAgo(1) }] },
+  { id: "p3", name: "handbook", public: true, main: "main", branches: [{ name: "main", at: daysAgo(0) }, { name: "typos", at: daysAgo(6) }] },
+];
+const PROJECT = { name: "website", public: false, branch: "main", main: "main", at: null, copy: "ready" };
+const projectOf = ({ id, branch }) => {
+  const p = PROJECTS().find((x) => x.id === id);
+  return p ? { ...PROJECT, name: p.name, public: p.public, main: p.main, branch: p.branches.some((b) => b.name === branch) ? branch : p.main, at: p.branches.find((b) => b.name === branch)?.at ?? null, copy: "fetching" } : null;
+};
+const project = (chat, change) => chat.setState({ project: change === null ? null : { ...(chat.known.project ?? PROJECT), ...change } });
+/** The copy comes (or does not, `trouble.github: "down"`), and what was sent goes on. */
+function fetchProject(chat) {
+  project(chat, { copy: "fetching" });
+  setTimeout(() => {
+    if (chat.known.project?.copy !== "fetching") return;
+    const down = ["down", "toobig", "gone"].includes(trouble.github);
+    const why = trouble.github === "toobig" ? { why: "project_too_big", tooBig: { what: "size", most: 524288000 } } : trouble.github === "gone" ? { why: "project_disconnected" } : trouble.github === "down" ? { why: "github_unreachable" } : {};
+    project(chat, { copy: down ? "unreachable" : "ready", ...why });
+    void next(chat);
+  }, trouble.github === "slow" ? 600_000 : 2500);
+}
+/** `/chat-record/chats/{id}/project…`: another project or none, and once more. */
+function projectRoute(req, res, chat, [what], raw) {
+  const own = chat.known.project;
+  if (!own) return json(res, 409, { detail: { reason: "no_project" } });
+  if (own.copy === "ready") return json(res, 409, { detail: { reason: "copy_exists" } });
+  if (!what && req.method === "PUT") {
+    const to = JSON.parse(raw.toString()).project;
+    chat.setState({ project: to ? projectOf(to) : undefined });
+    if (to) fetchProject(chat);
+    else void next(chat);
+    return json(res, 200, {});
+  }
+  if (what === "fetch") {
+    fetchProject(chat);
+    return json(res, 202, {});
+  }
+  return json(res, 404, {});
+}
+
+/** A chat that works on a project, with its copy there. */
+function projectChat(id, name) {
+  const c = add(id, "Titelbild schneller laden"); // lang-de-ok: German sample chat
+  c.setState({ place: { ...PLACE, state: "paused" }, project: { ...PROJECT, name, at: daysAgo(177) } });
+  const start = Date.now() - 600_000;
+  const at = { ts: stamp(start), turn: "p1" };
+  c.put("turn:p1", { kind: "turn", status: "ended", trigger: "message", message: "p1", ended_at: stamp(start + 95_000), reason: "completed" }, at);
+  c.put("msg:p1", userMessage("p1", "Das Titelbild lädt auf dem Handy zu langsam. Mach es schneller.", []), at); // lang-de-ok: German sample chat
+  c.put("p1:a", say("Fertig. Auf dem Handy lädt das Bild jetzt mit 180 KB statt 2,4 MB."), { ts: stamp(start + 90_000), turn: "p1" }); // lang-de-ok: German sample chat
+  return c;
+}
+
 function reset() {
   for (const set of screenSockets.values()) for (const conn of [...set]) closeScreen(conn, 1000);
   screenSockets.clear();
@@ -616,6 +675,7 @@ function reset() {
   result("result");
   resultLong("result-long");
   recordedResult("rec-result");
+  projectChat("project", "website");
   for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question", "background", "unanswered"]) steering(`steer-${moment}`, moment);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
@@ -630,7 +690,7 @@ function reset() {
 // ── trouble on purpose ────────────────────────────────────────────────────
 
 /** `down`: no answer at all. `faults`: what the next matching requests get. */
-const trouble = { down: false, faults: [], delay: 0 };
+const trouble = { down: false, faults: [], delay: 0, github: "ok" };
 
 /** Dictation (ADR-120): the routes of the real backend, with answers that
  *  can be set through `__dev/speech`. `proxy`: the base address of a real speech
@@ -1121,6 +1181,10 @@ function acceptScreenSocket(req, socket, head, chatId) {
 }
 
 const dev = {
+  /** Changes what a chat's project says; `null` takes it away. */
+  project: ({ chat, project: change = {} }) => project(chats.get(chat), change),
+  /** GitHub answers (`ok`), does not (`down`), takes for ever (`slow`); the list of projects: `none` (empty), `listDown` (503), `off` (404). */
+  github: ({ mode = "ok" }) => void (trouble.github = mode),
   /** What the screen stream of a chat sends from now on: live, starting, off, failed, drop or gone. */
   screen: ({ chat, mode = "live" }) => {
     if (!SCREEN_MODES.has(mode)) throw new Error(`unknown screen mode: ${mode}`);
@@ -1149,7 +1213,7 @@ const dev = {
   /** Whose server this is: `check.mjs` asks before it touches anything. */
   token: () => ({ token: arg("--token", null), real: false }),
   reset: () => {
-    Object.assign(trouble, { down: false, faults: [], delay: 0, stopFails: false, slowStop: false, opening: false, doubt: false, full: false });
+    Object.assign(trouble, { down: false, faults: [], delay: 0, stopFails: false, slowStop: false, opening: false, doubt: false, full: false, github: "ok" });
     Object.assign(speech, SPEECH_START, { calls: [] });
     reset();
   },
@@ -1462,7 +1526,7 @@ const server = createServer(async (req, res) => {
     res.setHeader("access-control-allow-origin", req.headers.origin);
     res.setHeader("access-control-allow-credentials", "true");
     res.setHeader("access-control-allow-headers", "authorization,content-type");
-    res.setHeader("access-control-allow-methods", "GET,POST,DELETE");
+    res.setHeader("access-control-allow-methods", "GET,POST,PUT,DELETE");
     res.setHeader("access-control-expose-headers", "date");
   }
   if (req.method === "OPTIONS" && !trouble.down) return res.writeHead(204).end();
@@ -1492,6 +1556,10 @@ const server = createServer(async (req, res) => {
   if (path.slice(0, 4).join("/") === "api/v1/chat/dictation") return dictation(req, res, path, url, raw);
   if (path.slice(0, 4).join("/") === "api/v1/chat/speech") return reading(req, res, path, raw);
   if (url.pathname === "/api/v1/chat-dev/chats") return json(res, 200, [...chats.keys()]);
+  if (url.pathname === "/api/v1/chat-projects") {
+    if (trouble.github === "off") return json(res, 404, { detail: { reason: "projects_off" } });
+    return trouble.github === "listDown" ? json(res, 503, { detail: { reason: "projects_unreachable" } }) : json(res, 200, { projects: trouble.github === "none" ? [] : PROJECTS() });
+  }
   // A chat that is not made yet asks the agent (`/chat-record/new-chat/{agent}/…`):
   // here the agent is the chat "empty", which has not begun. Its files go with
   // the chat that is made, as the real server keeps them by agent.
@@ -1511,7 +1579,7 @@ const server = createServer(async (req, res) => {
       fault.times--;
       return json(res, fault.status, { detail: { reason: fault.reason } });
     }
-    const asked = JSON.parse(raw.toString() || "{}").id;
+    const { id: asked, project: on } = JSON.parse(raw.toString() || "{}");
     // The same id again is the chat that exists, as the real server does it.
     if (asked && chats.has(asked)) return json(res, 201, { id: asked, title: null, legacyAgentId: "a1", core: true });
     created++;
@@ -1520,6 +1588,10 @@ const server = createServer(async (req, res) => {
     const empty = chats.get("empty");
     for (const [k, f] of empty.files) (c.files.set(k, f), c.bytes.set(k, empty.bytes.get(k)));
     chats.set(id, c);
+    if (on && projectOf(on)) {
+      c.setState({ place: { ...PLACE, state: "new" }, project: projectOf(on) });
+      fetchProject(c);
+    }
     return json(res, 201, { id, title: null, legacyAgentId: "a1", core: true });
   }
   if (path[0] === "api" && path[1] === "v1" && path[2] === "chat-view" && path[3]) return chatView(req, res, path[3], path.slice(4));
@@ -1539,6 +1611,7 @@ const server = createServer(async (req, res) => {
     const file = chat.files.get(rest[1]);
     return file ? res.writeHead(200, { "content-type": file.mime ?? "application/octet-stream" }).end(chat.bytes.get(file.id)) : json(res, 404, {});
   }
+  if (rest[0] === "project") return projectRoute(req, res, chat, rest.slice(1), raw);
   if (rest[0] === "computer") return computer(req, res, chat, rest.slice(1), raw);
   if (rest[0] === "events") return stream(req, res, chat, Number(url.searchParams.get("after_rev") ?? NaN));
   const [status, body] = await command(req, chat, rest, raw);

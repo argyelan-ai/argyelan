@@ -152,6 +152,12 @@ describe("buildChatList — further chats of an agent (chats slice S2)", () => {
     expect(buildChatList(input({ recordChats: [] }))).toEqual(buildChatList(input()));
   });
 
+  it("a chat on a project carries its name for the row; one without has none", () => {
+    const list = buildChatList(input({ recordChats: [rec({ id: "c-2", core: true, project: { name: "website" } }), rec({ id: "c-3", core: true, lastActivityAt: today(8) })] }));
+    expect(list.find((e) => e.key === "chat:c-2")?.project).toBe("website");
+    expect(list.find((e) => e.key === "chat:c-3")?.project).toBeNull();
+  });
+
   it("a further chat of the same agent is its own row, numbered from 2, linking to that chat", () => {
     const list = buildChatList(input({
       recordChats: [
