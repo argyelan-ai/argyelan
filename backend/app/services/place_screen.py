@@ -2,7 +2,7 @@
 
 A person who opens the screen of a chat's place watches through
 ``WS …/computer/screen`` (``routers/chat_computer.py``). Behind it runs one
-long-lived ``docker exec -i <place> place-screen`` per watched place, through
+long-lived ``docker exec -i -u screen <place> place-screen`` per watched place, through
 ``docker_gateway``. No port and no network go into the place (ADR-121 §4).
 
 Interface B, the helper's stdout: 1 byte kind (``F`` picture, ``J`` JSON),
@@ -24,6 +24,11 @@ the helper to stop. stderr is not read: it may hold what the place shows.
 - **The newest picture, never a queue.** A watcher holds at most one state,
   one pointer and one picture that wait; a newer one replaces it. The next
   picture goes to a watcher only after its ``seen`` for the last one.
+- **A computer from before the screen** has neither the user nor the helper:
+  the exec ends at once without a word. That is said as ``failed`` /
+  ``needs_renewal``, and no exec is tried again for that container. The place
+  gets the screen when it is made new: at its next start after it went off
+  (quiet for long, or turned off), never while it runs.
 - **Watching wakes nothing.** The place's row is looked at every
   :data:`KEEP_S`; no exec while it is not ``on``. While it is on, the
   channel renews the place's watch lease (``PlaceManager.watch``), so it does
@@ -45,8 +50,14 @@ from typing import Any, Protocol
 
 logger = logging.getLogger("mc.place_screen")
 
-#: The helper in the place's image (bauplan B2).
+#: The helper in the place's image (bauplan B2), run as the screen's own user
+#: (ADR-122 §2), never as the agent.
 HELPER = "place-screen"
+USER = "screen"
+#: ``docker exec`` could not start the helper: no such user (an image from
+#: before the screen, 1) or no such program (126, 127). The helper itself
+#: never ends with these (it says what failed in a message).
+_NOT_IN_IMAGE = frozenset({1, 126, 127})
 #: Interface B: the largest content of one message.
 MAX_FRAME = 4 * 1024 * 1024
 #: A JSON message is small; a larger one is wrong, not a picture.
@@ -62,7 +73,8 @@ RETRY_S: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0)
 #: How long a helper may take to end once its stdin is closed.
 END_WAIT_S = 2.0
 _JPEG_START = b"\xff\xd8\xff"
-_SCREENS = frozenset({"starting", "live", "failed"})
+#: ``off`` from the helper: no browser runs (``no_page``); watching starts none.
+_SCREENS = frozenset({"off", "starting", "live", "failed"})
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _LIMIT = 16384
 #: C0 and C1 control characters, and the marks that turn text around.
@@ -274,6 +286,7 @@ class _Channel:
         self.proc: Proc | None = None
         self._n = 0
         self._renewed_at: Any = None
+        self._old: Any = ()  # renewed_at of a container without the screen
         self._task: asyncio.Task | None = None
 
     def start(self) -> None:
@@ -383,11 +396,17 @@ class _Channel:
                     await asyncio.sleep(self.hub._keep_s)
                     continue
                 await self._keep()
+                if look.renewed_at == self._old:  # the same old container: no exec
+                    await asyncio.sleep(self.hub._keep_s)
+                    continue
                 code, good = await self._one_exec(look)
                 if code is None:
                     tries = 0
                     continue  # the place stopped or was renewed: look at once
                 self._say(_state("failed", code))
+                if code == "needs_renewal":
+                    self._old = look.renewed_at
+                    continue
                 tries = 0 if good else tries + 1
                 retry = self.hub._retry_s
                 await asyncio.sleep(retry[min(max(tries - 1, 0), len(retry) - 1)])
@@ -418,6 +437,8 @@ class _Channel:
                     except Exception as exc:  # noqa: BLE001 — a fault of ours ends this try, not the channel
                         logger.error("place_screen_fault place=%s error=%s", self.place_id, type(exc).__name__)
                         code, good = "internal", False
+                    if code == "ended" and not good and await self._exit_code() in _NOT_IN_IMAGE:
+                        code = "needs_renewal"
                     logger.info("place_screen_closed place=%s reason=%s", self.place_id, code)
                     return code, good
                 now = await self._look()
@@ -437,6 +458,15 @@ class _Channel:
             await asyncio.gather(reader, return_exceptions=True)
             await self._end()
 
+    async def _exit_code(self) -> int | None:
+        proc = self.proc
+        if proc is None:
+            return None
+        try:
+            return await asyncio.wait_for(asyncio.shield(proc.wait()), self.hub._end_wait_s)
+        except asyncio.TimeoutError:
+            return None
+
     async def _read(self, proc: Proc) -> tuple[str, bool]:
         good = False
         width = height = page = None
@@ -455,6 +485,8 @@ class _Channel:
             elif body["type"] == "pointer":
                 self._point(body)
             else:
+                if body["screen"] == "off":
+                    self._forget()  # no picture of a browser that is gone
                 width, height, page = body["width"], body["height"], body["page"]
                 self._say(_state(body["screen"], body["reason"], width=width, height=height, page=page))
 
@@ -466,11 +498,11 @@ Spawn = Callable[[str], Awaitable[Proc]]
 
 
 async def gateway_spawn(container: str) -> Proc:
-    """``docker exec -i <container> place-screen``, as the place's own user."""
+    """``docker exec -i -u screen <container> place-screen``."""
     from app.services import docker_gateway
 
     return await docker_gateway.create_subprocess(
-        ["exec", "-i", container, HELPER], stdin=asyncio.subprocess.PIPE,
+        ["exec", "-i", "-u", USER, container, HELPER], stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
 
 

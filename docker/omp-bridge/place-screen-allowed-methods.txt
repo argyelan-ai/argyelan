@@ -1,0 +1,208 @@
+# The CDP methods an agent may send through the screen keeper's door
+# (ADR-122 §2). Everything else is refused with an error that names the
+# method; the keeper logs each refused name once, so a missing one is found
+# quickly. One method per line, "#" starts a comment.
+#
+# Found twice: in omp's own code (its browser tool and the puppeteer it
+# carries) and in a recording of real runs in a place (open, read, fill,
+# click, type, scroll, screenshot, upload, download, tabs, dialogs, a script
+# in the page). Kept out on purpose: whatever outlives the connection that
+# sent it (it would still act while a person has control), whatever reaches
+# past the browser (files, other processes, the window, the whole browser),
+# and every way to a second debugger.
+#
+# "Method: a b c" lets only the parameters a, b and c through; the others
+# are dropped (each dropped name is logged once). "Method:" takes none. A
+# method without a colon passes its parameters as they are: they only reach
+# the page of its own session (the document, objects of its scripts, input,
+# its own log), and the checks below hold for them too. Where one more
+# parameter would let a method do more (targets, the browser, the network,
+# interception, emulation, screenshots and screencasts, PDFs, scripts, keys),
+# only the known ones pass, so a parameter Chromium adds later passes only
+# once it is written here.
+#
+# Dropped on purpose: createTarget's hidden and forTab (a page outside the
+# tab strip that lives as long as the session that made it: the keeper's),
+# its window bounds and windowState, and enableBeginFrameControl;
+# includeCommandLineAPI (copy() writes the clipboard, debug() and monitor()
+# reach the debugger); getCookies' urls (only the cookies of the page the
+# session is on); dispatchKeyEvent's commands (copy, cut and paste through
+# the browser's clipboard; plain Ctrl+C and Ctrl+V keys still work as keys).
+# Kept on purpose: createIsolatedWorld's grantUniveralAccess (puppeteer's own
+# world needs it; the agent already drives every page as the browser).
+#
+# The keeper also checks parameters, whatever the method: a sessionId must
+# be the connection's own, a targetId a tab or the connection's own target (or
+# the browser's own, only to attach to it), a browserContextId one that holds a
+# tab; attachToTarget and setAutoAttach only with flatten true; navigate,
+# createTarget and continueRequest only to http, https, about:blank, data:
+# and blob:.
+
+# -- targets: tabs and the connection's own sessions --------------------------
+Target.setDiscoverTargets: discover filter
+Target.getTargets: filter
+Target.getTargetInfo: targetId
+Target.getBrowserContexts:
+Target.setAutoAttach: autoAttach waitForDebuggerOnStart flatten filter
+Target.attachToTarget: targetId flatten
+Target.detachFromTarget: sessionId targetId
+# answered by the keeper: at most MAX_TABS tabs, the last one never alone
+Target.createTarget: url newWindow background browserContextId
+Target.closeTarget: targetId
+Target.activateTarget: targetId
+# Not: exposeDevToolsProtocol, sendMessageToTarget, attachToBrowserTarget,
+# openDevTools, getDevToolsTarget, setRemoteLocations, createBrowserContext,
+# disposeBrowserContext, autoAttachRelated.
+
+# -- the browser --------------------------------------------------------------
+Browser.getVersion:
+# the path is always rewritten to /downloads
+Browser.setDownloadBehavior: behavior browserContextId downloadPath eventsEnabled
+# answered by the keeper with {}, never passed on
+Browser.close:
+# Not: grantPermissions, setPermission, resetPermissions (they outlive the
+# connection), setWindowBounds, setContentsSize, crash, executeBrowserCommand.
+
+# -- the page -----------------------------------------------------------------
+Page.enable
+Page.disable
+Page.getFrameTree
+Page.getLayoutMetrics
+Page.setLifecycleEventsEnabled
+Page.navigate: url referrer transitionType frameId referrerPolicy
+Page.reload
+Page.stopLoading
+Page.getNavigationHistory
+Page.navigateToHistoryEntry
+Page.bringToFront
+Page.close
+Page.captureScreenshot: format quality clip fromSurface captureBeyondViewport optimizeForSpeed
+Page.printToPDF: landscape displayHeaderFooter printBackground scale paperWidth paperHeight marginTop marginBottom marginLeft marginRight pageRanges headerTemplate footerTemplate preferCSSPageSize transferMode generateTaggedPDF generateDocumentOutline
+Page.startScreencast: format quality maxWidth maxHeight everyNthFrame
+Page.stopScreencast
+Page.screencastFrameAck
+Page.createIsolatedWorld
+Page.addScriptToEvaluateOnNewDocument: source worldName runImmediately
+Page.removeScriptToEvaluateOnNewDocument
+Page.handleJavaScriptDialog
+Page.setInterceptFileChooserDialog
+Page.setBypassCSP
+# deprecated; its path is rewritten to /downloads like the browser's
+Page.setDownloadBehavior: behavior downloadPath
+# Not: setWebLifecycleState (a frozen tab stays frozen after the
+# connection), handleFileChooser, crash, setFontFamilies, generateTestReport.
+
+# -- scripts in the page ------------------------------------------------------
+Runtime.enable
+Runtime.disable
+Runtime.evaluate: expression objectGroup silent contextId returnByValue generatePreview userGesture awaitPromise throwOnSideEffect timeout disableBreaks replMode allowUnsafeEvalBlockedByCSP uniqueContextId serializationOptions
+Runtime.callFunctionOn: functionDeclaration objectId arguments silent returnByValue generatePreview userGesture awaitPromise executionContextId objectGroup throwOnSideEffect uniqueContextId serializationOptions
+Runtime.awaitPromise
+Runtime.getProperties
+Runtime.releaseObject
+Runtime.releaseObjectGroup
+Runtime.addBinding: name executionContextId executionContextName
+Runtime.removeBinding
+Runtime.runIfWaitingForDebugger
+Runtime.discardConsoleEntries
+Runtime.getExceptionDetails
+
+# -- the document -------------------------------------------------------------
+DOM.enable
+DOM.disable
+DOM.getDocument
+DOM.describeNode
+DOM.resolveNode
+DOM.requestNode
+DOM.querySelector
+DOM.querySelectorAll
+DOM.getBoxModel
+DOM.getContentQuads
+DOM.scrollIntoViewIfNeeded
+DOM.getFrameOwner
+DOM.focus
+DOM.getAttributes
+DOM.getOuterHTML
+DOM.pushNodesByBackendIdsToFrontend
+# the files go as checked copies (ADR-122 §2)
+DOM.setFileInputFiles
+
+# -- input --------------------------------------------------------------------
+Input.dispatchMouseEvent
+Input.dispatchKeyEvent: type modifiers timestamp text unmodifiedText keyIdentifier code key windowsVirtualKeyCode nativeVirtualKeyCode autoRepeat isKeypad isSystemKey location
+Input.dispatchTouchEvent
+Input.insertText: text
+# the files go as checked copies, like DOM.setFileInputFiles
+Input.dispatchDragEvent
+Input.setInterceptDrags
+Input.cancelDragging
+# Not: setIgnoreInputEvents (the browser would ignore the person's input).
+
+# -- the network of the page --------------------------------------------------
+Network.enable: maxTotalBufferSize maxResourceBufferSize maxPostDataSize reportDirectSocketTraffic enableDurableMessages
+Network.disable:
+Network.setUserAgentOverride: userAgent acceptLanguage platform userAgentMetadata
+Network.setExtraHTTPHeaders: headers
+Network.getResponseBody: requestId
+Network.getRequestPostData: requestId
+Network.getCookies:
+# set and delete a cookie of any site: the agent drives the browser as the
+# person's, and what it sets stays after a cut (ADR-122 §5)
+Network.setCookies: cookies
+Network.deleteCookies: name url domain path partitionKey
+# http and https only
+Network.loadNetworkResource: frameId url options
+# Not: emulateNetworkConditions, overrideNetworkState (the page stays
+# "offline" after the connection), setCacheDisabled, setBypassServiceWorker,
+# getAllCookies, clearBrowserCookies, clearBrowserCache, replayXHR.
+
+Fetch.enable: patterns handleAuthRequests
+Fetch.disable:
+Fetch.continueRequest: requestId url method postData headers interceptResponse
+Fetch.fulfillRequest: requestId responseCode responseHeaders binaryResponseHeaders body responsePhrase
+Fetch.failRequest: requestId errorReason
+Fetch.continueWithAuth: requestId authChallengeResponse
+Fetch.continueResponse: requestId responseCode responsePhrase responseHeaders binaryResponseHeaders
+Fetch.getResponseBody: requestId
+
+# -- emulation, each one ends with its session --------------------------------
+Emulation.setDeviceMetricsOverride: width height deviceScaleFactor mobile scale screenWidth screenHeight positionX positionY dontSetVisibleSize screenOrientation viewport displayFeature devicePosture
+Emulation.clearDeviceMetricsOverride:
+Emulation.setUserAgentOverride: userAgent acceptLanguage platform userAgentMetadata
+Emulation.setEmulatedMedia: media features
+Emulation.setTouchEmulationEnabled: enabled maxTouchPoints
+Emulation.setTimezoneOverride: timezoneId
+Emulation.setLocaleOverride: locale
+Emulation.setScriptExecutionDisabled: value
+# Not: setGeolocationOverride, setCPUThrottlingRate, setIdleOverride,
+# setFocusEmulationEnabled, setEmulatedVisionDeficiency, addScreen,
+# removeScreen, setDefaultBackgroundColorOverride.
+
+# -- reading the page ---------------------------------------------------------
+Accessibility.enable
+Accessibility.disable
+Accessibility.getFullAXTree
+Accessibility.getPartialAXTree
+Accessibility.queryAXTree
+Accessibility.getChildAXNodes
+Accessibility.getRootAXNode
+Log.enable
+Log.disable
+Log.clear
+Audits.enable
+Audits.disable
+Performance.enable
+Performance.disable
+Performance.getMetrics
+# omp asks whether a tab crashed
+Inspector.enable
+Inspector.disable
+# the stream of a PDF
+IO.read
+IO.close
+
+# Not at all: Extensions, PWA, Storage, SystemInfo, Tracing, ServiceWorker,
+# Security, Debugger, Profiler, HeapProfiler, Memory, Overlay, Tethering,
+# BluetoothEmulation, DeviceAccess, WebAuthn, Autofill, FedCm, Cast,
+# CacheStorage, IndexedDB, DOMStorage, FileSystem, BackgroundService,
+# HeadlessExperimental, Schema.

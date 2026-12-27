@@ -349,6 +349,7 @@ async def test_url_and_title_are_cut_and_passed_as_plain_text(rig):
     {"type": "state", "screen": "live", "width": True, "height": 800},
     {"type": "state", "screen": "live", "page": {"url": 7, "title": "x"}},
     {"type": "state", "screen": "failed", "reason": "Not A Code <b>"},
+    {"type": "state", "screen": "asleep", "reason": "no_page"},
     {"type": "pointer", "x": 1.5, "y": 0.5, "click": False},
     {"type": "pointer", "x": float("nan"), "y": 0.5, "click": False},
     {"type": "pointer", "x": 0.5, "y": 0.5, "click": "yes"},
@@ -738,3 +739,76 @@ def test_the_hidden_characters_are_written_as_escapes():
     assert invisible == []
     for char in "‎‮⁦⁩\x1b\x85":
         assert place_screen._HIDDEN.search("a" + char + "b")
+
+
+# ── ADR-122: the helper's user, and a computer from before the screen ──
+
+
+async def test_the_helper_runs_as_the_screens_own_user(monkeypatch):
+    from app.services import docker_gateway
+
+    seen = []
+
+    async def create_subprocess(args, **kw):
+        seen.append(args)
+        return "proc"
+
+    monkeypatch.setattr(docker_gateway, "create_subprocess", create_subprocess)
+    assert await place_screen.gateway_spawn("mc-place-x") == "proc"
+    assert seen == [["exec", "-i", "-u", "screen", "mc-place-x", "place-screen"]]
+
+
+@pytest.fixture(params=[1, 126, 127], ids=["no_user", "cannot_run", "no_helper"])
+def not_in_image(request):
+    """How ``docker exec`` ends when the image has no screen yet."""
+    return request.param
+
+
+async def test_an_old_computer_says_it_needs_renewal_and_is_not_asked_again(rig, not_in_image):
+    async with rig.hub.watching(rig.place) as w:
+        helper = await rig.spawner.nth(0)
+        helper.die(not_in_image)  # ends without a word
+        assert (await _state(w, "failed"))["reason"] == "needs_renewal"
+        await asyncio.sleep(0.2)
+        assert len(rig.spawner.helpers) == 1, "no exec again into the same old container"
+        # It was made new (its next start): the screen comes.
+        rig.places.looks[rig.place] = Look("on", "renewed-now")
+        again = await rig.spawner.nth(1)
+        again.state()
+        assert (await _state(w, "live"))["reason"] is None
+
+
+async def test_a_helper_that_spoke_and_ended_is_not_an_old_computer(rig):
+    async with rig.hub.watching(rig.place) as w:
+        helper = await rig.spawner.nth(0)
+        helper.state("starting")
+        await _state(w, "starting")
+        helper.die(1)
+        assert (await _state(w, "failed"))["reason"] == "ended"
+        await rig.spawner.nth(1)
+
+
+# ── no page: the browser runs only for the agent (ADR-122 §2) ─────────
+
+
+async def test_no_page_is_off_and_takes_the_old_picture_with_it(rig):
+    """The helper says ``off`` / ``no_page`` while no browser runs: watching
+    starts none. The picture of the run before goes with it."""
+    async with rig.hub.watching(rig.place) as one:
+        helper = await rig.spawner.nth(0)
+        helper.state()
+        helper.picture()
+        n, _ = await _picture(one)
+        one.seen(n)
+        helper.json({"type": "state", "screen": "off", "reason": "no_page", "width": None, "height": None,
+                     "page": None})
+        got = await _state(one, "off")
+        assert got["reason"] == "no_page" and got["width"] is None and got["page"] is None
+        async with rig.hub.watching(rig.place) as late:
+            assert (await _next(late))["reason"] == "no_page"
+            await _nothing_for(late)
+        assert len(rig.spawner.helpers) == 1 and helper.returncode is None, "off from the helper is not an end"
+        helper.state()  # the agent opens a page: it comes by itself
+        helper.picture(JPEG + b"new")
+        _, body = await _picture(one)
+        assert body == JPEG + b"new"

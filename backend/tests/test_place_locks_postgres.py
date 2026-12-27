@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 
+import fakeredis.aioredis
 import pytest
 from sqlalchemy import text
 
@@ -77,7 +78,33 @@ async def test_two_starts_for_the_last_free_slot_on_postgres(tmp_path):
     a, b = await make_place(runtime), await make_place(runtime)
     outs = await asyncio.gather(manager.ensure_on(a), manager.ensure_on(b))
     assert sorted(o.status for o in outs) == ["ready", "waiting"]
+    assert [o.working for o in outs if o.status == "waiting"] == [places.PLACE_LIMIT]
+    assert len(await manager._rows(*places.HOLDS)) == places.PLACE_LIMIT
     assert sorted([(await row(a)).state, (await row(b)).state]) == ["off", "on"]
+
+
+async def test_a_list_never_misses_a_paused_or_running_place(tmp_path):
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    manager, docker, daemon, guard, clock = build(tmp_path, locks=PgLocks(test_engine), redis=redis)
+    runtime = await make_runtime()
+
+    async def check(entries):
+        listed = {e.id for e in entries}
+        live = {str(r.id) for r in await manager._rows("on", "paused")}
+        assert live <= listed, "a running or paused place would be cut"
+
+    guard.on_send = check
+    a, b, c = [await make_place(runtime) for _ in range(3)]
+    for pid in (a, b, c):
+        assert (await manager.ensure_on(pid)).status == "ready"
+    clock.forward(places.QUIET_PAUSE_S + 1)
+    await manager.quiet_tick()
+    d = await make_place(runtime)
+    await asyncio.gather(manager.ensure_on(d), manager.turn_off(a), manager.delete(b),
+                         manager.ensure_on(c), manager.renew(c))
+    await manager.reconcile()
+    assert len(guard.lists) >= 6
+    await redis.aclose()
 
 
 async def test_the_install_lock_is_its_own_and_goes_with_its_connection():

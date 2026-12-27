@@ -10,8 +10,11 @@ guard's placeholder, which the guard drops (``egress_proxy/headers.py``).
 """
 from __future__ import annotations
 
+import json
 import uuid
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Mapping
 
 from app.egress_proxy.binding import PLACEHOLDER_TOKEN
@@ -21,10 +24,29 @@ from app.services.sealed_workloads import is_credential_name
 #: The five the image's root needs for MC's own ``docker exec -u 0`` (§6, §8);
 #: the agent user holds none of them.
 CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")
-PIDS_LIMIT = 512
+#: ADR-122 §6. A browser tab takes about 15 threads: at 512 the process limit
+#: ended omp at about 22 tabs (measured), long before the memory did.
+PIDS_LIMIT = 2048
 #: Far below the default (1024): a place may use what is free, MC goes first.
 CPU_SHARES = 128
-MEMORY_LIMIT_BYTES = 1024 ** 3  # measured: idle 0.2-0.24 GiB, working at most 0.24 GiB
+#: ADR-122 §6. Measured: omp idle 0.2-0.24 GiB; screen, browser and one page
+#: about 0.6 GiB, while omp works in it up to 0.83 GiB.
+MEMORY_LIMIT_BYTES = 1536 * 1024 ** 2
+#: Memory plus swap = memory: no hidden second amount of swap (without it
+#: Docker gives as much swap again).
+MEMORY_SWAP_BYTES = MEMORY_LIMIT_BYTES
+#: Docker's default seccomp profile plus what Chromium's sandbox needs
+#: (ADR-122 §3). The Docker CLI reads the file and sends its content; inspect
+#: shows it again as ``seccomp=<json>``.
+SECCOMP_PROFILE = Path(__file__).with_name("place_seccomp.json")
+#: What a place was made with before ADR-122. Such a container stays valid
+#: while it runs (a turn may be running in it) and is made new at its next
+#: start; nothing renews a running place.
+PREVIOUS_LIMITS = {"memory": 1024 ** 3, "pids": 512}
+#: The screen (ADR-122 §2): its keeper and the watching helper run as this
+#: user of the image, never as the agent.
+SCREEN_USER = "screen"
+SCREEN_KEEPER = "place-screen-keeper"
 ENTRYPOINT = "/usr/local/bin/place-entrypoint"
 SOCKETS_VOLUME = "mc-place-sockets"
 SOCKET_DIR = "/run/mc"
@@ -108,8 +130,9 @@ class Template:
         args += ["--network", "none", "--cap-drop", "ALL"]
         for cap in CAPABILITIES:
             args += ["--cap-add", cap]
-        args += ["--security-opt", "no-new-privileges", "--pids-limit", str(PIDS_LIMIT),
-                 "--memory", str(MEMORY_LIMIT_BYTES), "--cpu-shares", str(CPU_SHARES),
+        args += ["--security-opt", "no-new-privileges", "--security-opt", f"seccomp={SECCOMP_PROFILE}",
+                 "--pids-limit", str(PIDS_LIMIT), "--memory", str(MEMORY_LIMIT_BYTES),
+                 "--memory-swap", str(MEMORY_SWAP_BYTES), "--cpu-shares", str(CPU_SHARES),
                  "--restart", "no", "--entrypoint", ENTRYPOINT]
         for m in self.mounts():
             spec = f"type={m['Type']},src={m['Source']},dst={m['Target']}"
@@ -128,9 +151,31 @@ def _mount_key(m: Mapping[str, Any]) -> tuple:
     return (m.get("Type"), m.get("Source"), m.get("Target"), bool(m.get("ReadOnly")), subpath or None)
 
 
-def check_place_inspect(doc: Mapping[str, Any], t: Template, image_id: str | None) -> list[str]:
+@lru_cache(maxsize=1)
+def seccomp_profile() -> dict:
+    return json.loads(SECCOMP_PROFILE.read_text(encoding="utf-8"))
+
+
+def _seccomp_of(opts: list[str]) -> list[Any]:
+    """Every seccomp profile in ``SecurityOpt``, parsed (None: not JSON)."""
+    found = []
+    for o in opts:
+        key, sep, value = o.partition("=") if "=" in o else o.partition(":")
+        if key == "seccomp" and sep:
+            try:
+                found.append(json.loads(value))
+            except ValueError:
+                found.append(None)
+    return found
+
+
+def check_place_inspect(doc: Mapping[str, Any], t: Template, image_id: str | None, *,
+                        previous: bool = False) -> list[str]:
     """Every way ``doc`` (one ``docker inspect`` object) differs from ``t``.
-    Empty = the place is as made. ``image_id`` None skips the image check."""
+    Empty = the place is as made. ``image_id`` None skips the image check.
+    ``previous``: a place that runs may also have the limits it was made with
+    before ADR-122 (:data:`PREVIOUS_LIMITS`, Docker's own seccomp profile); a
+    start is always checked without it, so such a place is made new then."""
     v: list[str] = []
     host = doc.get("HostConfig") or {}
     config = doc.get("Config") or {}
@@ -150,10 +195,18 @@ def check_place_inspect(doc: Mapping[str, Any], t: Template, image_id: str | Non
         v.append("no_new_privileges_missing")
     if any("unconfined" in o or o.replace("=", ":").startswith("label:disable") for o in opts):
         v.append("security_profile_unconfined")
-    if host.get("PidsLimit") != PIDS_LIMIT:
-        v.append("pids_limit")
-    if host.get("Memory") != MEMORY_LIMIT_BYTES:
-        v.append("memory_limit")
+    profiles = _seccomp_of(opts)
+    old = previous and host.get("PidsLimit") == PREVIOUS_LIMITS["pids"] \
+        and host.get("Memory") == PREVIOUS_LIMITS["memory"] and not profiles
+    if not old:
+        if profiles != [seccomp_profile()]:
+            v.append("seccomp_profile_not_the_template")
+        if host.get("PidsLimit") != PIDS_LIMIT:
+            v.append("pids_limit")
+        if host.get("Memory") != MEMORY_LIMIT_BYTES:
+            v.append("memory_limit")
+        if host.get("MemorySwap") != MEMORY_SWAP_BYTES:
+            v.append("memory_swap")
     if host.get("CpuShares") != CPU_SHARES:
         v.append("cpu_shares")
     if (host.get("RestartPolicy") or {}).get("Name") not in ("no", ""):

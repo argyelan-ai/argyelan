@@ -588,7 +588,17 @@ print(json.dumps(order))' "$_compaction_order" "$_COMPACTION_DEFAULT" 2>/dev/nul
     _cdp_target="${OMP_BROWSER_CDP_TARGET-cdp-browser:9300}"
     _cdp_port="${OMP_BROWSER_CDP_PORT:-9222}"
     _cdp_host="${_cdp_target%:*}"
+    if [ "${MC_PLACE:-}" = "1" ]; then
+        # A chat's place (ADR-122 §2): the visible browser of its own screen,
+        # behind the screen keeper's agent door on 127.0.0.1:9222. Always,
+        # even before the keeper runs: omp must never start a browser of its
+        # own (it would be invisible and without its sandbox). Not the
+        # shared browser: a place has no network to it.
+        _cdp_target="place-screen"
+        _cdp_on=place
+    fi
     case "$_cdp_target" in
+        place-screen) ;;
         ""|off|none|0) _cdp_on=0 ;;
         *)
             if python3 -c 'import socket, sys; socket.gethostbyname(sys.argv[1])' \
@@ -599,7 +609,11 @@ print(json.dumps(order))' "$_compaction_order" "$_COMPACTION_DEFAULT" 2>/dev/nul
             fi
             ;;
     esac
-    if [ "$_cdp_on" = "1" ]; then
+    if [ "$_cdp_on" = "place" ]; then
+        omp config set browser.cdpUrl "http://127.0.0.1:9222" >/dev/null 2>&1 \
+            && echo "[render-omp-config] Browser: the place's own screen (http://127.0.0.1:9222)" \
+            || echo "[render-omp-config] WARN: omp config set browser.cdpUrl failed"
+    elif [ "$_cdp_on" = "1" ]; then
         # Agent assignment (2026-10-04): if the target is a cdp-gateway,
         # the cdpUrl carries the path `/a/<slug>` — the same decision
         # cdp-relay.sh makes (both ask cdp_relay.py --agent-path, one

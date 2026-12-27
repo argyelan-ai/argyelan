@@ -41,11 +41,17 @@ def _doc_from_run(args: list[str], image_ids: dict[str, str]) -> dict:
         elif arg == "--cap-add":
             host["CapAdd"].append(next(it))
         elif arg == "--security-opt":
-            host["SecurityOpt"].append(next(it))
+            opt = next(it)
+            if opt.startswith("seccomp=") and not opt[8:].lstrip().startswith("{"):
+                # As the Docker CLI: it reads the profile and sends its content.
+                opt = "seccomp=" + json.dumps(json.loads(Path(opt[8:]).read_text()), separators=(",", ":"))
+            host["SecurityOpt"].append(opt)
         elif arg == "--pids-limit":
             host["PidsLimit"] = int(next(it))
         elif arg == "--memory":
             host["Memory"] = int(next(it))
+        elif arg == "--memory-swap":
+            host["MemorySwap"] = int(next(it))
         elif arg == "--cpu-shares":
             host["CpuShares"] = int(next(it))
         elif arg == "--restart":
@@ -83,6 +89,8 @@ class FakeDocker:
         self.installing: set[str] = set()  # containers with install processes inside
         self.on_pkill = None  # what ending an install does to the exec waiting on it
         self.docker_free = 50 * 10**9
+        self.keepers: list[tuple[str, list[str]]] = []  # (container, exec options) per keeper start
+        self.no_screen_user: set[str] = set()  # containers of an image from before the screen
         self.layer = 10**8
 
     def status(self, name: str) -> str | None:
@@ -152,6 +160,11 @@ class FakeDocker:
                     self.on_pkill(name)
                 return places.Ran(0, "")
             return places.Ran(1, "")
+        if cmd[0] == "place-screen-keeper":
+            if name in self.no_screen_user:
+                return places.Ran(1, "", "unable to find user screen: no matching entries in passwd file")
+            self.keepers.append((name, args[1:args.index(name)]))
+            return places.Ran(0, "")
         if cmd[0] == "df":
             return places.Ran(0, f"Avail\n{self.docker_free}\n")
         raise AssertionError(f"unexpected docker exec {cmd}")
