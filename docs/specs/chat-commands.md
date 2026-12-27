@@ -439,9 +439,10 @@ so no character of a name can break the header.
 
 ### `WS /computer/screen?ticket=…` — watching the computer's screen
 
-A WebSocket for watching the screen of the chat's own computer: what its browser shows, while the agent works in it.
-**Watching only:** nothing a client sends goes into the computer. Backend: `backend/app/routers/chat_computer.py`,
-`backend/app/services/place_screen.py`.
+A WebSocket for watching the screen of the chat's own computer: what its browser shows, while the agent works in it,
+and for taking it over (ADR-122 §5). Nothing a client sends goes into the computer unless that person has control.
+Backend: `backend/app/routers/chat_computer.py`, `backend/app/services/place_screen.py`,
+`backend/app/services/place_control.py`.
 
 - **Open:** `POST /api/v1/auth/stream-ticket` with `{"path": "/api/v1/chat-record/chats/<chat>/computer/screen"}`, then
   open the socket with `?ticket=`. A ticket opens one socket, once. The same right to see as `…/entries` (a viewer,
@@ -454,16 +455,36 @@ A WebSocket for watching the screen of the chat's own computer: what its browser
   when not; a chat archived meanwhile gets the `off` state with `chat_archived` and `1000`.
 - **Server → client, text:**
   - `{"type": "state", "screen": "off" | "starting" | "live" | "failed", "reason": null | <code>, "width": <int> | null,
-    "height": <int> | null, "page": {"url": "…", "title": "…"} | null, "control": "agent"}` — at the start and whenever
-    it changes. Only the newest one waits for a slow client. `control` is always `agent` here (taking over comes later).
+    "height": <int> | null, "page": {"url": "…", "title": "…"} | null, "control": "agent" | "you" | "other"}` — at the
+    start and whenever it changes. Only the newest one waits for a slow client. `control`: who has the browser for
+    this person: the agent, this person, or another person. Taking over is true only once `"you"` comes.
     `url` is cut to 2048 characters, `title` to 300, both without control characters; they are text from the computer,
     shown as text and never as a link or markup.
   - `{"type": "pointer", "x": 0..1, "y": 0..1, "click": <bool>}` — where the agent points, only when it is known.
 - **Server → client, binary:** 4 bytes picture number (big endian, it grows for the life of the socket's channel and
   starts again at 1 after `4294967295`), then one JPEG.
+  - `{"type": "refused", "op": "take" | "done" | "input", "reason": <code>}` — what this person asked was not done
+    (table below). Nothing changed. For input at most one a second.
 - **Client → server:** `{"type": "seen", "n": <number of the last picture>}`. The next picture comes only after it;
-  in between only the newest picture waits, never a queue. Every other message, binary ones and a `seen` with another
-  number, is dropped and has no effect.
+  in between only the newest picture waits, never a queue.
+- **Taking over, client → server** (only a person who may write in the chat; a viewer gets `not_allowed`):
+  - `{"type": "take"}` — the agent is cut off the browser, and only once that is confirmed `control` says `"you"`.
+    With no browser running it starts one (`starting` first).
+  - `{"type": "done"}` — input shut, the agent's again, then the person's message "I'm done in the browser." /
+    "Ich bin fertig im Browser." (their UI language) goes into the chat as every message does, so the agent goes on.
+    Once, also when sent twice or when the line drops in the middle.
+  - `{"type": "mouse", "kind": "move" | "down" | "up" | "wheel", "x": 0..1, "y": 0..1, "button": "left" | "middle" |
+    "right", "clicks": 1..3, "dx": <n>, "dy": <n>}` — shares of the picture; `button` and `clicks` only with `down`
+    and `up`, `dx` and `dy` (picture pixels, each -2000..2000) only with `wheel`.
+  - `{"type": "text", "text": "…"}` — 1 to 4000 characters, typed in whole.
+  - `{"type": "key", "key": "Enter" | "Tab" | "Backspace" | "Delete" | "Escape" | "ArrowLeft" | "ArrowRight" |
+    "ArrowUp" | "ArrowDown" | "Home" | "End" | "PageUp" | "PageDown" | "a" | "c" | "v" | "x" | "z", "mods": ["ctrl" |
+    "shift"]}` — letters only with `ctrl`. A dialog the page left open: Enter says yes, Escape no.
+  - Input counts only while `control` is `"you"`. Every other message, binary ones, a `seen` with another number and
+    anything malformed, is dropped and has no effect.
+- **A line that drops while in control:** the agent stays out, and the same person has control again when they come
+  back. After 5 minutes without a line it goes back to the agent, with the message "The person left the browser.".
+  Nothing a person types is written to a log, the history or the database.
 - **Closing:** `1000` after the state of an archived chat; `1001` when the backend stops; `1011` when MC could not look
   whether the person may still see the chat (connect again).
 - **The computer:** watching never starts or wakes it. While it is on, an open screen keeps it from falling asleep,
@@ -490,6 +511,16 @@ A WebSocket for watching the screen of the chat's own computer: what its browser
 
 What a computer says is never trusted: its messages are checked field by field and made again by MC, and no picture,
 address or title goes into a log.
+
+| `refused` `reason` | Meaning |
+|---|---|
+| `not_allowed` | this person may watch but not take over (a viewer), or does not have control |
+| `other_has_control` | another person has control |
+| `no_browser` | no browser runs and none could be started (the computer is off or has no screen) |
+| `cut_unconfirmed` | the browser did not confirm that the agent is cut off: nobody is let in |
+| `door_taken` | the agent holds the browser's port itself; nothing to take over |
+| `too_fast` | input faster than 60 events or 4000 characters a second: that event was dropped |
+| `failed` | anything else; nothing changed |
 
 ## Every refusal
 
