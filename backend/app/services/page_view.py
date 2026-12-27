@@ -66,7 +66,7 @@ from app.services.fs_roots import FsRoot
 # are not a JWT header/payload either). Each route has its own prefix and
 # label, so a token of one route never opens the other.
 
-_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-.]{1,1024}$")
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-.]{1,8192}$")  # a folder path of 1 kB in letters JSON escapes takes about 4 kB
 
 
 def b64(data: bytes) -> str:

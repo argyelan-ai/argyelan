@@ -511,3 +511,12 @@ async def test_the_token_never_reaches_the_log(rig):
     assert token not in out and token.split(".")[2] not in out
     assert "/api/v1/chat-view/<REDACTED>/index.html" in out
     assert token not in redact_secrets("next=" + quote(url, safe=""))
+
+
+async def test_a_page_deep_down_in_folders_with_umlauts_opens(rig):
+    folder = "/".join(["\u00fc" * 60] * 5)
+    _site(rig, folder)
+    minted = await _mint(rig, f"{folder}/index.html")
+    assert minted.status_code == 200, minted.text
+    shown = await _anon_get(rig.client, minted.json()["url"])
+    assert shown.status_code == 200 and "Weather" in shown.text

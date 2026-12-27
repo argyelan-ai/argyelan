@@ -6,7 +6,7 @@ const f = (path: string) => ({ path, edits: [] });
 describe("what a turn made in the files folder", () => {
   it("takes only showable files below /workspace/files", () => {
     expect(filesPath("/workspace/files/site/index.html")).toBe("site/index.html");
-    for (const bad of ["/workspace/src/a.html", "/workspace/files/", "/workspace/files/../x.html", "/workspace/files/.env", "/workspace/files/a/.git/x", "/workspace/files//a.html", "/workspace/filesX/a.html", "files/a.html"])
+    for (const bad of ["/workspace/src/a.html", "/workspace/files/", "/workspace/files/../x.html", "/workspace/files/.env", "/workspace/files/a/.git/x", "/workspace/files//a.html", "/workspace/filesX/a.html", "files/a.html", "/workspace/files/a\nb.html", "/workspace/files/a\\b.html"])
       expect(filesPath(bad), bad).toBeNull();
     expect(resultKind("a.HTML")).toBe("html");
     expect(resultKind("style.css")).toBeNull();

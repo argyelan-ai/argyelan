@@ -66,6 +66,8 @@ function useStill(chatId: string, path: string, version: string, near: boolean):
   const wants = kind === "html" || kind === "markdown" || kind === "image";
   const [still, setStill] = useState<Still | null>(wants ? null : { kind: "none" });
   useEffect(() => {
+    // Another main file: nothing of the last one stays above its name.
+    setStill(wants ? null : { kind: "none" });
     if (!near || !wants) return;
     const abort = new AbortController();
     let url: string | null = null;

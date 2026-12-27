@@ -76,7 +76,8 @@ function useResultFile(chatId: string, path: string, kind: ResultKind | null, no
         if (text) {
           // A drawing shows only the start of its source (SvgPreview).
           const body = kind === "svg" ? blob.slice(0, SVG_SOURCE_MAX_BYTES) : blob;
-          setLoaded({ status: "text", text: await body.text(), size: blob.size });
+          const words = await body.text();
+          if (!abort.signal.aborted) setLoaded({ status: "text", text: words, size: blob.size });
           return;
         }
         const type = kind === "pdf" ? "application/pdf" : PICTURE_TYPES[extensionOf(path)];

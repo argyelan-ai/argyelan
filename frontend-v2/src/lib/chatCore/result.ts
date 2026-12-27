@@ -58,6 +58,8 @@ export function filesPath(path: string): string | null {
   if (!path.startsWith(FILES_ROOT)) return null;
   const rel = path.slice(FILES_ROOT.length);
   const parts = rel.split("/");
+  // The server refuses these names too; a line break would split the list below.
+  if (/[\u0000-\u001f\u007f\\]/.test(rel)) return null;
   if (!rel || parts.some((p) => !p || p === "." || p === ".." || p.startsWith("."))) return null;
   return rel;
 }
