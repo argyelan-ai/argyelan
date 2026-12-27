@@ -59,7 +59,7 @@ CONNECT_WAIT_S = 10.0
 #: A question may wait for the browser to start (the keeper's START_WAIT_S)
 #: and for the cut to be confirmed.
 ASK_WAIT_S = 60.0
-OPS = ("take", "done", "hold", "state")
+OPS = ("take", "done", "hold", "release", "state")
 #: Reasons of the keeper passed on as they are; anything else is "failed".
 REASONS = frozenset({"door_taken", "no_browser", "cut_unconfirmed", "not_in_control", "bad_input", "no_page",
                      "browser_not_answering", "no_keeper", "failed"})

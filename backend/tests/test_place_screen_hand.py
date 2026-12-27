@@ -48,10 +48,54 @@ class Screen:
         self.keeper.set_screen("off")
 
 
+class FakeX:
+    """The keeper's X input child as the hand sees it: every act in order.
+    ``popups``: how many menus or popup windows are open now."""
+
+    def __init__(self) -> None:
+        self.acts: list[dict] = []
+        self.popups = 0
+
+    async def ask(self, req: dict) -> dict:
+        self.acts.append(req)
+        if req["op"] == "popups":
+            return {"n": self.popups}
+        if req["op"] == "key" and req["sym"] == "Escape" and not req["down"]:
+            self.popups = max(0, self.popups - 1)
+        return {"ok": True}
+
+    async def end(self) -> None:
+        self.acts.append({"op": "end"})
+
+    def did(self) -> list[dict]:
+        """What the person did on the display: not the questions, not the let-go."""
+        return [a for a in self.acts if a["op"] not in ("popups", "release")]
+
+
+class HandBrowser(FakeBrowser):
+    """Answers ``document.hasFocus()`` on the keeper's own session of a tab:
+    true for the tabs in ``focused``."""
+
+    def __init__(self, keeper) -> None:
+        super().__init__(keeper)
+        self.focused: set[str] = set()
+
+    def receive(self, raw: bytes) -> None:
+        msg = json.loads(raw)
+        if msg["method"] == "Runtime.evaluate" and msg.get("sessionId") in self.keeper._watched:
+            self.seen.append(msg)
+            tab = self.keeper._watched[msg["sessionId"]]
+            self._emit({"id": msg["id"], "sessionId": msg["sessionId"],
+                        "result": {"result": {"type": "boolean", "value": tab in self.focused}}})
+            return
+        super().receive(raw)
+
+
 class Rig:
     def __init__(self, keeper, fake, door, port, control, path) -> None:
         self.keeper, self.fake, self.door, self.port, self.control, self.path = keeper, fake, door, port, control, path
         self.reader = self.writer = None
+        self.x: FakeX = control.hand.x
 
     async def ask(self, req: dict) -> dict:
         if self.writer is None:
@@ -66,10 +110,12 @@ class Rig:
         return [m for m in self.fake.seen if m["method"] == method]
 
     def inputs(self) -> list[dict]:
-        return [m for m in self.fake.seen if m["method"].startswith("Input.") or m["method"] == "Page.handleJavaScriptDialog"]
+        """Everything that reached the browser or the display as input."""
+        cdp = [m for m in self.fake.seen if m["method"].startswith("Input.") or m["method"] == "Page.handleJavaScriptDialog"]
+        return cdp + self.x.did()
 
 
-async def _rig(*, fake_class=FakeBrowser, fails: bool = False, hold_s: float | None = None) -> Rig:
+async def _rig(*, fake_class=HandBrowser, fails: bool = False, hold_s: float | None = None) -> Rig:
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = fake_class(keeper)
     keeper.screen = "live"
@@ -82,6 +128,8 @@ async def _rig(*, fake_class=FakeBrowser, fails: bool = False, hold_s: float | N
     folder = tempfile.mkdtemp(prefix="ph", dir="/tmp")
     path = os.path.join(folder, "c.sock")
     control = keeper_mod.Control(keeper, screen, door, path)
+    control.hand.x = FakeX()
+    keeper.display = 1
     if hold_s is not None:
         control.hand.hold_s = hold_s
     await control.open()
@@ -113,7 +161,8 @@ async def test_take_cuts_the_agent_and_only_then_gives_control(rig):
     a = await _agent(rig.keeper)
     state = await rig.ask({"op": "take"})
     assert state["type"] == "state" and state["control"] == "person" and state["door"] == "closed"
-    assert a.client.closed and not [c for c in rig.keeper.clients if c.kind == "agent"]
+    assert not a.client.sessions and not [c for c in rig.keeper.clients if c.kind == "agent"]
+    assert a.client.refusing, "it stays open a while to hear why"
     got = await _http(rig.port, f"GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{rig.port}\r\n\r\n".encode())
     assert got.startswith(b"HTTP/1.1 503") and b"person_has_control" in got
 
@@ -207,56 +256,125 @@ async def test_a_call_of_the_agent_that_waits_hears_why_it_ends(rig):
 # ── input ───────────────────────────────────────────────────────────────
 
 
-async def test_shares_of_the_picture_become_page_pixels_below_the_bars(rig):
-    """1280 x 800, the page starts 87 pixels down (800 - 713)."""
+async def test_shares_of_the_picture_are_display_pixels_and_reach_the_bars(rig):
+    """The picture is the whole display (1280 x 800): tabs, address bar and
+    the browser's own dialogs are in it, so a click there must reach them."""
     await rig.ask({"op": "take"})
     assert await rig.put({"type": "mouse", "kind": "down", "x": 0.5, "y": 0.5, "button": "left", "clicks": 2}) \
         == {"type": "input", "ok": True}
-    (press,) = rig.sent("Input.dispatchMouseEvent")
-    p = press["params"]
-    assert (p["type"], p["x"], p["y"], p["button"], p["clickCount"], p["buttons"]) == \
-        ("mousePressed", 640.0, 313.0, "left", 2, 1)
-    assert press["sessionId"] == rig.control.hand.client.root
+    assert rig.x.did() == [{"op": "move", "x": 640, "y": 400}, {"op": "button", "button": 1, "down": True}]
     await rig.put({"type": "mouse", "kind": "move", "x": 1.0, "y": 1.0})
-    move = rig.sent("Input.dispatchMouseEvent")[-1]["params"]
-    assert (move["x"], move["y"], move["buttons"], move["button"]) == (1279.0, 712.0, 1, "left"), "a drag"
-    await rig.put({"type": "mouse", "kind": "wheel", "x": 0.5, "y": 0.5, "dx": 0, "dy": 240})
-    wheel = rig.sent("Input.dispatchMouseEvent")[-1]["params"]
-    assert (wheel["type"], wheel["deltaY"]) == ("mouseWheel", 240.0)
-    n = len(rig.sent("Input.dispatchMouseEvent"))
-    assert await rig.put({"type": "mouse", "kind": "down", "x": 0.5, "y": 0.05, "button": "left", "clicks": 1}) \
-        == {"type": "input", "ok": True}
-    assert len(rig.sent("Input.dispatchMouseEvent")) == n, "the browser's own bars are not reached in this step"
+    await rig.put({"type": "mouse", "kind": "up", "x": 1.0, "y": 1.0, "button": "left", "clicks": 1})
+    assert rig.x.did()[2:] == [{"op": "move", "x": 1279, "y": 799}, {"op": "move", "x": 1279, "y": 799},
+                               {"op": "button", "button": 1, "down": False}], "a drag, clamped to the display"
+    rig.x.acts.clear()
+    await rig.put({"type": "mouse", "kind": "down", "x": 0.5, "y": 0.05, "button": "right", "clicks": 1})
+    assert rig.x.did() == [{"op": "move", "x": 640, "y": 40}, {"op": "button", "button": 3, "down": True}], \
+        "the address bar, with the right button"
+    assert not rig.sent("Input.dispatchMouseEvent"), "nothing over CDP"
 
 
-async def test_text_goes_in_whole_with_umlauts_and_emoji(rig):
+@pytest.fixture(params=[(0, 240, 5, 5), (0, -60, 4, 1), (-120, 0, 6, 2), (100, 0, 7, 2), (0, 10, 5, 1), (0, 2000, 5, 40)],
+                ids=lambda c: f"dx{c[0]}-dy{c[1]}")
+def wheel_case(request):
+    return request.param
+
+
+async def test_the_wheel_turns_in_notches_of_the_display(rig, wheel_case):
+    dx, dy, button, notches = wheel_case
     await rig.ask({"op": "take"})
+    await rig.put({"type": "mouse", "kind": "wheel", "x": 0.25, "y": 0.75, "dx": dx, "dy": dy})
+    assert rig.x.did() == [{"op": "move", "x": 320, "y": 600}, {"op": "wheel", "button": button, "n": notches}]
+
+
+async def test_text_goes_into_the_page_whole_when_the_page_has_the_focus(rig):
+    await rig.ask({"op": "take"})
+    tab = rig.keeper.front
+    rig.fake.focused = {tab}
     text = "Grüße aus Zürich 🦊 " + MARKER  # lang-de-ok
     assert await rig.put({"type": "text", "text": text}) == {"type": "input", "ok": True}
-    assert [m["params"] for m in rig.sent("Input.insertText")] == [{"text": text}]
+    (sent,) = rig.sent("Input.insertText")
+    assert sent["params"] == {"text": text} and sent["sessionId"] == rig.keeper.watch[tab]
+    assert not [a for a in rig.x.did() if a["op"] == "char"]
     assert (await rig.put({"type": "text", "text": "x" * 4001}))["reason"] == "bad_input"
     assert (await rig.put({"type": "text", "text": ""}))["reason"] == "bad_input"
 
 
+async def test_text_goes_into_the_focused_tab_not_the_newest(rig):
+    first = rig.keeper.front
+    rig.fake.open_tab("https://example.org/other")
+    await asyncio.sleep(0.05)
+    assert rig.keeper.front != first
+    await rig.ask({"op": "take"})
+    rig.fake.focused = {first}  # the person clicked back to the first tab
+    await rig.put({"type": "text", "text": "hallo"})
+    (sent,) = rig.sent("Input.insertText")
+    assert sent["sessionId"] == rig.keeper.watch[first]
+
+
+@pytest.fixture(params=["address_bar", "dialog", "menu"])
+def not_the_page(request):
+    return request.param
+
+
+async def test_text_goes_through_the_display_when_the_page_has_no_focus(rig, not_the_page):
+    """The address bar, a dialog's field or a menu: X key events, one
+    character after the other, so that an address can be typed."""
+    await rig.ask({"op": "take"})
+    tab = rig.keeper.front
+    rig.fake.focused = {tab}
+    if not_the_page == "address_bar":
+        rig.fake.focused = set()
+    elif not_the_page == "dialog":
+        rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": rig.keeper.watch[tab],
+                        "params": {"type": "prompt", "message": "Name?"}})
+        await asyncio.sleep(0.02)
+    else:
+        rig.x.popups = 1
+    assert await rig.put({"type": "text", "text": "ö🦊a"}) == {"type": "input", "ok": True}
+    assert [a for a in rig.x.did() if a["op"] == "char"] == [{"op": "char", "ch": "ö"}, {"op": "char", "ch": "🦊"},
+                                                             {"op": "char", "ch": "a"}]
+    assert not rig.sent("Input.insertText")
+
+
+async def test_text_stops_at_once_when_control_ends(rig):
+    await rig.ask({"op": "take"})
+    real = rig.x.ask
+    calls = 0
+
+    async def slow(req):
+        nonlocal calls
+        if req["op"] == "char":
+            calls += 1
+            if calls == 3:
+                rig.keeper.person = False  # done came in between
+        return await real(req)
+
+    rig.x.ask = slow
+    await rig.put({"type": "text", "text": "abcdefgh"})
+    assert len([a for a in rig.x.did() if a["op"] == "char"]) == 3
+
+
 @pytest.fixture(params=[
-    ("Enter", [], "keyDown", 0, 13, "\r", None),
-    ("Tab", ["shift"], "rawKeyDown", 8, 9, None, None),
-    ("ArrowLeft", [], "rawKeyDown", 0, 37, None, None),
-    ("a", ["ctrl"], "rawKeyDown", 2, 65, None, ["selectAll"]),
-    ("v", ["ctrl"], "rawKeyDown", 2, 86, None, ["paste"]),
+    ("Enter", [], ["Return"]),
+    ("Tab", ["shift"], ["Shift_L", "Tab"]),
+    ("ArrowLeft", [], ["Left"]),
+    ("PageDown", [], ["Next"]),
+    ("a", ["ctrl"], ["Control_L", "a"]),
+    ("v", ["ctrl", "shift"], ["Control_L", "Shift_L", "v"]),
 ], ids=lambda c: "+".join([*c[1], c[0]]))
 def key_case(request):
     return request.param
 
 
-async def test_each_key_of_the_list_is_pressed_and_let_go(rig, key_case):
-    key, mods, down_type, modifiers, vk, text, commands = key_case
+async def test_each_key_of_the_list_is_pressed_and_let_go_on_the_display(rig, key_case):
+    key, mods, syms = key_case
     await rig.ask({"op": "take"})
     assert await rig.put({"type": "key", "key": key, "mods": mods}) == {"type": "input", "ok": True}
-    down, up = [m["params"] for m in rig.sent("Input.dispatchKeyEvent")]
-    assert (down["type"], down["modifiers"], down["windowsVirtualKeyCode"]) == (down_type, modifiers, vk)
-    assert down.get("text") == text and down.get("commands") == commands
-    assert (up["type"], up["modifiers"]) == ("keyUp", modifiers)
+    downs = [{"op": "key", "sym": s, "down": True} for s in syms]
+    ups = [{"op": "key", "sym": s, "down": False} for s in reversed(syms)]
+    assert rig.x.did() == downs + ups
+    assert not rig.sent("Input.dispatchKeyEvent")
 
 
 @pytest.fixture(params=[
@@ -289,16 +407,28 @@ async def test_input_keeps_its_order(rig):
               {"type": "mouse", "kind": "up", "x": 0.2, "y": 0.5, "button": "left", "clicks": 1},
               {"type": "text", "text": "eins"}, {"type": "key", "key": "Tab", "mods": []},
               {"type": "text", "text": "zwei"}, {"type": "key", "key": "Enter", "mods": []}]
+    rig.fake.focused = {rig.keeper.front}
+    order: list = []
+    real_x, real_send = rig.x.ask, rig.keeper.transport
+
+    async def note_x(req):
+        if req["op"] != "popups":
+            order.append(req["op"] + ":" + str(req.get("sym", req.get("button", ""))))
+        return await real_x(req)
+
+    def note_send(raw: bytes):
+        msg = json.loads(raw)
+        if msg["method"] == "Input.insertText":
+            order.append("text:" + msg["params"]["text"])
+        real_send(raw)
+
+    rig.x.ask, rig.keeper.transport = note_x, note_send
     w.write(b"".join(json.dumps({"op": "input", "event": e}).encode() + b"\n" for e in events))  # all at once
     for _ in events:
         assert json.loads(await asyncio.wait_for(r.readline(), WAIT)) == {"type": "input", "ok": True}
     w.close()
-    seen = [(m["method"], m["params"].get("type") or m["params"].get("text")) for m in rig.inputs()]
-    assert seen == [("Input.dispatchMouseEvent", "mouseMoved"), ("Input.dispatchMouseEvent", "mousePressed"),
-                    ("Input.dispatchMouseEvent", "mouseReleased"), ("Input.insertText", "eins"),
-                    ("Input.dispatchKeyEvent", "rawKeyDown"), ("Input.dispatchKeyEvent", "keyUp"),
-                    ("Input.insertText", "zwei"), ("Input.dispatchKeyEvent", "keyDown"),
-                    ("Input.dispatchKeyEvent", "keyUp")]
+    assert order == ["move:", "move:", "button:1", "move:", "button:1", "text:eins", "key:Tab", "key:Tab",
+                     "text:zwei", "key:Return", "key:Return"]
 
 
 async def test_the_keeper_watches_every_tab_for_dialogs_from_the_start(rig):
@@ -320,33 +450,23 @@ async def test_the_keeper_watches_every_tab_for_dialogs_from_the_start(rig):
     assert later not in rig.keeper.watch
 
 
-async def test_a_dialog_the_agent_left_open_is_answered_after_the_cut(rig):
+async def test_a_dialog_the_agent_left_open_is_answered_on_the_display(rig):
+    """Chromium draws it in its own window (measured): a click on its button,
+    or Enter, reaches it through the display like any other. Nothing goes
+    around it over CDP any more."""
     a = await _agent(rig.keeper)
     watch = rig.keeper.watch[rig.keeper.front]
     rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": watch,
                     "params": {"type": "prompt", "message": "Name?"}})
     await asyncio.sleep(0.02)
     await rig.ask({"op": "take"})
-    assert a.client.closed
+    assert not a.client.sessions
     await rig.put({"type": "text", "text": "Jürg"})  # lang-de-ok
-    await rig.put({"type": "key", "key": "Backspace", "mods": []})
-    await rig.put({"type": "text", "text": "g 🦊"})
+    await rig.put({"type": "mouse", "kind": "down", "x": 0.6, "y": 0.29, "button": "left", "clicks": 1})
     await rig.put({"type": "key", "key": "Enter", "mods": []})
-    (answer,) = rig.sent("Page.handleJavaScriptDialog")
-    assert answer["params"] == {"accept": True, "promptText": "Jürg 🦊"} and answer["sessionId"] == watch  # lang-de-ok
-    assert not rig.sent("Input.insertText"), "nothing went into the page behind the dialog"
-    hand = rig.control.hand.client.root
-    assert not [m for m in rig.sent("Page.enable") if m.get("sessionId") == hand], \
-        "the hand's own Page.enable would wait behind the dialog"
-    rig.fake._emit({"method": "Page.javascriptDialogClosed", "sessionId": watch, "params": {"result": True}})
-    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": watch, "params": {"type": "confirm"}})
-    await asyncio.sleep(0.02)
-    await rig.put({"type": "key", "key": "Escape", "mods": []})
-    assert rig.sent("Page.handleJavaScriptDialog")[-1]["params"] == {"accept": False}
-    rig.fake._emit({"method": "Page.javascriptDialogClosed", "sessionId": watch, "params": {"result": False}})
-    await asyncio.sleep(0.02)
-    await rig.put({"type": "text", "text": "danach"})
-    assert rig.sent("Input.insertText")[-1]["params"] == {"text": "danach"}, "closed: input goes to the page again"
+    assert [a["ch"] for a in rig.x.did() if a["op"] == "char"] == list("Jürg")  # lang-de-ok
+    assert {"op": "key", "sym": "Return", "down": True} in rig.x.did()
+    assert not rig.sent("Page.handleJavaScriptDialog") and not rig.sent("Input.insertText")
 
 
 # ── done, and the ends nobody chose ─────────────────────────────────────
@@ -366,7 +486,6 @@ async def test_done_shuts_input_first_and_then_opens_the_door(rig):
     state = await rig.ask({"op": "done"})
     assert state["control"] == "agent" and state["door"] == "open"
     assert order == [("door_open", False)], "the person had no control left when the door opened"
-    assert rig.control.hand.client is None
     assert await rig.put({"type": "text", "text": MARKER}) == {"type": "error", "reason": "not_in_control"}
     reader, writer = await _ws_connect(rig.port, "/devtools/browser/x")
     writer.close()
@@ -408,7 +527,9 @@ async def test_nothing_the_person_types_goes_into_the_keepers_log(rig, caplog):
     await rig.put({"type": "text", "text": MARKER * 400})
     await rig.put({"type": "key", "key": MARKER, "mods": []})
     await rig.ask({"op": MARKER})
-    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": rig.control.hand.client.root,
+    rig.fake.focused = {rig.keeper.front}
+    await rig.put({"type": "text", "text": MARKER})
+    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": rig.keeper.watch[rig.keeper.front],
                     "params": {"type": "prompt"}})
     await asyncio.sleep(0.02)
     await rig.put({"type": "text", "text": MARKER})
@@ -417,6 +538,239 @@ async def test_nothing_the_person_types_goes_into_the_keepers_log(rig, caplog):
     assert rig.sent("Input.insertText"), "the marker did reach the page"
     assert caplog.records and MARKER not in caplog.text
     assert "Zebrafink" not in caplog.text
+
+
+# ── the X input child ─────────────────────────────────────────────────
+
+
+@pytest.fixture(params=[("a", 0x61), ("Ä", 0xC4), ("ß", 0xDF), ("€", 0x10020AC), ("🦊", 0x101F98A),
+                        ("\n", 0xFF0D), ("\t", 0xFF09), ("\x07", None), ("\x85", None)],
+                ids=lambda c: hex(ord(c[0])))
+def char_case(request):
+    return request.param
+
+
+def test_each_character_has_its_x_keysym(char_case):
+    ch, sym = char_case
+    assert keeper_mod.keysym_of(ch) == sym
+
+
+_ECHO_CHILD = """
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req["op"] == "die":
+        sys.exit(1)
+    print(json.dumps({"ok": True, "display": os.environ["DISPLAY"], "auth": os.environ["XAUTHORITY"]}), flush=True)
+"""
+
+
+class XScreen:
+    display, xauth = 4, "/run/place-screen/xauthority"
+
+
+async def test_the_x_child_starts_when_needed_and_again_after_it_ended():
+    """Xlib ends the process whose display went: that is the child, never
+    the keeper, and the next act starts a new one on the screen's display."""
+    x = keeper_mod.XInput(XScreen(), command=[sys.executable, "-I", "-c", _ECHO_CHILD])
+    try:
+        assert await x.ask({"op": "move", "x": 1, "y": 2}) == {"ok": True, "display": ":4",
+                                                               "auth": "/run/place-screen/xauthority"}
+        first = x.proc.pid
+        with pytest.raises(keeper_mod.CdpError):
+            await x.ask({"op": "die"})
+        XScreen.display = 5
+        assert (await x.ask({"op": "release"}))["display"] == ":5"
+        assert x.proc.pid != first
+    finally:
+        XScreen.display = 4
+        await x.end()
+
+
+# ── what a person reaches in the browser's own bars and menus ──────────
+
+
+@pytest.fixture(params=[("chrome://profile-picker/", True), ("chrome://settings/", True),
+                        ("chrome://downloads/", True), ("chrome://extensions/", True),
+                        ("chrome://newtab/", False), ("chrome://new-tab-page/", False),
+                        ("chrome://new-tab-page-third-party/", False), ("https://example.org/", False)],
+                ids=lambda c: c[0])
+def browser_page(request):
+    return request.param
+
+
+async def test_the_browsers_own_pages_are_closed_at_once(rig, browser_page):
+    """Its menus open them (Settings, Downloads, Extensions, the profile
+    manager); the policy blocks their content, and the profile manager comes
+    in a window of its own with nothing to close it (measured). The keeper
+    closes each one; the new tab page stays."""
+    url, closed = browser_page
+    tab = rig.fake.open_tab(url)
+    await asyncio.sleep(0.05)
+    closes = [m["params"]["targetId"] for m in rig.sent("Target.closeTarget")]
+    assert (tab in closes) is closed
+    assert (tab in rig.keeper.targets) is not closed
+
+
+@pytest.fixture(params=[
+    # (what a person could reach from the browser's menus, the lines of root's policy that close it)
+    ("file and chrome addresses", {"URLBlocklist": ["file://*", "chrome://*", "chrome-untrusted://*",
+                                                   "chrome-extension://*", "chrome-search://*"]}),
+    ("downloads elsewhere than /downloads", {"DownloadDirectory": "/downloads", "PromptForDownloadLocation": False}),
+    ("the file chooser and save as", {"AllowFileSelectionDialogs": False}),
+    ("installing extensions", {"ExtensionInstallBlocklist": ["*"], "BlockExternalExtensions": True}),
+    ("sign-in to the browser and sync", {"BrowserSignin": 0, "SyncDisabled": True}),
+    ("saving passwords, addresses and cards", {"PasswordManagerEnabled": False, "AutofillAddressEnabled": False,
+                                               "AutofillCreditCardEnabled": False}),
+    ("developer tools", {"URLBlocklist": ["devtools://*", "view-source:*"]}),
+    ("printing to a file", {"PrintingEnabled": False}),
+    ("open with another program", {"ExternalProtocolDialogShowAlwaysOpenCheckbox": False}),
+    ("guest and incognito windows, new profiles", {"IncognitoModeAvailability": 1, "BrowserGuestModeEnabled": False,
+                                                   "BrowserAddPersonEnabled": False,
+                                                   "ProfilePickerOnStartupAvailability": 1}),
+    ("ending the browser's processes", {"TaskManagerEndProcessEnabled": False}),
+], ids=lambda c: c[0])
+def closed_by_policy(request):
+    return request.param
+
+
+def test_roots_policy_closes_what_a_person_reaches_in_the_menus(closed_by_policy):
+    """Each was tried in a place through the display (ADR-122 §5)."""
+    _, lines = closed_by_policy
+    policy = json.loads((BRIDGE / "place-screen-policy.json").read_text())
+    for name, value in lines.items():
+        if isinstance(value, list):
+            assert set(value) <= set(policy[name]), name
+        else:
+            assert policy[name] == value, name
+
+
+def test_no_program_outside_the_browser_opens_for_the_screens_user():
+    """"Open with" and links of other programs go through xdg-open, and with
+    no mail program it opened a second browser window (measured). User
+    `screen` may not run it."""
+    text = " ".join((BRIDGE / "Dockerfile").read_text().split())
+    assert "dpkg-statoverride --update --add root agent 0750 /usr/bin/xdg-open" in text
+
+
+async def test_tabs_a_person_opens_count_and_the_limit_holds(rig):
+    await rig.ask({"op": "take"})
+    for n in range(4):
+        rig.fake.open_tab("chrome://newtab/")
+    await asyncio.sleep(0.05)
+    assert rig.keeper.tab_count() == rig.keeper.max_tabs, "the one over the limit was closed again"
+
+
+# ── give back: nothing stays pressed, no menu stays open ──────────────
+
+
+def _released(rig) -> bool:
+    return {"op": "release"} in rig.x.acts
+
+
+@pytest.fixture(params=["done", "hold_runs_out", "stop", "door_open"])
+def way_back(request):
+    return request.param
+
+
+async def test_every_way_back_lets_go_of_all_keys_and_closes_menus_first(way_back):
+    """Sabotage: a key or button the person held, or a menu left open, would
+    stay for the agent (it reaches the same display)."""
+    r = await _rig(hold_s=0.2 if way_back == "hold_runs_out" else None)
+    try:
+        await r.ask({"op": "take"})
+        await r.put({"type": "mouse", "kind": "down", "x": 0.5, "y": 0.5, "button": "left", "clicks": 1})
+        r.x.acts.clear()
+        r.x.popups = 2
+        order = []
+        real_open = r.door.open
+
+        async def open_and_note():
+            order.append(("door_open", _released(r), r.x.popups))
+            await real_open()
+
+        r.door.open = open_and_note
+        if way_back == "done":
+            await r.ask({"op": "done"})
+        elif way_back == "stop":
+            await r.ask({"op": "stop"})
+        elif way_back == "door_open":
+            await r.ask({"op": "door", "open": True})
+        else:
+            for _ in range(100):
+                if not r.keeper.person and order:
+                    break
+                await asyncio.sleep(0.02)
+        assert order == [("door_open", True, 0)], "let go and menus closed before the agent's door opened"
+        escapes = [a for a in r.x.did() if a.get("sym") == "Escape"]
+        assert len(escapes) == 4, "one Escape for each open menu"
+    finally:
+        await _end(r)
+
+
+async def test_a_dialog_is_never_answered_by_the_give_back(rig):
+    """Escape would say no to it: with a dialog open the menus stay, the
+    dialog is the page's question to whoever comes next."""
+    await rig.ask({"op": "take"})
+    rig.fake._emit({"method": "Page.javascriptDialogOpening", "sessionId": rig.keeper.watch[rig.keeper.front],
+                    "params": {"type": "confirm"}})
+    await asyncio.sleep(0.02)
+    rig.x.popups = 1
+    await rig.ask({"op": "done"})
+    assert _released(rig) and not [a for a in rig.x.did() if a.get("sym") == "Escape"]
+
+
+async def test_a_line_that_drops_lets_go_but_keeps_control(rig):
+    await rig.ask({"op": "take"})
+    await rig.put({"type": "key", "key": "a", "mods": ["ctrl"]})
+    rig.x.acts.clear()
+    state = await rig.ask({"op": "release"})
+    assert state["control"] == "person" and _released(rig)
+
+
+async def test_release_without_control_is_refused(rig):
+    assert await rig.ask({"op": "release"}) == {"type": "error", "reason": "not_in_control"}
+
+
+async def test_take_starts_from_nothing_pressed(rig):
+    await rig.ask({"op": "take"})
+    assert rig.x.acts[:1] == [{"op": "release"}]
+
+
+# ── the agent hears why ─────────────────────────────────────────────────
+
+
+async def test_a_call_after_the_cut_hears_person_has_control_not_a_closed_session(rig):
+    """Measured with omp: a connection closed at the cut made its next call
+    fail with "Session closed", and it tried five or six times. The
+    connection stays open a while and every call hears the reason."""
+    a = await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    assert not a.client.closed and a.client.refusing
+    root_before = a.client.root
+    rig.keeper.from_client(a.client, {"id": 41, "method": "Target.getTargets", "params": {}})
+    rig.keeper.from_client(a.client, {"id": 42, "method": "Runtime.evaluate", "sessionId": root_before,
+                                      "params": {"expression": "1"}})
+    for their_id in (41, 42):
+        answer = await a.answer(their_id)
+        assert answer["error"]["message"].startswith("person_has_control")
+    n = len(rig.fake.seen)
+    await asyncio.sleep(0.02)
+    assert len(rig.fake.seen) == n, "nothing of it reached the browser"
+    await rig.ask({"op": "done"})
+    assert a.client.closed, "given back: it connects anew"
+
+
+async def test_a_refusing_connection_ends_by_itself(monkeypatch):
+    monkeypatch.setattr(keeper_mod, "REFUSE_S", 0.1)
+    r = await _rig()
+    try:
+        a = await _agent(r.keeper)
+        await r.ask({"op": "take"})
+        await asyncio.sleep(0.3)
+        assert a.client.closed and r.keeper.person
+    finally:
+        await _end(r)
 
 
 # ── two leftovers of the security read ───────────────────────────────────
@@ -486,8 +840,9 @@ async def helper_on_keeper():
     from tests.test_place_screen_keeper import _FAKE_FFMPEG
 
     keeper = keeper_mod.Keeper(max_tabs=3)
-    fake = FakeBrowser(keeper)
+    fake = HandBrowser(keeper)
     keeper.screen = "live"
+    keeper.display = 1
     fake.open_tab("https://example.org/form")
     await asyncio.sleep(0.01)
     screen = Screen(keeper)
@@ -499,6 +854,7 @@ async def helper_on_keeper():
         f.write(_FAKE_FFMPEG)
     os.chmod(ffmpeg, 0o755)
     control = keeper_mod.Control(keeper, screen, door, os.path.join(folder, "control.sock"))
+    control.hand.x = FakeX()
     await control.open()
     env = {"PATH": f"{folder}:/usr/bin:/bin", "PLACE_SCREEN_RUN": folder, "PLACE_SCREEN_FFMPEG": ffmpeg}
     rig = Rig(keeper, fake, door, 0, control, os.path.join(folder, "control.sock"))
@@ -546,6 +902,7 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
         states = await _frames(proc, lambda m: any(s.get("type") == "state" for s in m))
         assert next(s for s in states if s["type"] == "state")["control"] == "person"
         text = "Grüße 🦊 " + MARKER  # lang-de-ok
+        rig.fake.focused = {rig.keeper.front}
         proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": text}},
                                     ensure_ascii=False).encode() + b"\n")
         # a watcher's stdin can neither give back nor take: only input passes
@@ -554,7 +911,7 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
                          + b"\n")
         await proc.stdin.drain()
         for _ in range(100):
-            if len(rig.sent("Input.dispatchKeyEvent")) == 2:
+            if len([a for a in rig.x.did() if a["op"] == "key"]) == 2:
                 break
             await asyncio.sleep(0.02)
         assert [m["params"]["text"] for m in rig.sent("Input.insertText")] == [text]

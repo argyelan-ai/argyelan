@@ -244,7 +244,11 @@ COPY place_screen_keeper.py /usr/local/bin/place-screen-keeper
 COPY place_screen.py        /usr/local/bin/place-screen
 COPY place-screen-allowed-methods.txt /usr/local/share/place-screen/allowed-methods.txt
 # Root's policy for the screen's browser: downloads to /downloads only, no
-# file:// and no settings pages, no file dialog, no DevTools (ADR-122 §2).
+# file:// and no settings pages, no file dialog, no DevTools, no extensions,
+# sign-in, saved passwords, printing, incognito, guest or new profiles
+# (ADR-122 §2, §5: a person reaches the browser's menus). User `screen` may
+# not run xdg-open: no other program opens from the browser ("open with",
+# links of other programs).
 COPY place-screen-policy.json /etc/chromium/policies/managed/place-screen.json
 RUN groupadd -r -g 990 screen \
     && useradd -r -u 990 -g screen -m -d /home/screen -s /usr/sbin/nologin screen \
@@ -255,6 +259,7 @@ RUN groupadd -r -g 990 screen \
     && install -d -o root -g root -m 755 /etc/chromium/policies/managed \
     && dpkg-statoverride --update --add root screen 0750 /usr/lib/chromium/chromium \
     && dpkg-statoverride --update --add root screen 0750 /usr/bin/Xvfb \
+    && dpkg-statoverride --update --add root agent 0750 /usr/bin/xdg-open \
     && chmod 644 /etc/chromium/policies/managed/place-screen.json \
     && chmod 755 /usr/local/share/place-screen \
     && chmod 644 /usr/local/share/place-screen/allowed-methods.txt \

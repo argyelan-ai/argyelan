@@ -318,9 +318,12 @@ async def test_a_cut_closes_the_agent_and_holds_the_door_until_it_opens(door):
     await _ws_message(reader)
     root_sessions = [s for c in keeper.clients for s in c.sessions]
     assert await d.cut() == 1
-    opcode, data = await _ws_message(reader)
-    assert opcode == 8 and struct.unpack(">H", data[:2])[0] == 1001  # "going away", not a broken line
     assert keeper.clients == set() and keeper.state()["door"] == "closed"
+    # cut, the connection hears why at each call; it ends when the door opens
+    writer.write(_masked(json.dumps({"id": 2, "method": "Target.getTargets"}).encode()))
+    opcode, data = await _ws_message(reader)
+    answer = json.loads(data)
+    assert answer["id"] == 2 and answer["error"]["message"].startswith("person_has_control")
     await asyncio.sleep(0.05)
     detached = [m["params"]["sessionId"] for m in fake.seen if m["method"] == "Target.detachFromTarget"]
     assert set(root_sessions) <= set(detached)
@@ -334,6 +337,8 @@ async def test_a_cut_closes_the_agent_and_holds_the_door_until_it_opens(door):
         other.bind(("127.0.0.1", port))
     assert keeper.clients == set()
     await d.open()
+    opcode, data = await _ws_message(reader)
+    assert opcode == 8 and struct.unpack(">H", data[:2])[0] == 1001  # "going away", not a broken line
     reader, writer = await _ws_connect(port, "/devtools/browser/x")
     assert keeper.state()["door"] == "open" and len(keeper.clients) == 1
     writer.close()
