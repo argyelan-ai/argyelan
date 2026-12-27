@@ -7347,7 +7347,19 @@
       "tokens": "{count} tokens",
       "unknown": "not known yet",
       "aria": "Context, details",
-      "note": "These are the numbers the program reported for this chat. What is not known is left out."
+      "note": "These are the numbers the program reported for this chat. What is not known is left out.",
+      "part": {
+        "system": "System text",
+        "tools": "Tools",
+        "skills": "Skills",
+        "memory": "Memory files",
+        "messages": "Messages"
+      },
+      "reserve": "Reserve for summarising",
+      "since": "Added since {time}",
+      "working": "Split as of {time} · the agent is working",
+      "noteParts": "In tokens, as the program counted them at {time}.",
+      "noteSince": "In tokens, as the program counted them. It splits them only while it is not working."
     },
     "computer": {
       "title": "Computer of this chat",

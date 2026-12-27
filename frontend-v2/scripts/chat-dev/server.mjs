@@ -18,7 +18,8 @@
  *
  * Chats: `weather-running`, `weather-done`, `project` (works on a GitHub project, see `__dev/project`), `result` and `result-long` (pages
  * the agent made), `rec-result` (a recording with a computer), `steer-<moment>`
- * (a message sent while the agent works), `playground` (a made-up agent
+ * (a message sent while the agent works), `context-<moment>` (what fills the
+ * context), `playground` (a made-up agent
  * answers; see `play`), `empty`, `long`, and every recorded conversation as
  * `rec-<name>`. `POST /__dev/<what>` causes trouble on purpose (see `dev`).
  */
@@ -766,6 +767,18 @@ function projectChat(id, name) {
   return c;
 }
 
+/** What fills the context, as omp counts it (`/context`, asked while nothing runs). */
+const SPLIT = (at, messages) => ({ at, parts: [{ id: "system", tokens: 2612 }, { id: "tools", tokens: 4092 }, { id: "skills", tokens: 1840 }, { id: "memory", tokens: 3120 }, { id: "messages", tokens: messages }], reserve: 157_286 });
+function context(id, moment) {
+  const c = weather(id, { done: moment !== "working" });
+  const size = 1_048_576;
+  const counted = 2612 + 4092 + 1840 + 3120 + 94_887;
+  const used = moment === "working" ? counted + 12_406 : counted;
+  const at = stamp(Date.now() - (moment === "working" ? 140_000 : 20_000));
+  c.setState({ harness: "omp", model: { confirmed: "DeepSeek-V4.1-Flash-1214" }, context: { used, size, usedPct: (used / size) * 100, at: stamp(), ...(moment === "none" ? {} : { breakdown: SPLIT(at, 94_887) }) } });
+  return c;
+}
+
 function reset() {
   for (const set of screenSockets.values()) for (const conn of [...set]) closeScreen(conn, 1000);
   screenSockets.clear();
@@ -785,6 +798,7 @@ function reset() {
   steering("steer-held-en", "held", true);
   resultFromCommands("result-cmd");
   resultMany("result-many");
+  for (const moment of ["normal", "working", "none"]) context(`context-${moment}`, moment);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });

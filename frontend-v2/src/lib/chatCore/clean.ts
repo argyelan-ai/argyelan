@@ -5,7 +5,7 @@
  * that says nothing usable stands as "this version cannot show it".
  */
 import type { ElicitationChoice, ElicitationProperty, ElicitationSchema } from "@/lib/chatTypes";
-import type { ChatEntry, ChatPlace, ChatProject, ChatStateDoc, EntryEvent, FileDiff, Helper, Known, Origin, PlanEvent, QueuedMessage, RequestEvent, SentAttachment, ToolEvent, ToolKind, TurnEvent, Written } from "./types";
+import type { ChatEntry, ChatPlace, ChatProject, ChatStateDoc, ContextBreakdown, EntryEvent, FileDiff, Helper, Known, Origin, PlanEvent, QueuedMessage, RequestEvent, SentAttachment, ToolEvent, ToolKind, TurnEvent, Written } from "./types";
 import type { PermissionChoice } from "@/lib/permission";
 
 type Raw = Record<string, unknown>;
@@ -28,6 +28,13 @@ export const whoOf = (raw: { record?: unknown; origin?: unknown }): Origin => (r
 const PLAN_STATUS = ["pending", "in_progress", "completed"] as const;
 const REQUEST_STATUS = ["open", "answered", "declined", "cancelled", "expired"] as const satisfies readonly RequestEvent["status"][];
 const KNOWN = ["yes", "no", "unknown"] as const satisfies readonly Known[];
+
+/** Only parts with a number: what the program did not count is not there. */
+function breakdown(v: unknown): ContextBreakdown | null {
+  if (!isObject(v)) return null;
+  const parts = objects(v.parts).flatMap((p) => (str(p.id) && num(p.tokens) !== null && (p.tokens as number) > 0 ? [{ id: p.id as string, label: str(p.label), tokens: p.tokens as number }] : []));
+  return parts.length ? { at: str(v.at), parts, reserve: num(v.reserve) } : null;
+}
 
 export const attachments = (v: unknown): SentAttachment[] =>
   objects(v).flatMap((a) => (str(a.id) && str(a.name) !== null ? [{ id: a.id as string, name: a.name as string, size: num(a.size), mime: str(a.mime) }] : []));
@@ -212,7 +219,7 @@ export function cleanState(raw: unknown): ChatStateDoc | null {
     effort: isObject(raw.effort) ? { ...confirmed(raw.effort), levels: levelsOf(raw.options) } : null,
     mode: isObject(mode) ? { value: str(mode.value), options: objects(mode.options).flatMap((o) => (str(o.value) ? [{ value: o.value as string, name: str(o.name) ?? (o.value as string) }] : [])) } : null,
     settingsFrom: (["chat", "agent"] as const).find((w) => w === raw.settingsFrom) ?? null,
-    context: isObject(context) ? { usedPct: num(context.usedPct), used: num(context.used), size: num(context.size), at: str(context.at) } : null,
+    context: isObject(context) ? { usedPct: num(context.usedPct), used: num(context.used), size: num(context.size), at: str(context.at), breakdown: breakdown(context.breakdown) } : null,
     ...(typeof raw.canSend === "boolean" ? { canSend: raw.canSend } : {}),
     ...(raw.paused === true ? { paused: true } : {}),
     place: place(raw.place),

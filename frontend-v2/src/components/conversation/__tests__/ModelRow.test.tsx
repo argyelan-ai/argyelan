@@ -266,6 +266,44 @@ describe("context", () => {
     expect(within(sheet).queryByRole("meter")).toBeNull();
   });
 
+  const split = { at: stamp(4), parts: [{ id: "system", tokens: 2_000 }, { id: "tools", tokens: 3_000 }, { id: "messages", tokens: 7_400 }], reserve: 30_000 };
+  const open = async () => {
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(en.conversation.context.aria) }));
+    await tick();
+    return screen.getByRole("dialog");
+  };
+  const row = (sheet: HTMLElement, name: string) => within(sheet).getByText(name).closest("dt")!.parentElement!;
+
+  it("shows what fills it, part by part, and the parts add up to what is used", async () => {
+    server.state = doc(1, { context: { ...known, breakdown: split } });
+    const sheet = await open();
+    const p = en.conversation.context.part;
+    expect(row(sheet, p.system)).toHaveTextContent("2,000");
+    expect(row(sheet, p.tools)).toHaveTextContent("3,000");
+    expect(row(sheet, p.messages)).toHaveTextContent("7,400");
+    expect(row(sheet, en.conversation.context.used)).toHaveTextContent("12,400");
+    // The reserve is not free: free is what is left after both.
+    expect(row(sheet, en.conversation.context.reserve)).toHaveTextContent("30,000");
+    expect(row(sheet, en.conversation.context.free)).toHaveTextContent("157,600");
+    expect(sheet).not.toHaveTextContent(en.conversation.context.part.skills);
+  });
+
+  it("while the agent works it keeps the last split and says what came since", async () => {
+    server.state = doc(1, { context: { ...known, used: 15_000, usedPct: 7.5, breakdown: split } });
+    const sheet = await open();
+    expect(sheet).toHaveTextContent(en.conversation.context.since.replace("{time}", ""));
+    expect(within(sheet).getByText((t) => t.startsWith(en.conversation.context.since.split("{time}")[0])).closest("dt")!.parentElement!).toHaveTextContent("2,600");
+    expect(row(sheet, en.conversation.context.used)).toHaveTextContent("15,000");
+  });
+
+  it("a split that no longer fits is not shown", async () => {
+    server.state = doc(1, { context: { ...known, used: 9_000, usedPct: 4.5, breakdown: split } });
+    const sheet = await open();
+    expect(sheet).not.toHaveTextContent(en.conversation.context.part.tools);
+    expect(sheet).toHaveTextContent(en.conversation.context.note);
+  });
+
   it("nothing is shown when nothing was said", async () => {
     server.state = doc(1, { context: null });
     await show();
