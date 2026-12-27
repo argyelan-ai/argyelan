@@ -22,7 +22,7 @@ import { Skeleton } from "@/components/foundation/Indicators";
 import { readPlaceFile } from "@/lib/chatCore/computer";
 import { PICTURE_TYPES, extensionOf, markdownStill, nameOf, pageStill, resultKind, type PageStill, type ResultKind } from "@/lib/chatCore/result";
 import { LineButton } from "./LineButton";
-import { openResult } from "./openResult";
+import { openResult } from "@/lib/chatCore/computerWindow";
 
 const STROKE = 1.75;
 /** Most bytes read for the still of a page or a Markdown text. */

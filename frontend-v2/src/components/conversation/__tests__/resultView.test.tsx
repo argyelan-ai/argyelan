@@ -39,7 +39,7 @@ vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>())
 const { NextIntlClientProvider } = await import("next-intl");
 const { ConversationView } = await import("../ConversationView");
 const { ResultView } = await import("../ResultView");
-const { closeResult } = await import("../openResult");
+const { closeComputer: closeResult } = await import("@/lib/chatCore/computerWindow");
 
 const PAGE = '<!doctype html><title>Weather</title><h1>13° on Thursday</h1><p>Dry until Friday.</p><script>parent.stolen = localStorage.getItem("mc_auth_token")</script>';
 const place = (more: Partial<ChatPlace> = {}): ChatPlace => ({ state: "paused", waiting: 0, full: null, working: null, disk: null, github: false, renewedAt: null, installing: null, ...more });
@@ -54,6 +54,8 @@ beforeEach(() => {
     disconnect() {}
   });
   window.localStorage.clear();
+  // A wide window: the chat list stays beside conversation and panel.
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
   files.bodies.clear();
   files.reads.length = 0;
   files.minted.length = 0;

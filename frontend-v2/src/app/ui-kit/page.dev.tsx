@@ -109,6 +109,7 @@ export default function UiKitPage() {
             <Tabs variant="line" label={t("panel")} value={tab} onValueChange={setTab} items={["files", "consoles", "chat"].map((value) => ({ value, label: t(`tab.${value}`) }))}>
               <TabPanel value={tab} className="pt-3 text-sm text-ui-muted-foreground">{t(`tab.${tab}`)}</TabPanel>
             </Tabs>
+            <Tabs variant="pill" label={t("panel")} value={tab} onValueChange={setTab} items={["files", "consoles", "chat"].map((value) => ({ value, label: t(`tab.${value}`) }))} />
           </Block>
           <Block title={t("switches")}>
             <div className="rounded-lg hairline">

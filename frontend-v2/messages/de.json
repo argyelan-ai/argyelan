@@ -7285,6 +7285,8 @@
     },
     "computer": {
       "title": "Computer dieses Chats",
+      "result": "Ergebnis",
+      "resize": "Breite des Computer-Bereichs",
       "states": {
         "new": "Noch nicht gestartet",
         "starting": "Startet",

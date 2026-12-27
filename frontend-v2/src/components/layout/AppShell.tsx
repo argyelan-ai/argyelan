@@ -20,6 +20,7 @@ import { noteRoute } from "@/lib/chatHistory";
 import { useAppPlace } from "./useAppPlace";
 import { usePageHops } from "./usePageHops";
 import { loginHref } from "@/lib/loginReturn";
+import { useSidebarYield } from "@/lib/computerPanel";
 
 // Refresh the signed-in user from the server once per page load. The stored
 // copy only exists after a form login and goes stale when the role or name
@@ -84,6 +85,7 @@ export default function AppShell({
   const tShell = useTranslations("shell");
   const { setCurrentUser } = useAppStore();
   const [authorized, setAuthorized] = useState(false);
+  const sidebarYields = useSidebarYield();
 
   useKeyboardShortcuts();
 
@@ -191,7 +193,10 @@ export default function AppShell({
           page tree (Sidebar.tsx) left the shell; its pages sit in
           Settings › More. */}
       <div
-        className="hidden md:flex h-full relative z-10"
+        // Steps aside while an open chat's computer panel needs the room
+        // (lib/computerPanel.ts); it stays mounted, its scroll stays.
+        className={sidebarYields ? "hidden" : "hidden md:flex h-full relative z-10"}
+        data-yielding={sidebarYields || undefined}
         // Only a real safe area (iPad in landscape), no 8 px band on a desktop.
         style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}
       >

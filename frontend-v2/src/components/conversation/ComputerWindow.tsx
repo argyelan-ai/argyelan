@@ -1,27 +1,57 @@
 "use client";
 
-import { useEffect } from "react";
+/**
+ * A chat's computer (ADR-121), in the side panel (package 1):
+ * - from md up a column beside the conversation, the same height, with its own
+ *   head (tabs, full screen, close) and a width the person drags;
+ * - on a phone the Screen tab is the live picture above the conversation
+ *   (`ComputerScreenStrip`, the same conversation and message field below);
+ *   Files and Console stay a sheet.
+ * Watching only watches: nothing here starts the browser.
+ */
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { Dialog, usePhone } from "@/components/foundation/Overlay";
+import { IconDots, IconMaximize, IconX } from "@tabler/icons-react";
+import { Button } from "@/components/foundation/Button";
+import { Dialog, Popover, usePhone } from "@/components/foundation/Overlay";
 import { TabPanel, Tabs } from "@/components/foundation/Tabs";
+import { ResizeSeparator } from "@/components/shared/ResizeSeparator";
 import type { TimelineItem } from "@/lib/chatCore/timeline";
 import type { ChatPlace } from "@/lib/chatCore/types";
-import { closeComputer, openComputer, useComputerWindow } from "@/lib/chatCore/computerWindow";
+import { closeComputer, openComputer, useComputerWindow, type ComputerResult, type ComputerTab, type ComputerView } from "@/lib/chatCore/computerWindow";
+import {
+  COMPUTER_PANEL_MIN,
+  COMPUTER_PANEL_STEP,
+  computerPanelMax,
+  computerPanelWidth,
+  currentSidebarWidth,
+  loadComputerPanelWidth,
+  panelFitsBeside,
+  saveComputerPanelWidth,
+  setSidebarYield,
+  sidebarMustYield,
+} from "@/lib/computerPanel";
+import { cn } from "@/lib/utils";
 import { ChatFilesPage } from "./ChatFilesPage";
 import { ComputerPage } from "./ComputerPage";
 import { ConsoleView } from "./ConsoleView";
 import { ScreenView } from "./ScreenView";
 import { usePlaceFiles } from "./usePlaceFiles";
 
-export function ComputerWindow({
-  chatId,
-  place,
-  turnEnd,
-  running,
-  isAdmin,
-  items = [],
-  more = false,
-}: {
+const STROKE = 1.75;
+/** Something else answers Escape first: a window, a menu, a list. */
+const OTHER_LAYER = "[role=dialog], [role=alertdialog], [role=menu], [role=listbox]";
+
+/** A layer that is on its way out (closing animation) no longer counts. */
+const otherLayerOpen = () =>
+  [...document.querySelectorAll(OTHER_LAYER)].some((el) => !el.closest("[data-ending-style], [data-closed], [hidden]"));
+
+const asTab = (value: string): ComputerTab =>
+  value === "result" || value === "files" || value === "console" ? value : "screen";
+
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+export interface ComputerWindowProps {
   chatId: string;
   place: ChatPlace | null;
   turnEnd: number;
@@ -30,14 +60,83 @@ export function ComputerWindow({
   items?: TimelineItem[];
   /** Older entries of the conversation are not loaded. */
   more?: boolean;
-}) {
+  /** What the Result tab shows for a file; without it, the file's name. */
+  result?: (result: ComputerResult) => ReactNode;
+}
+
+/** Esc closes the panel, after everything that lies above it, and never while
+ *  the keys go to the computer's browser. */
+function useEscCloses(open: boolean, onClose: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.repeat || event.isComposing || event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('[data-testid="screen-input"]')) return;
+      // A layer that holds the focus answers itself; from inside the panel the
+      // panel is the top layer (a menu that just closed may still fade out).
+      if (target?.closest(OTHER_LAYER)) return;
+      if (!target?.closest("[data-computer-panel]") && otherLayerOpen()) return;
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+}
+
+/** Focus goes back to where it came from (the ⋯ menu's button, the screen
+ *  card); when that is gone, to the message field, and on a touch screen to
+ *  the chat's ⋯ (the field would raise the keyboard).
+ *  The cleanup runs before React takes the panel out of the page: the button
+ *  that closed it still holds the focus there, so "inside what closes" counts
+ *  as nowhere. */
+export function useFocusReturn(open: boolean, root: React.RefObject<HTMLElement | null>) {
+  const from = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    from.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const box = root.current;
+    return () => {
+      const back = from.current;
+      from.current = null;
+      const active = document.activeElement;
+      const nowhere = !active || active === document.body || !active.isConnected || !!box?.contains(active);
+      if (!nowhere) return;
+      if (back && back !== document.body && back.isConnected && !box?.contains(back) && !back.closest("[data-computer-panel]")) return back.focus();
+      const touch = window.matchMedia?.("(pointer: coarse)").matches === true;
+      const next = touch
+        ? document.querySelector<HTMLElement>('[data-testid="chat-header-more"]')
+        : document.querySelector<HTMLElement>("[data-conversation] [data-composer] textarea");
+      next?.focus();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening; the box is the one that was open
+  }, [open]);
+}
+
+function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatPlace; isAdmin: boolean }) {
   const t = useTranslations("conversation");
-  const ts = useTranslations("conversation.screen");
-  const tf = useTranslations("conversation.computerFiles");
+  return (
+    <Popover
+      title={t("computer.title")}
+      side="bottom"
+      align="end"
+      trigger={
+        <Button variant="ghost" size="icon-sm" aria-label={t("computer.title")} title={t("computer.title")} data-testid="computer-more">
+          <IconDots aria-hidden stroke={STROKE} />
+        </Button>
+      }
+    >
+      <div className="-mx-3">
+        <ComputerPage chatId={chatId} place={place} isAdmin={isAdmin} />
+      </div>
+    </Popover>
+  );
+}
+
+export function ComputerWindow(props: ComputerWindowProps) {
+  const { chatId, place } = props;
   const phone = usePhone();
   const win = useComputerWindow(chatId);
-  const filesActive = !!place && win?.tab === "files";
-  const files = usePlaceFiles(chatId, filesActive, turnEnd);
 
   useEffect(() => () => closeComputer(), [chatId]);
   // Without a computer there is no window, and none may come back by itself.
@@ -47,13 +146,39 @@ export function ComputerWindow({
   }, [gone]);
 
   if (!place || !win) return null;
+  if (phone) return win.tab === "screen" ? null : <ComputerSheet {...props} place={place} win={win} />;
+  return <ComputerPanel {...props} place={place} win={win} />;
+}
 
-  const tabs = [
-    { value: "screen", label: ts("tab") },
-    { value: "files", label: tf("title") },
-    { value: "console", label: ts("console") },
+function useTabs(win: ComputerView) {
+  const t = useTranslations("conversation");
+  return [
+    // "Result" as in the approved picture; which file it is, on hover and in the line above it.
+    ...(win.result ? [{ value: "result", label: <span title={baseName(win.result.path)}>{t("computer.result")}</span> }] : []),
+    { value: "screen", label: t("screen.tab") },
+    { value: "files", label: t("computerFiles.title") },
+    { value: "console", label: t("screen.console") },
   ];
+}
 
+/** The file's name on one line, then what shows it, filling the rest. */
+function ResultSlot({ result, render }: { result: ComputerResult; render?: (result: ComputerResult) => ReactNode }) {
+  return (
+    <>
+      <p data-testid="result-name" title={result.path} className="shrink-0 truncate text-sm text-ui-muted-foreground">
+        {baseName(result.path)}
+      </p>
+      {render ? <div className="flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1">{render(result)}</div> : null}
+    </>
+  );
+}
+
+/** Phone: Files and Console (and a result) as today, a sheet. */
+function ComputerSheet({ chatId, place, win, turnEnd, items = [], more = false, result }: ComputerWindowProps & { place: ChatPlace; win: ComputerView }) {
+  const t = useTranslations("conversation");
+  const tabs = useTabs(win);
+  const files = usePlaceFiles(chatId, win.tab === "files", turnEnd);
+  void place;
   return (
     <Dialog
       open
@@ -61,22 +186,13 @@ export function ComputerWindow({
         if (!next) closeComputer();
       }}
       title={t("computer.title")}
-      className={phone ? undefined : "w-[960px]"}
     >
-      <Tabs
-        items={tabs}
-        value={win.tab}
-        onValueChange={(value) => openComputer(chatId, value === "files" ? "files" : value === "console" ? "console" : "screen")}
-        label={t("computer.title")}
-        variant="segment"
-        className="flex flex-col gap-4"
-      >
-        <TabPanel value="screen" className="flex flex-col gap-4">
-          <div className={phone ? "-mx-5" : undefined}>
-            <ScreenView chatId={chatId} active={win.tab === "screen"} running={running} edge={phone} mayRestart={isAdmin} />
-          </div>
-          <ComputerPage chatId={chatId} place={place} isAdmin={isAdmin} />
-        </TabPanel>
+      <Tabs items={tabs} value={win.tab} onValueChange={(value) => openComputer(chatId, asTab(value))} label={t("computer.title")} variant="segment" className="flex flex-col gap-4">
+        {win.result ? (
+          <TabPanel value="result" className="flex h-[calc(100dvh-13rem)] min-h-0 flex-col gap-2">
+            <ResultSlot result={win.result} render={result} />
+          </TabPanel>
+        ) : null}
         <TabPanel value="files" className="flex flex-col gap-4">
           <ChatFilesPage chatId={chatId} files={files} reload={files.reload} />
         </TabPanel>
@@ -85,5 +201,191 @@ export function ComputerWindow({
         </TabPanel>
       </Tabs>
     </Dialog>
+  );
+}
+
+/** The room the panel shares with the conversation (the box around both). */
+function useRoom(panel: React.RefObject<HTMLElement | null>): number {
+  const [room, setRoom] = useState(0);
+  useLayoutEffect(() => {
+    const box = panel.current?.parentElement;
+    if (!box) return;
+    const measure = () => setRoom(Math.round(box.getBoundingClientRect().width));
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [panel]);
+  return room;
+}
+
+/** While the panel is open the chat list steps aside when the window is too
+ *  narrow for list, conversation and panel; it comes back on closing. */
+function useSidebarYield() {
+  useEffect(() => {
+    const decide = () => setSidebarYield(sidebarMustYield(window.innerWidth, currentSidebarWidth(window.innerWidth)));
+    decide();
+    window.addEventListener("resize", decide);
+    return () => {
+      window.removeEventListener("resize", decide);
+      setSidebarYield(false);
+    };
+  }, []);
+}
+
+/** From md up: a column beside the conversation. */
+function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = [], more = false, result }: ComputerWindowProps & { place: ChatPlace; win: ComputerView }) {
+  const t = useTranslations("conversation");
+  const common = useTranslations("common");
+  const shell = useTranslations("shell");
+  const tabs = useTabs(win);
+  const files = usePlaceFiles(chatId, win.tab === "files", turnEnd);
+  const ref = useRef<HTMLElement>(null);
+  const fullscreenButton = useRef<HTMLButtonElement>(null);
+  const room = useRoom(ref);
+  const [wanted, setWanted] = useState<number | null>(() => loadComputerPanelWidth());
+  const [fullscreen, setFullscreen] = useState(false);
+  const [picture, setPicture] = useState(false);
+  const width = computerPanelWidth(wanted, room);
+  // Not even without the list: the panel lies over the conversation.
+  const over = room > 0 && !panelFitsBeside(room);
+  const close = useCallback(() => closeComputer(), []);
+
+  useSidebarYield();
+  useEscCloses(!fullscreen, close);
+  useFocusReturn(true, ref);
+  useEffect(() => {
+    if (win.tab !== "screen") setFullscreen(false);
+  }, [win.tab]);
+
+  // Focus into the panel on opening, on its chosen tab: keyboard people land there.
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+  }, []);
+
+  const head = (
+    <>
+      <ComputerMore chatId={chatId} place={place} isAdmin={isAdmin} />
+      {win.tab === "screen" ? (
+        <Button
+          ref={fullscreenButton}
+          variant="ghost"
+          size="icon-sm"
+          disabled={!picture}
+          aria-label={t("screen.fullscreen")}
+          title={t("screen.fullscreen")}
+          data-testid="computer-fullscreen"
+          onClick={() => setFullscreen(true)}
+        >
+          <IconMaximize aria-hidden stroke={STROKE} />
+        </Button>
+      ) : null}
+      <Button variant="ghost" size="icon-sm" aria-label={common("close")} title={common("close")} data-testid="computer-close" onClick={close}>
+        <IconX aria-hidden stroke={STROKE} />
+      </Button>
+    </>
+  );
+
+  return (
+    <aside
+      ref={ref}
+      aria-label={t("computer.title")}
+      data-computer-panel
+      data-esc-open
+      data-over={over || undefined}
+      className={cn("relative flex h-full min-h-0 shrink-0 flex-col hairline-l bg-ui-background", over && "absolute inset-y-0 right-0 z-20")}
+      style={{ width: over ? Math.min(width, room) : width }}
+    >
+      <ResizeSeparator
+        width={width}
+        min={COMPUTER_PANEL_MIN}
+        max={computerPanelMax(room)}
+        step={COMPUTER_PANEL_STEP}
+        grows="left"
+        label={t("computer.resize")}
+        hint={shell("resizeSidebarHint")}
+        onResize={setWanted}
+        onCommit={saveComputerPanelWidth}
+        onReset={() => {
+          setWanted(null);
+          saveComputerPanelWidth(null);
+        }}
+        testId="computer-resize-handle"
+        className="absolute inset-y-0 -left-1 z-10 w-2"
+        lineClassName="inset-y-6 left-1 w-0.5 -translate-x-1/2 rounded-full bg-transparent group-hover:bg-ui-ring group-focus-visible:bg-ui-primary group-active:bg-ui-primary"
+      />
+      <Tabs
+        items={tabs}
+        value={win.tab}
+        onValueChange={(value) => openComputer(chatId, asTab(value))}
+        label={t("computer.title")}
+        variant="pill"
+        end={head}
+        headClassName="h-12 shrink-0 hairline-b pr-2 pl-3"
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        {win.result ? (
+          <TabPanel value="result" className="flex min-h-0 flex-1 flex-col gap-2 p-3">
+            <ResultSlot result={win.result} render={result} />
+          </TabPanel>
+        ) : null}
+        <TabPanel value="screen" className="flex min-h-0 flex-1 flex-col">
+          <ScreenView
+            chatId={chatId}
+            active={win.tab === "screen"}
+            running={running}
+            mayRestart={isAdmin}
+            layout="panel"
+            fullscreen={{ open: fullscreen, onOpenChange: setFullscreen, trigger: fullscreenButton }}
+            onPicture={setPicture}
+          />
+        </TabPanel>
+        <TabPanel value="files" className="min-h-0 flex-1 overflow-y-auto px-1 py-3">
+          <ChatFilesPage chatId={chatId} files={files} reload={files.reload} />
+        </TabPanel>
+        <TabPanel value="console" className="min-h-0 flex-1 overflow-y-auto px-1 py-3">
+          <ConsoleView items={items} active={win.tab === "console"} more={more} />
+        </TabPanel>
+      </Tabs>
+    </aside>
+  );
+}
+
+/**
+ * Phone, Screen tab: the live picture above the conversation, which stays the
+ * same one below it (same thread, same message field, same draft). The picture
+ * is never taller than a share of the view, so the keyboard covers neither the
+ * picture nor the field.
+ */
+export function ComputerScreenStrip({ chatId, place, running, isAdmin }: { chatId: string; place: ChatPlace | null; running: boolean; isAdmin: boolean }) {
+  const t = useTranslations("conversation");
+  const common = useTranslations("common");
+  const phone = usePhone();
+  const win = useComputerWindow(chatId);
+  const shown = phone && !!place && win?.tab === "screen";
+  const close = useCallback(() => closeComputer(), []);
+  const box = useRef<HTMLDivElement>(null);
+  useEscCloses(shown, close);
+  useFocusReturn(shown, box);
+  if (!shown || !place) return null;
+  return (
+    <div ref={box} data-computer-panel data-esc-open data-testid="computer-strip" role="region" aria-label={t("computer.title")} className="shrink-0 hairline-b">
+      <ScreenView
+        chatId={chatId}
+        active
+        running={running}
+        mayRestart={isAdmin}
+        fit="30cqh"
+        actions={
+          <>
+            <ComputerMore chatId={chatId} place={place} isAdmin={isAdmin} />
+            <Button variant="ghost" size="icon-sm" aria-label={common("close")} title={common("close")} data-testid="computer-close" onClick={close}>
+              <IconX aria-hidden stroke={STROKE} />
+            </Button>
+          </>
+        }
+      />
+    </div>
   );
 }

@@ -7285,6 +7285,8 @@
     },
     "computer": {
       "title": "Computer of this chat",
+      "result": "Result",
+      "resize": "Width of the computer panel",
       "states": {
         "new": "Not started yet",
         "starting": "Starting",

@@ -16,7 +16,6 @@ import { LocalMessage, SentMessage, SignIn } from "./OperatorMessage";
 import { MayWrite, OtherViewLink, isAnswerable } from "./PermissionCard";
 import { freeField } from "./question";
 import { ChatId } from "./Picture";
-import { ResultDialog } from "./ResultDialog";
 import { NoteText } from "./StepRow";
 import { Turn } from "./Turn";
 import { waitsForRest } from "./useDraft";
@@ -178,7 +177,6 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen }: { s
           ) : null}
           <ScrollAnchorContext.Provider value={anchor}><Grown.Provider value={keep}>{body}</Grown.Provider></ScrollAnchorContext.Provider>
         </div>
-        {chatId && hasPlace ? <ResultDialog chatId={chatId} /> : null}
       </div>
       {atEnd && !holdsRoom ? null : (
         // Its own row under the conversation, not on top of it: it can never

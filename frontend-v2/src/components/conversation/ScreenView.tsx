@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslations } from "next-intl";
 import { IconLock, IconMaximize, IconX } from "@tabler/icons-react";
@@ -21,7 +21,7 @@ export type ScreenViewProps =
   | ({ chatId: string; active: boolean } & Placed)
   | ({ frame: string | null; state: ScreenState | null; pointer: ScreenPointer | null; connection: ScreenConnection } & Placed);
 
-function AddressLine({ url, label, notSecure, edge, dimmed }: { url: string; label: string; notSecure: string; edge?: boolean; dimmed?: boolean }) {
+function AddressLine({ url, label, notSecure, side, dimmed }: { url: string; label: string; notSecure: string; side: string; dimmed?: boolean }) {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -33,7 +33,7 @@ function AddressLine({ url, label, notSecure, edge, dimmed }: { url: string; lab
   const host = parsed.host;
   const path = parsed.pathname;
   return (
-    <div data-testid="screen-address-line" className={cn("flex min-w-0 items-center gap-1.5 py-2 text-xs", edge ? "px-8" : "px-3", dimmed && "opacity-40")}>
+    <div data-testid="screen-address-line" className={cn("flex min-w-0 items-center gap-1.5 py-2 text-xs", side, dimmed && "opacity-40")}>
       {secure ? (
         <IconLock data-testid="screen-lock" role="img" aria-label={label} stroke={STROKE} className="size-3.5 shrink-0 text-ui-muted-foreground" />
       ) : (
@@ -60,6 +60,19 @@ interface Placed {
   edge?: boolean;
   /** This person may turn the computer off and on: only then is that the advice. */
   mayRestart?: boolean;
+  /** The picture is never taller than this (a CSS length; `cqh` units measure
+   *  the nearest size container). It keeps its proportions and stands centred. */
+  fit?: string;
+  /** `panel`: the picture fills the room it is given, the line with the
+   *  buttons stands at the bottom (the computer panel beside a chat). */
+  layout?: "inline" | "panel";
+  /** Full screen is opened from outside (the panel's head): no own button. */
+  fullscreen?: { open: boolean; onOpenChange: (open: boolean) => void; trigger?: RefObject<HTMLButtonElement | null> };
+  /** Says whether there is a picture to show in full screen. */
+  onPicture?: (shown: boolean) => void;
+  /** Buttons at the end of the line under the picture (the phone's ⋯ and close);
+   *  the line then stays one row and full screen is an icon. */
+  actions?: ReactNode;
 }
 
 interface ScreenSurfaceProps {
@@ -75,9 +88,12 @@ interface ScreenSurfaceProps {
 const insideScreenInput = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest('[data-testid="screen-input"]');
 
-function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart }: ScreenSurfaceProps & Placed) {
+function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart, fit, layout: shape = "inline", fullscreen: outside, onPicture, actions }: ScreenSurfaceProps & Placed) {
   const t = useTranslations("conversation.screen");
-  const [fullscreen, setFullscreen] = useState(false);
+  const [ownFullscreen, setOwnFullscreen] = useState(false);
+  const fullscreen = outside ? outside.open : ownFullscreen;
+  const setFullscreen = outside ? outside.onOpenChange : setOwnFullscreen;
+  const panel = shape === "panel";
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [touch, setTouch] = useState(false);
@@ -149,10 +165,12 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       }
     };
     window.addEventListener("keydown", onKey, true);
+    const trigger = outside?.trigger ?? triggerRef;
     return () => {
       window.removeEventListener("keydown", onKey, true);
-      triggerRef.current?.focus();
+      trigger.current?.focus();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening; the setter may be a new function each render
   }, [fullscreen]);
 
   useEffect(() => {
@@ -168,12 +186,16 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   }, [fullscreen]);
 
   useEffect(() => {
-    if (!frame) setFullscreen(false);
+    if (!frame && fullscreen) setFullscreen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a picture that went away closes it
   }, [frame]);
 
   const phase = state?.screen ?? null;
   const showPicture = !!frame && (phase === null || phase === "live");
   const dimmed = connection === "lost" || connection === "closed";
+  useEffect(() => {
+    onPicture?.(showPicture);
+  }, [onPicture, showPicture]);
 
   const rememberNatural = (image: HTMLImageElement) => {
     if (image.naturalWidth > 0 && image.naturalHeight > 0) {
@@ -204,7 +226,8 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   else if (interactive && control === "you") status = t("you");
   else if (interactive && control === "other") status = t("other");
   else if (phase === "starting") status = t("starting");
-  else if (phase === "live") status = t(running ? "watching" : "live");
+  // One row under the picture on the phone: the short word, the sentence would take three lines.
+  else if (phase === "live") status = t(running && !actions ? "watching" : "live");
   else status = t("connecting");
 
   let refusedMessage: string | null = null;
@@ -304,47 +327,88 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       )
     : null;
 
-  return (
-    <div className="flex w-full flex-col">
-      {state?.page ? <AddressLine url={state.page.url} label={t("addressLocked")} notSecure={t("notSecure")} edge={edge} dimmed={dimmed} /> : null}
-      {showPicture ? (
-        <div className="relative w-full overflow-hidden bg-ui-background">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-auto w-full", dimmed && "opacity-40")} />
-          {pointer && !dimmed && control !== "you" ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
-          {canInput && send && picture && !fullscreen ? (
-            <ScreenInput input={send.input} rotated={false} width={picture.width} height={picture.height} label={t("control")} autoFocus />
-          ) : null}
-        </div>
+  const capped = fit ?? (panel ? "100cqh" : null);
+  const box: CSSProperties | undefined =
+    capped && picture ? { width: `min(100%, calc(${capped} * ${picture.width} / ${picture.height}))` } : undefined;
+  const pictureBox = showPicture ? (
+    <div data-testid="screen-picture" data-fit={box ? capped : undefined} className={cn("relative w-full overflow-hidden bg-ui-background", box && "mx-auto")} style={box}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-auto w-full", dimmed && "opacity-40")} />
+      {pointer && !dimmed && control !== "you" ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
+      {canInput && send && picture && !fullscreen ? (
+        <ScreenInput input={send.input} rotated={false} width={picture.width} height={picture.height} label={t("control")} autoFocus />
       ) : null}
-      <div className={cn("flex flex-wrap items-center gap-2 py-2", edge ? "px-8" : "px-3")}>
-        <p role="status" data-testid="screen-status" className="min-w-0 basis-full text-sm text-ui-muted-foreground md:flex-1 md:basis-0">
-          {status}
-        </p>
-        {fullscreen ? null : takeoverButtons()}
-        {showPicture ? (
-          <Button ref={triggerRef} variant="ghost" size="sm" onClick={() => {
-              setKeyboardOpen(false); // it would lie on the picture there
-              setFullscreen(true);
-            }}>
-            <IconMaximize aria-hidden stroke={STROKE} className="size-3.5" />
-            {t("fullscreen")}
-          </Button>
-        ) : null}
-      </div>
+    </div>
+  ) : null;
+  const statusLine = (
+    <p role="status" data-testid="screen-status" className={cn("min-w-0 text-sm text-ui-muted-foreground", panel && !showPicture ? "max-w-sm text-center" : actions ? "flex-1 basis-0" : "basis-full md:flex-1 md:basis-0")}>
+      {status}
+    </p>
+  );
+  const openFullscreen = () => {
+    setKeyboardOpen(false); // it would lie on the picture there
+    setFullscreen(true);
+  };
+  const ownFullscreenButton = !showPicture || outside ? null : actions ? (
+    <Button ref={triggerRef} variant="ghost" size="icon-sm" aria-label={t("fullscreen")} title={t("fullscreen")} onClick={openFullscreen}>
+      <IconMaximize aria-hidden stroke={STROKE} />
+    </Button>
+  ) : (
+    <Button ref={triggerRef} variant="ghost" size="sm" onClick={openFullscreen}>
+      <IconMaximize aria-hidden stroke={STROKE} className="size-3.5" />
+      {t("fullscreen")}
+    </Button>
+  );
+  const side = edge ? "px-8" : panel ? "px-4" : "px-3";
+  const below = (
+    <>
       {refusedMessage ? (
-        <p role="alert" data-testid="screen-refused" className={cn("text-sm text-ui-destructive", edge ? "px-8" : "px-3")}>
+        <p role="alert" data-testid="screen-refused" className={cn("text-sm text-ui-destructive", side)}>
           {refusedMessage}
         </p>
       ) : null}
       {inControl ? (
-        <p className={cn("pb-2 text-xs text-ui-muted-foreground", edge ? "px-8" : "px-3")}>{t("passwordHint")}</p>
+        <p className={cn("pb-2 text-xs text-ui-muted-foreground", side)}>{t("passwordHint")}</p>
       ) : null}
       {keyboardOpen && inControl && send && !fullscreen ? (
-        <div className={cn("pb-2", edge ? "px-8" : "px-3")}>
+        <div className={cn("pb-2", side)}>
           <ScreenKeyboard text={draft} setText={setDraft} input={send.input} active={canInput} />
         </div>
       ) : null}
+    </>
+  );
+
+  if (panel) {
+    const buttons = !fullscreen && (showTake || showDone || showKeyboard);
+    return (
+      <div className="flex h-full min-h-0 w-full flex-col">
+        {state?.page ? <AddressLine url={state.page.url} label={t("addressLocked")} notSecure={t("notSecure")} side={side} dimmed={dimmed} /> : null}
+        <div className="flex min-h-0 flex-1 flex-col p-4">
+          <div className="flex min-h-0 flex-1 items-center justify-center [container-type:size]">{pictureBox ?? statusLine}</div>
+        </div>
+        {below}
+        {showPicture || buttons ? (
+          <div data-testid="screen-bar" className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 hairline-t px-4 py-2">
+            {showPicture ? statusLine : <span className="flex-1" />}
+            {fullscreen ? null : takeoverButtons()}
+          </div>
+        ) : null}
+        {overlay}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex w-full flex-col">
+      {state?.page ? <AddressLine url={state.page.url} label={t("addressLocked")} notSecure={t("notSecure")} side={side} dimmed={dimmed} /> : null}
+      {pictureBox}
+      <div className={cn("flex flex-wrap items-center gap-2 py-2", side)}>
+        {statusLine}
+        {fullscreen ? null : takeoverButtons()}
+        {ownFullscreenButton}
+        {actions}
+      </div>
+      {below}
       {overlay}
     </div>
   );
