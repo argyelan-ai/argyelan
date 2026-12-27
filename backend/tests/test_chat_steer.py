@@ -16,6 +16,8 @@ from app.services import agent_chat_input, chat_messages, chat_place, place_cont
 from app.services.acp_chat_transport import DockerCtlTransport
 from app.services.chat_core import journal, state, values, words
 from app.utils import utcnow
+from tests.chat_steer_walk import walk
+from tests.test_chat_core_words import core_on  # noqa: F401 — fixture used by name
 from tests.test_chat_core_write import _db
 from tests.test_chat_messages import ID, LATER, a_while_later, chat, daemon, rows  # noqa: F401 — fixtures used by name
 from tests.test_chat_messages import words as said
@@ -199,3 +201,7 @@ async def test_the_programs_words_are_the_ones_mc_knows():
     source = (Path(__file__).resolve().parents[2] / "docker" / "omp-bridge" / "acp_chat_delivery.py").read_text()
     assert re.search(r'^STEERING = "(\w+)"', source, re.M).group(1) in chat_messages._WORDS
     assert re.search(r'^NOT_ANSWERED = "(\w+)"', source, re.M).group(1) not in chat_messages._DONE
+
+
+async def test_one_message_through_all_it_can_go_through(tmp_path, core_on):  # noqa: F811
+    await walk(tmp_path)
