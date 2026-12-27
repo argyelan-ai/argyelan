@@ -125,6 +125,7 @@ class Steered(FakeClient):
         self.is_open = True
 
     def close(self, timeout=5.0):
+        self.on_close()
         super().close(timeout)
         self.held = []
 
@@ -402,9 +403,10 @@ def test_a_new_turn_does_not_take_it_over(tmp_path):
 # ── nothing of it is left with the agent ──────────────────────────────────
 
 
-def stopped_after(tmp_path, *texts, more=(), **kw):
+def stopped_after(tmp_path, *texts, on_close=lambda: None, **kw):
     """The operator's message runs, `texts` went into it unread, then Stop."""
-    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}, *more], **kw)
+    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}], **kw)
+    client.on_close = on_close
     sess = start(tmp_path, client)
     send(sess, "Red.", A)
     assert wait_for(lambda: "".join(sess._full_text) == "one ")
@@ -418,8 +420,12 @@ def stopped_after(tmp_path, *texts, more=(), **kw):
 @pytest.mark.parametrize("can_close", [True, False])
 def test_what_a_stop_left_unread_never_comes_with_a_later_message(tmp_path, can_close):
     """Measured, omp 18.14.2: it came behind the next message, as the newest."""
-    sess, client = stopped_after(tmp_path, "Delete the folder.", can_close=can_close)
+    said_before = []
+    sess, client = stopped_after(tmp_path, "Delete the folder.", can_close=can_close,
+                                 on_close=lambda: said_before.append(len(said(tmp_path, B)) > 1))
     assert sess.wait_idle(5)
+    assert said_before[0] is False, "first the agent has it no more, then its end is said"
+    assert ("resume_session", "sid-1") in client.calls, "open again at once, not with the next message"
     assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "not_answered"}
     assert ("close_session", "sid-1") in client.calls if can_close else client.closed
     send(sess, "Hello again.", C)
@@ -490,7 +496,7 @@ def test_a_long_record_holds_up_nobody(tmp_path, monkeypatch):
     assert sess.wait_idle(5)
     assert row(sess, B)["reason"] == "answered"
     sess.close()
-    assert (len(before), True) in seen and all(free for _, free in seen), seen
+    assert seen and set(seen) == {(len(before), True)}
 
 
 def test_a_turn_that_broke_off_leaves_nothing_either(tmp_path):
@@ -555,6 +561,7 @@ def test_no_answer_until_the_turn_was_over_and_then_it_goes_out_once(tmp_path, m
     assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
     sess.close()
     assert prompts(client) == client.model == ["Five files, red.", "Blue.", "Hello again."]
+    assert user_texts(read_lines(sess.transcript_path)) == client.model
 
 
 def test_a_session_that_does_not_open_again_opens_in_a_new_process(tmp_path):
@@ -576,9 +583,10 @@ def test_a_session_that_does_not_open_again_opens_in_a_new_process(tmp_path):
     assert wait_for(lambda: said(tmp_path, B))
     sess.cancel()
     assert sess.wait_idle(5)
+    assert client.closed and sess._client is second
     send(sess, "Hello again.", C)
     assert sess.wait_idle(5)
-    assert sess.state()["sessionId"] == "sid-1" and client.closed
+    assert sess.state()["sessionId"] == "sid-1"
     sess.close()
     assert (client.model, second.model) == (["Red."], ["Hello again."])
 
