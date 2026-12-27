@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  COMPUTER_PANEL_COMFORT,
   COMPUTER_PANEL_MIN,
+  CONVERSATION_COMFORT,
   COMPUTER_PANEL_WIDTH_KEY,
   CONVERSATION_MIN,
   computerPanelWidth,
@@ -41,12 +43,15 @@ describe("computer panel width", () => {
 });
 
 describe("when the chat list steps aside", () => {
-  it("only when list, conversation and panel do not fit", () => {
+  it("when, beside the list, conversation and panel would not both be comfortable", () => {
     expect(panelFitsBeside(CONVERSATION_MIN + COMPUTER_PANEL_MIN)).toBe(true);
     expect(panelFitsBeside(CONVERSATION_MIN + COMPUTER_PANEL_MIN - 1)).toBe(false);
     expect(sidebarMustYield(1440, 300)).toBe(false);
-    // The operator's upright PC window keeps its list.
-    expect(sidebarMustYield(1085, 300)).toBe(false);
+    expect(sidebarMustYield(300 + CONVERSATION_COMFORT + COMPUTER_PANEL_COMFORT, 300)).toBe(false);
+    expect(sidebarMustYield(300 + CONVERSATION_COMFORT + COMPUTER_PANEL_COMFORT - 1, 300)).toBe(true);
+    // The operator's upright PC window: the list folds, the panel gets the room.
+    expect(sidebarMustYield(1085, 300)).toBe(true);
+    expect(computerPanelWidth(null, 1085)).toBe(597);
     expect(sidebarMustYield(900, 300)).toBe(true);
     expect(sidebarMustYield(0, 300)).toBe(false);
   });
@@ -55,6 +60,7 @@ describe("when the chat list steps aside", () => {
     expect(currentSidebarWidth(1440)).toBe(300);
     window.localStorage.setItem("mc.sidebar.width", "400");
     expect(currentSidebarWidth(1440)).toBe(400);
-    expect(sidebarMustYield(1100, currentSidebarWidth(1100))).toBe(true);
+    expect(sidebarMustYield(1440, currentSidebarWidth(1440))).toBe(false);
+    expect(sidebarMustYield(1300, currentSidebarWidth(1300))).toBe(true);
   });
 });

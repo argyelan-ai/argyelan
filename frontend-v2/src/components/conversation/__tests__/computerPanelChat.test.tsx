@@ -61,6 +61,8 @@ beforeEach(() => {
     disconnect() {}
   });
   window.localStorage.clear();
+  // A wide window: the chat list stays beside conversation and panel.
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
   server = new FakeServer();
   server.tellsState = true;
   transport = server.transport();

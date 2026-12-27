@@ -4,10 +4,11 @@
  * The computer panel beside an open chat (side panel, package 1): its width
  * limits and memory, and when the chat list has to step aside for it.
  *
- * Order when the room is not enough: first the panel gets narrower (down to
- * its floor), then the chat list steps aside while the panel is open, and only
- * when even that leaves the conversation under its floor does the panel lie
- * over the conversation. The person's own sidebar width is never changed.
+ * Order when the room is not enough: when list, a comfortable conversation and
+ * a comfortable panel do not fit, the chat list steps aside while the panel is
+ * open; only when even that leaves the conversation under its floor does the
+ * panel lie over the conversation. Dragging may go down to the floors. The
+ * person's own sidebar width is never changed.
  */
 import { useSyncExternalStore } from "react";
 import { SIDEBAR_DEFAULT, clampSidebarWidth, loadSidebarWidth } from "./sidebarWidth";
@@ -16,6 +17,11 @@ import { SIDEBAR_DEFAULT, clampSidebarWidth, loadSidebarWidth } from "./sidebarW
 export const COMPUTER_PANEL_MIN = 360;
 /** The conversation keeps at least this much beside the panel. */
 export const CONVERSATION_MIN = 360;
+/** Beside the list, conversation and panel get at least this much to be
+ *  comfortable (a readable conversation, a picture worth looking at); below
+ *  it the list steps aside. The floors above stay for dragging. */
+export const CONVERSATION_COMFORT = 440;
+export const COMPUTER_PANEL_COMFORT = 560;
 /** First width: a little more than half of the room. */
 export const COMPUTER_PANEL_DEFAULT_RATIO = 0.55;
 export const COMPUTER_PANEL_STEP = 16;
@@ -40,10 +46,11 @@ export function computerPanelWidth(wanted: number | null, room: number): number 
 }
 
 /** Whether the chat list has to step aside for an open panel in a window this
- *  wide, with the list as wide as the person made it. */
+ *  wide, with the list as wide as the person made it: when, beside it,
+ *  conversation and panel would not both be comfortable. */
 export function sidebarMustYield(viewport: number, sidebar: number): boolean {
   if (viewport <= 0) return false;
-  return !panelFitsBeside(viewport - sidebar);
+  return viewport - sidebar < CONVERSATION_COMFORT + COMPUTER_PANEL_COMFORT;
 }
 
 /** The chat list's width as it is drawn in a window this wide. */
