@@ -152,11 +152,21 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
   const [main, ...others] = paths;
   const results = useChatResults();
   const names = results?.names;
-  // Only what the choice knows can be left to it: else every line stays on the card.
+  // Only what the choice holds can be left to it: of that, three lines and
+  // "N more". A file the choice does not hold stays a line of its own, at most
+  // three; every one of those the turn wrote itself, so all stay in its
+  // changes. A file a later whole list no longer has is gone and is not
+  // listed: a line to a file that is not there promises what is not.
   const all = results?.all;
+  const gone = results?.gone;
   const known = useMemo(() => new Set(all?.map((r) => r.path) ?? []), [all]);
-  const short = others.length > LISTED && known.size > 1 && others.every((p) => known.has(p));
-  const listed = short ? others.slice(0, LISTED) : others;
+  const choice = results?.listed === true;
+  const rest = choice ? others.filter((p) => !gone?.has(p)) : others;
+  const held = rest.filter((p) => known.has(p)).length;
+  const more = choice && held > LISTED ? held - LISTED : 0;
+  let inChoice = 0;
+  let outside = 0;
+  const listed = choice ? rest.filter((p) => (known.has(p) ? (more ? inChoice++ < LISTED : true) : outside++ < LISTED)) : rest;
   const nameFor = (p: string) => names?.get(p) ?? nameOf(p);
   const label = nameFor(main);
   const [ref, near] = useNear<HTMLDivElement>();
@@ -194,7 +204,7 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
         </div>
         <div className="pointer-events-auto shrink-0 text-xs text-ui-muted-foreground [&_button]:text-ui-muted-foreground [&_button:hover]:text-ui-foreground">{changes}</div>
       </div>
-      {others.length ? (
+      {listed.length ? (
         <ul className="pointer-events-none relative hairline-t py-1">
           {listed.map((path) => (
             <li key={path} className="flex items-center gap-2.5 py-0.5 pr-1.5 pl-3.5">
@@ -205,16 +215,15 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
           ))}
         </ul>
       ) : null}
-      {short ? (
+      {more ? (
         <div className="pointer-events-none relative flex items-center pt-0.5 pb-1.5 pr-1.5 pl-3.5">
           <LineButton
             className="pointer-events-auto text-xs text-ui-muted-foreground hover:text-ui-foreground"
             onClick={() => {
-              openResult(chatId, main);
-              askChoice(chatId);
+              askChoice(chatId, main);
             }}
           >
-            {t("andMore", { count: others.length - LISTED })}
+            {t("andMore", { count: more })}
           </LineButton>
         </div>
       ) : null}

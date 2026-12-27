@@ -15,6 +15,7 @@ const listing = vi.hoisted(() => ({
   files: [] as PlaceFile[],
   truncated: false,
   fails: false,
+  readDelay: 0,
 }));
 const spy = vi.hoisted(() => ({ withListed: 0 }));
 vi.mock("@/lib/chatCore/result", async (real) => {
@@ -28,7 +29,7 @@ vi.mock("@/lib/chatCore/computer", async (real) => ({
     if (listing.fails) throw new Error("network");
     return { files: listing.files, truncated: listing.truncated };
   },
-  readPlaceFile: async (_chat: string, path: string) => new Blob([path.endsWith(".html") ? "<!doctype html><title>Weather</title><h1>13°</h1>" : "text"]),
+  readPlaceFile: async (_chat: string, path: string) => (listing.readDelay && (await new Promise((r) => setTimeout(r, listing.readDelay))), new Blob([path.endsWith(".html") ? "<!doctype html><title>Weather</title><h1>13°</h1>" : "text"])),
   resultViewUrl: async () => "/api/v1/chat-view/cv1.a.b/x",
 }));
 vi.mock("../useScreen", () => ({
@@ -42,7 +43,7 @@ vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>())
 
 const { NextIntlClientProvider } = await import("next-intl");
 const { ConversationView } = await import("../ConversationView");
-const { closeComputer, forgetComputerViews } = await import("@/lib/chatCore/computerWindow");
+const { closeComputer, forgetComputerViews, openComputer, openResult } = await import("@/lib/chatCore/computerWindow");
 
 const place = (): ChatPlace => ({ state: "paused", waiting: 0, full: null, working: null, disk: null, github: false, renewedAt: null, installing: null });
 const tick = (ms = 30) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -81,6 +82,7 @@ beforeEach(() => {
   listing.files = [];
   listing.truncated = false;
   listing.fails = false;
+  listing.readDelay = 0;
   server = new FakeServer();
   server.tellsState = true;
   transport = server.transport();
@@ -188,5 +190,176 @@ describe("round 2", () => {
     const card = document.querySelector('[data-region="result-card"]') as HTMLElement;
     expect(card.querySelectorAll("li")).toHaveLength(5);
     expect(within(card).queryByRole("button", { name: /more/ })).toBeNull();
+  });
+});
+
+const wrote = (id: string, path: string) =>
+  server.write(id, { kind: "tool", tool_kind: "edit", name: "write", title: "write", status: "done", result: "ok", input: { path: `/workspace/files/${path}`, content: "x" }, locations: [`/workspace/files/${path}`] } as never, { turn: "T1" });
+
+function madeChat(written: string[]) {
+  server.state = state(1, { place: place() });
+  server.write("m1", said("make them", "x1"), { turn: "T1" });
+  server.write("t1", turn("ended", { message: "x1", ended_at: stamp(20) }), { turn: "T1" });
+  written.forEach((p, n) => wrote(`w${n}`, p));
+  server.write("c1", command("python shots.py", "done"), { turn: "T1" });
+  server.write("a1", answer("Done."), { turn: "T1" });
+}
+const cardOf = () => document.querySelector('[data-region="result-card"]') as HTMLElement;
+const moreCount = (card: HTMLElement) => Number(within(card).queryByRole("button", { name: /^and \d+ more$/ })?.textContent?.match(/\d+/)?.[0] ?? 0);
+
+describe("round 3: files the choice does not hold", () => {
+  it("one written file deleted again, 300 pictures: three lines and the exact rest, the gone file not listed", async () => {
+    listing.files = many(300);
+    madeChat(["settings.txt"]);
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    const card = cardOf();
+    expect(card.querySelectorAll("li")).toHaveLength(3);
+    expect(card).not.toHaveTextContent("settings.txt");
+    // main + three lines + the rest = every picture there is
+    expect(1 + 3 + moreCount(card)).toBe(300);
+  });
+
+  it("a written file a cut list does not hold stays a line of its own, beside three of the choice", async () => {
+    listing.files = many(300);
+    listing.truncated = true;
+    madeChat(["notes.txt"]);
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    const card = cardOf();
+    expect(card.querySelectorAll("li")).toHaveLength(4);
+    expect(within(card).getByRole("button", { name: "Open notes.txt" })).toBeInTheDocument();
+    expect(1 + 3 + moreCount(card)).toBe(300);
+  });
+
+  it("many written files a cut list does not hold: the card stays short, at most three of them", async () => {
+    listing.files = many(300);
+    listing.truncated = true;
+    madeChat(Array.from({ length: 40 }, (_, n) => `notes/n${n}.txt`));
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    const card = cardOf();
+    expect(card.querySelectorAll("li")).toHaveLength(6);
+    expect(1 + 3 + moreCount(card)).toBe(300);
+  });
+
+  it("only a list read after the turn ended can call a file gone: a failed read keeps the line", async () => {
+    listing.files = many(30);
+    server.state = state(1, { place: place() });
+    server.write("m1", said("make them", "x1"), { turn: "T1" });
+    server.write("t1", turn("running", { message: "x1" }), { turn: "T1" });
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    wrote("w0", "fresh.txt");
+    listing.fails = true;
+    server.write("t1", turn("ended", { message: "x1", ended_at: stamp(20) }), { turn: "T1" });
+    await tick();
+    await tick(2100);
+    await tick();
+    expect(within(cardOf()).getByRole("button", { name: "Open fresh.txt" })).toBeInTheDocument();
+  });
+});
+
+describe("round 3: the wish for the choice belongs to the open file", () => {
+  async function askMore() {
+    listing.files = many(20);
+    endedChat();
+    const shown = render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    const more = within(cardOf()).getByRole("button", { name: /^and \d+ more$/ });
+    listing.readDelay = 3000;
+    await act(async () => fireEvent.click(more));
+    expect(screen.queryByTestId("result-name")).toBeNull();
+    return shown;
+  }
+  const MAIN = "shots/shot-000.png";
+  const choice = () => screen.queryByRole("dialog", { name: /results in this chat/ });
+
+  it.each([3000, 20_000])("the file takes %i ms to load: the choice still opens over it", async (ms) => {
+    listing.files = many(20);
+    endedChat();
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    listing.readDelay = ms;
+    await act(async () => fireEvent.click(within(cardOf()).getByRole("button", { name: /^and \d+ more$/ })));
+    await tick(ms - 500);
+    expect(choice()).toBeNull();
+    await tick(800);
+    await tick();
+    expect(await screen.findByRole("dialog", { name: "20 results in this chat" })).toBeInTheDocument();
+  });
+
+  it("the Result tab already shows another file: the choice still opens over the asked one", async () => {
+    listing.files = many(20);
+    endedChat();
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    act(() => openResult("c", "shots/shot-007.png"));
+    await tick(200);
+    await tick();
+    expect(screen.getByTestId("result-name")).toHaveAttribute("title", "shots/shot-007.png");
+    listing.readDelay = 3000;
+    await act(async () => fireEvent.click(within(cardOf()).getByRole("button", { name: /^and \d+ more$/ })));
+    await tick(3500);
+    await tick();
+    expect(screen.getByTestId("result-name")).toHaveAttribute("title", MAIN);
+    expect(await screen.findByRole("dialog", { name: "20 results in this chat" })).toBeInTheDocument();
+  });
+
+  it("the window closes while it loads: opened again later, no choice jumps up", async () => {
+    await askMore();
+    await tick(1000);
+    act(() => closeComputer());
+    await tick(3500);
+    listing.readDelay = 0;
+    act(() => openResult("c", MAIN));
+    await tick(200);
+    await tick();
+    expect(screen.getByTestId("result-name")).toHaveAttribute("title", MAIN);
+    expect(choice()).toBeNull();
+  });
+
+  it("another file opens while it loads: back on the first, no choice", async () => {
+    await askMore();
+    await tick(1000);
+    act(() => openResult("c", "shots/shot-001.png"));
+    act(() => openResult("c", MAIN));
+    await tick(3500);
+    await tick();
+    expect(screen.getByTestId("result-name")).toHaveAttribute("title", MAIN);
+    expect(choice()).toBeNull();
+  });
+
+  it("another tab opens while it loads: back on Result, no choice", async () => {
+    await askMore();
+    await tick(1000);
+    act(() => openComputer("c", "files"));
+    act(() => openComputer("c", "result"));
+    await tick(3500);
+    await tick();
+    expect(screen.getByTestId("result-name")).toHaveAttribute("title", MAIN);
+    expect(choice()).toBeNull();
+  });
+
+  it("the chat is left while it loads: back in it, no choice", async () => {
+    const shown = await askMore();
+    await tick(1000);
+    shown.rerender(wrap(<ConversationView chatId="d" />));
+    await tick();
+    shown.rerender(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    act(() => openResult("c", MAIN));
+    await tick(3500);
+    await tick();
+    expect(screen.getByTestId("result-name")).toHaveAttribute("title", MAIN);
+    expect(choice()).toBeNull();
   });
 });

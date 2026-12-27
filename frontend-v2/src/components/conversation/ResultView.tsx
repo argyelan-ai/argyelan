@@ -66,11 +66,15 @@ type Loaded =
 const TEXT_KINDS: ReadonlySet<ResultKind> = new Set(["html", "svg", "markdown", "text"]);
 
 function useResultFile(chatId: string, path: string, kind: ResultKind | null, nonce: number): Loaded {
-  const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
+  // What was read is kept with the file it belongs to: when another file
+  // opens, not even the first drawing shows the last one's content.
+  const key = `${chatId}\n${path}\n${nonce}`;
+  const [kept, setKept] = useState<{ key: string; loaded: Loaded }>({ key, loaded: { status: "loading" } });
   useEffect(() => {
     if (kind === null) return;
     const abort = new AbortController();
     let url: string | null = null;
+    const setLoaded = (loaded: Loaded) => setKept({ key, loaded });
     setLoaded({ status: "loading" });
     const text = TEXT_KINDS.has(kind);
     const limit = text ? RESULT_TEXT_MAX_BYTES : RESULT_BINARY_MAX_BYTES;
@@ -96,8 +100,9 @@ function useResultFile(chatId: string, path: string, kind: ResultKind | null, no
       abort.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [chatId, path, kind, nonce]);
-  return kind === null ? { status: "trouble", trouble: "failed" } : loaded;
+  }, [chatId, path, kind, nonce, key]);
+  if (kind === null) return { status: "trouble", trouble: "failed" };
+  return kept.key === key ? kept.loaded : { status: "loading" };
 }
 
 function Centered({ children }: { children: React.ReactNode }) {

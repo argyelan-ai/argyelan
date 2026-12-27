@@ -23,7 +23,7 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
   const t = useTranslations("conversation.result");
   const locale = useLocale();
   const [open, setOpen] = useState(false);
-  useChoiceAsked(chatId, () => setOpen(true));
+  useChoiceAsked(chatId, path, () => setOpen(true));
   // Far down a long list: the open one takes the focus, and so is in sight.
   const current = useRef<HTMLButtonElement>(null);
   const names = useChatResults()?.names;

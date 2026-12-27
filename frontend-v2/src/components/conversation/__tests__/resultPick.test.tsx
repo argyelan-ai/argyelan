@@ -28,7 +28,7 @@ const ALL = [
 const view = (all: typeof ALL, path = "b.md", truncated = false, locale: "en" | "de" = "de") =>
   render(
     <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
-      <ChatResultsContext.Provider value={{ perTurn: new Map(), all, truncated, names: new Map() }}>
+      <ChatResultsContext.Provider value={{ perTurn: new Map(), all, truncated, names: new Map(), listed: true, gone: new Set() }}>
         <ResultView chatId="c1" path={path} />
       </ChatResultsContext.Provider>
     </NextIntlClientProvider>,
@@ -74,17 +74,6 @@ describe("the choice between a chat's results", () => {
     expect(document.activeElement).toBe(within(list).getAllByRole("button")[2]);
   });
 
-  it("a wish for the choice that could not be met is dropped, not kept for later", async () => {
-    const { askChoice } = await import("../chatResults");
-    const now = Date.now();
-    askChoice("c1");
-    vi.spyOn(Date, "now").mockReturnValue(now + 10_000);
-    view(ALL);
-    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
-    expect(screen.queryByRole("dialog")).toBeNull();
-    vi.restoreAllMocks();
-  });
-
   it("a clean list shows the position beside the name, in both languages", async () => {
     const deView = view(ALL, "b.md", false, "de");
     expect(await screen.findByTestId("result-position")).toHaveTextContent("1 von 3"); // lang-de-ok
@@ -119,6 +108,15 @@ describe("the choice between a chat's results", () => {
     expect(rows).toHaveLength(3);
     await act(async () => fireEvent.click(rows[1]));
     expect(spy).toHaveBeenCalledWith("c1", "kopie.png");
+  });
+
+  it("the open file is gone: the first row of the choice takes the focus", async () => {
+    view(ALL, "deleted.png");
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    await act(async () => fireEvent.click(await screen.findByTestId("result-name")));
+    const list = await screen.findByRole("dialog", { name: "3 Ergebnisse in diesem Chat" }); // lang-de-ok
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(document.activeElement).toBe(within(list).getAllByRole("button")[0]);
   });
 
   it("the server no longer has the open file: the sentence says so, the choice stays, nothing to save", async () => {
