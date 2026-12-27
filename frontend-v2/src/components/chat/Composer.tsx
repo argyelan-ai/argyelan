@@ -1111,6 +1111,7 @@ export function Composer({ agentId, chatId, usage, state, onSend, onStop, sessio
   return (
     <div
       data-testid={`composer-${agentId}`}
+      data-bottom-dock
       // The composer is the app's own floor, not a strip bolted to the
       // timeline: no top border, the pill inside carries the edge.
       //

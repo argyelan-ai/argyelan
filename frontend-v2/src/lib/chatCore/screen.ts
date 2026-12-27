@@ -153,17 +153,19 @@ export interface FullscreenLayout {
 }
 
 /**
- * Fits a picture into a full-screen window. An upright window and a wide
- * picture rotate the picture by 90°, so it uses the long side of the window.
+ * Fits a picture into a full-screen window. On a device held in the hand
+ * (`turnable`) a wide picture in an upright window is rotated by 90°, so it
+ * uses the long side; nobody turns a monitor, there it stays upright.
  */
 export function fullscreenLayout(
   windowWidth: number,
   windowHeight: number,
   pictureWidth: number,
   pictureHeight: number,
+  turnable: boolean,
 ): FullscreenLayout | null {
   if (![windowWidth, windowHeight, pictureWidth, pictureHeight].every((n) => Number.isFinite(n) && n > 0)) return null;
-  const rotated = windowHeight > windowWidth && pictureWidth > pictureHeight;
+  const rotated = turnable && windowHeight > windowWidth && pictureWidth > pictureHeight;
   const contentWidth = rotated ? pictureHeight : pictureWidth;
   const contentHeight = rotated ? pictureWidth : pictureHeight;
   const scale = Math.min(windowWidth / contentWidth, windowHeight / contentHeight);

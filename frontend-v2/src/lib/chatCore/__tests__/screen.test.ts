@@ -122,27 +122,30 @@ describe("screenWsUrl", () => {
 });
 
 describe("fullscreenLayout", () => {
+  it("never turns the picture on a monitor, however upright the window is", () => {
+    expect(fullscreenLayout(1040, 1300, 1280, 800, false)).toEqual({ rotated: false, width: 1040, height: 650 });
+  });
   it("rotates a wide picture in an upright window so it uses the long side", () => {
-    expect(fullscreenLayout(390, 844, 1280, 800)).toEqual({ rotated: true, width: 390, height: 624 });
+    expect(fullscreenLayout(390, 844, 1280, 800, true)).toEqual({ rotated: true, width: 390, height: 624 });
   });
 
   it("does not rotate in a landscape window", () => {
-    expect(fullscreenLayout(1280, 800, 1280, 800)).toEqual({ rotated: false, width: 1280, height: 800 });
-    expect(fullscreenLayout(844, 390, 1280, 800)).toEqual({ rotated: false, width: 624, height: 390 });
+    expect(fullscreenLayout(1280, 800, 1280, 800, true)).toEqual({ rotated: false, width: 1280, height: 800 });
+    expect(fullscreenLayout(844, 390, 1280, 800, true)).toEqual({ rotated: false, width: 624, height: 390 });
   });
 
   it("does not rotate a tall or square picture in an upright window", () => {
-    expect(fullscreenLayout(390, 844, 800, 1280)).toEqual({ rotated: false, width: 390, height: 624 });
-    expect(fullscreenLayout(390, 844, 800, 800)).toEqual({ rotated: false, width: 390, height: 390 });
+    expect(fullscreenLayout(390, 844, 800, 1280, true)).toEqual({ rotated: false, width: 390, height: 624 });
+    expect(fullscreenLayout(390, 844, 800, 800, true)).toEqual({ rotated: false, width: 390, height: 390 });
   });
 
   it("does not rotate when the window is not taller than wide", () => {
-    expect(fullscreenLayout(800, 800, 1280, 800)).toEqual({ rotated: false, width: 800, height: 500 });
+    expect(fullscreenLayout(800, 800, 1280, 800, true)).toEqual({ rotated: false, width: 800, height: 500 });
   });
 
   it("returns null for unusable numbers", () => {
-    expect(fullscreenLayout(0, 844, 1280, 800)).toBeNull();
-    expect(fullscreenLayout(390, 844, 0, 800)).toBeNull();
-    expect(fullscreenLayout(390, 844, Number.NaN, 800)).toBeNull();
+    expect(fullscreenLayout(0, 844, 1280, 800, true)).toBeNull();
+    expect(fullscreenLayout(390, 844, 0, 800, true)).toBeNull();
+    expect(fullscreenLayout(390, 844, Number.NaN, 800, true)).toBeNull();
   });
 });

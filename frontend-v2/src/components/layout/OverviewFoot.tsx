@@ -16,7 +16,7 @@ export function OverviewFoot() {
   const t = useTranslations("cockpit");
   const voice = useVoiceContext();
   return (
-    <div data-testid="overview-foot" className="ui-scope font-sans shrink-0 border-t border-ui-border bg-ui-background px-2 pt-1 pb-safe-bottom text-ui-foreground">
+    <div data-testid="overview-foot" data-bottom-dock className="ui-scope font-sans shrink-0 border-t border-ui-border bg-ui-background px-2 pt-1 pb-safe-bottom text-ui-foreground">
       <button type="button" data-testid="overview-jarvis" onClick={() => voice.toggleButton()} className={`${PHONE_ROW} cursor-pointer`}>
         <Mic size={20} strokeWidth={1.75} aria-hidden className="shrink-0" />
         <span className="flex-1 min-w-0 truncate">{t("talkToJarvis")}</span>

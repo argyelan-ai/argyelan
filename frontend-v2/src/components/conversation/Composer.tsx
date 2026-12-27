@@ -166,7 +166,7 @@ function Status({ chat, quiet, text, gone, canAnswer, asks, elsewhere, onAnswer,
   // no room for scrolls here: the conversation keeps its place, and Stop stays
   // on top, always in sight.
   return (
-    <div className={cn(ROW, "@container flex min-h-8 shrink flex-col")}>
+    <div data-bottom-dock className={cn(ROW, "@container flex min-h-8 shrink flex-col")}>
       <div data-region="working" role={text || stopUnconfirmed || escAgain || chat.stopHeld || notOpen ? "status" : undefined} className={cn("flex min-h-8 flex-wrap items-center gap-x-2 overflow-y-auto px-2 pt-0.5 pb-2 text-xs @max-[16rem]:px-0 md:px-1", choices && "[@container_view_(max-height:20rem)]:pb-0.5", waiting || stopUnconfirmed || notOpen || text === "gone" ? "text-ui-warn" : "text-ui-muted-foreground", waiting && !text && "font-medium")}>
         <div className={cn("flex min-w-0 flex-1 items-center gap-2 @max-[16rem]:flex-wrap", stop && "@max-[16rem]:basis-full", choices && "[@container_view_(max-height:20rem)]:sr-only")}>{line}</div>
         {stop}
@@ -635,13 +635,13 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
 
   return (
     <>
-      <div className={cn(ROW, "min-h-0 shrink overflow-y-auto")}>
+      <div data-bottom-dock className={cn(ROW, "min-h-0 shrink overflow-y-auto")}>
         <OtherDraft draft={draft} />
         <PlanHint session={session} chat={chat} />
       </div>
       <Status quiet={quiet} onOpen={session.openNow} chat={chat} text={textFor} gone={gone} canAnswer={!!free} asks={!!ask} elsewhere={ask || !open.length ? null : open.every((w) => isDecidable(w.request)) ? (something ? "waitsAllow" : null) : "waitsPermission"} onAnswer={() => void answer()} onSkip={ready ? () => void skip() : null} skipStops={!!ask?.request.plan_approval} stopHere={canStop && !showStop} escAgain={escAsked && canStop} onStop={() => void stop()} />
       <DictationLine dict={dict} row={ROW} />
-      <div className={cn(ROW, "shrink-0 pb-safe md:mb-3")}>
+      <div data-bottom-dock className={cn(ROW, "shrink-0 pb-safe md:mb-3")}>
       <div data-composer className="@container relative z-20 ui-focus-within rounded-xl max-md:rounded-3xl hairline bg-ui-card">
         <Files draft={draft} chat={chat} />
         <DraftQuotes quotes={draft.quotes} onRemove={draft.removeQuote} />

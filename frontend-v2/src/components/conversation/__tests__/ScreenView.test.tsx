@@ -38,6 +38,7 @@ function show(
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   Object.defineProperty(window, "innerWidth", { value: 1024, configurable: true });
   Object.defineProperty(window, "innerHeight", { value: 768, configurable: true });
 });
@@ -278,7 +279,21 @@ describe("ScreenView details", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("rotates a wide picture in an upright window, moves the pointer and recomputes on resize", () => {
+  /** The main pointer: a finger (phone) or a mouse. */
+  const finger = (yes: boolean) => vi.stubGlobal("matchMedia", (q: string) => ({ matches: yes && q.includes("pointer: coarse"), addEventListener() {}, removeEventListener() {} }));
+
+  it("keeps the picture upright in an upright window on a PC, even with a touch screen", () => {
+    finger(false);
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { maxTouchPoints: 10 }));
+    Object.defineProperty(window, "innerWidth", { value: 1085, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 1377, configurable: true });
+    show({ frame: "blob:live", state: state({ width: 1280, height: 800, page: null }), pointer: null, connection: "open" });
+    fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.fullscreen }));
+    expect(screen.getByTestId("screen-fullscreen-rotated")).toHaveStyle({ transform: "translate(-50%, -50%)" });
+  });
+
+  it("rotates a wide picture in an upright window of a phone, moves the pointer and recomputes on resize", () => {
+    finger(true);
     Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
     Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
     show({
@@ -306,6 +321,7 @@ describe("ScreenView details", () => {
   });
 
   it("uses the image's natural size when the state has no width or height", () => {
+    finger(true);
     Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
     Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
     show({
