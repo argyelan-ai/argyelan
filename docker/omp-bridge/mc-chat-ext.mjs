@@ -117,12 +117,78 @@ function reportCompaction(session, e) {
     tokens_after: e.tokensAfter, method: e.method, summary: cut(e.shortSummary || "") });
 }
 
+// After a Stop: a message for the model alone, stored where the Stop was
+// (`_tell_stop` in acp_chat.py asks for it, `<id> <words>`). Asked twice with
+// the same id, because the answer was lost, it is there once.
+const NOTE = "mc-stop-note";
+const NOTE_MS = [0, 5, 20, 100, 500];
+
+// omp gives a hidden message to the model as a developer's. A real model took
+// that for words of the assistant, and the stopped message above it for a part
+// of the user's new one: 3 of 6 were done after all (measured, 18.14.2). So the
+// model reads a Stop as a turn that is over: the messages that steered and were
+// not answered, without omp's "the user interjected"; the note in the user's
+// turn; an answer to it; and then the new message, alone. Only what the model
+// reads: the conversation itself stays as it is. omp copies all of it for every
+// listener to `context`, so there is one only where a note is.
+const listens = new WeakSet();
+const isNote = (e) => e.type === "custom_message" && e.customType === NOTE;
+const OVER = "Stopped. I will not go on with any of that unless you ask me to.";
+
+function asTold(messages) {
+  const out = [];
+  let spoke = null; // an answer of this model, for the form of ours
+  for (const m of messages) {
+    if (m && m.role === "assistant") spoke = m;
+    if (!m || m.role !== "custom" || m.customType !== NOTE) { out.push(m); continue; }
+    for (let i = out.length - 1; i >= 0; i--) {
+      const before = out[i];
+      if (before && before.role === "user") {
+        if (before.steering === true) out[i] = { ...before, steering: undefined };
+      } else if (!before || before.role !== "assistant" || before.stopReason !== "aborted") break;
+    }
+    out.push({ role: "user", content: [{ type: "text", text: textOf(m.content, "text", "text") }], attribution: "agent", timestamp: m.timestamp });
+    if (spoke) {
+      const { errorMessage: _m, errorId: _i, errorStatus: _s, providerPayload: _p, ...form } = spoke;
+      out.push({ ...form, content: [{ type: "text", text: OVER }], stopReason: "stop", timestamp: m.timestamp });
+    }
+  }
+  return out;
+}
+
+function keepPlace(api) {
+  if (listens.has(api)) return;
+  listens.add(api);
+  api.on("context", (event) => {
+    try { return { messages: asTold(event.messages) }; } catch (_e) { return undefined; }
+  });
+}
+
+async function stopNote(api, args, ctx) {
+  const cut = args.indexOf(" "), id = args.slice(0, cut), words = args.slice(cut + 1).trim();
+  if (cut < 1 || !words) return;
+  const there = () => ctx.sessionManager.getBranch().some((e) => isNote(e) && e.details && e.details.id === id);
+  keepPlace(api);
+  if (!there()) api.sendMessage({ customType: NOTE, content: words, display: false, details: { id }, attribution: "user" });
+  for (const ms of NOTE_MS) {
+    await new Promise((done) => setTimeout(done, ms));
+    if (there()) return send({ type: "stop_note", session: ctx.sessionManager.getSessionId(), id });
+  }
+}
+
 export default function mcChatExtension(api) {
+  if (typeof api.registerCommand === "function") {
+    api.registerCommand(NOTE, { description: "MC: tells the model of a Stop", handler: (args, ctx) => stopNote(api, String(args || ""), ctx) });
+  }
   // The runs of a sub-agent are counted by its own instance of this function.
   let run = `${boot}-${++runs}`;
   let queue = Promise.resolve(); // reports leave in the order of the messages
   let status; // HTTP status of the last attempt that failed
-  api.on("agent_start", () => { run = `${boot}-${++runs}`; });
+  api.on("agent_start", (_event, ctx) => {
+    run = `${boot}-${++runs}`;
+    try { if (ctx.sessionManager.getBranch().some(isNote)) keepPlace(api); } catch (_e) { /* none is there */ }
+    return undefined;
+  });
   api.on("message_end", (event, ctx) => {
     const message = event && event.message, mine = run, session = ctx && ctx.sessionManager;
     if (!message || !session) return undefined;

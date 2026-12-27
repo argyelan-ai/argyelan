@@ -518,6 +518,19 @@ did not take it: then it is a message like any other and waits. Nothing of it is
 left with the harness, so no later turn takes it over, and "try again" gives it
 to the model once.
 
+**[O] After a Stop the model knows of it.** With the next message after every
+Stop of a person the model is told, once: everything asked before is called off,
+also the messages that steered; what ran in the background has been ended; go on
+with it only when the person asks for that. The conversation stays, so "continue"
+works. **[T]** Its history alone does not say it: a stopped step carries the
+abort, but after a message that steered there is only an empty answer, and a real
+model then did the stopped work (NBASE). The adapter remembers the
+Stop on disk until the model has been told, so a restart in between loses
+nothing. On the ACP harness it is a hidden message of our extension
+(`mc-stop-note`), stored in the conversation where the Stop was; without the
+extension the words stand in front of the next message on the wire. The person
+never sees it, and no record of the chat has it as their words.
+
 **[T] What dropping the session costs** (omp 18.14.2). Opened again, in the same
 process and under the same id, it keeps the conversation, the model and the
 thinking level. It has forgotten its mode, so nothing the adapter remembers as

@@ -60,6 +60,12 @@ class FakeClient:
         self._events: list = []
         self._permission = None
         self._cancelled = threading.Event()
+        # Our extension runs in it, and is told of a Stop (`_tell_stop`):
+        # behind how many prompts, the id, the words. No prompt of the chat,
+        # so `calls` does not have it.
+        self.keeps_notes = self.answers_notes = True
+        self.notes: list[tuple[int, str, str]] = []
+        self.reports = None
 
     # -- ACPClient surface used by ChatSession ----------------------------
     def on_event(self, cb):
@@ -67,6 +73,22 @@ class FakeClient:
 
     def on_permission(self, cb):
         self._permission = cb
+
+    def on_report(self, cb):
+        self.reports = cb
+
+    def noted(self, text) -> bool:
+        if text == "/todo drop":
+            self.dropped = len(self.notes)  # before which note
+            return True
+        if not text.startswith(f"/{acp_chat.STOP_NOTE_COMMAND} "):
+            return False
+        _, note, words = text.split(" ", 2)
+        if self.answers_notes:
+            if note not in [n[1] for n in self.notes]:
+                self.notes.append((sum(c[0] == "prompt" for c in self.calls), note, words))
+            self.reports({"type": "stop_note", "id": note})
+        return True
 
     def _ensure_process(self):
         self.calls.append(("_ensure_process",))
@@ -104,6 +126,8 @@ class FakeClient:
         return {}
 
     def prompt(self, session_id, text, timeout=600.0):
+        if self.noted(text):
+            return acp_client.PromptResult(stopReason="end_turn")
         self.calls.append(("prompt", session_id, text))
         turn = self.turns.pop(0) if self.turns else {}
         for chunk in turn.get("chunks") or []:

@@ -1098,6 +1098,11 @@ class ACPClient:
         """
         self._event_cbs.append(cb)
 
+    @property
+    def keeps_notes(self) -> bool:
+        """Our extension runs in it, and puts a note into the conversation."""
+        return bool(self._report_hook)
+
     def on_request_withdrawn(self, cb: Callable[[Any], None]) -> None:
         """The agent does not wait for the answer to one of its requests any
         more (a message that steers it ends an open permission)."""

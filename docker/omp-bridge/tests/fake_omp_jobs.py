@@ -101,6 +101,8 @@ def main():
                    availableCommands=[{"name": n, "description": n} for n in names])
         elif method == "session/prompt":
             text = params["prompt"][0]["text"]
+            if text.startswith("[Stopped by the user]"):
+                text = text.partition("\n\n")[2]  # no extension here: what the model is told of a Stop comes first
             with open("prompts.log", "a") as fh:
                 fh.write(text + "\n")
             if text.startswith("/jobs"):

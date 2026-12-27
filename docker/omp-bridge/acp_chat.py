@@ -620,7 +620,11 @@ class ChatSession:
         self._chats_not_open: dict[str, dict] = {}
         # What the operator chose, kept on disk (`_read_choices`): a session
         # that is opened again has forgotten its mode (omp 18.14.2).
+        # And what he has stopped (`stopped`), until the agent knows it.
         self._choices: dict[str, Any] = {}
+        self._given = False  # the agent has been given the prompt of this job
+        self._stop_told = threading.Event()
+        self._stop_heard: Optional[str] = None
         # Where the mode is confirmed (`_here`); and the last
         # one the agent named by itself, with where it did.
         self._mode_in: Optional[tuple] = None
@@ -1369,7 +1373,7 @@ class ChatSession:
             client.on_permission_request(self._on_permission_request)
         if self._elicitation_enabled and hasattr(client, "on_request_withdrawn"):
             client.on_request_withdrawn(self._on_request_withdrawn)
-        if self._journal is not None and hasattr(client, "on_report"):
+        if hasattr(client, "on_report"):
             client.on_report(self._on_report)
         if self._journal is not None and hasattr(client, "tap"):
             client.tap = acp_chat_journal.wire_tap(self._state_dir, self._sessions_dir)
@@ -3018,6 +3022,8 @@ class ChatSession:
             if busy:
                 self._stop_requested = True
                 self._journal_do("stop_begins")
+            if self._given if busy else self._jobs_command is not None:
+                self._choose(stopped=uuid.uuid4().hex[:12])  # before anything is stopped: whatever ends now
             answer: dict = {"ok": True}
             if take_back is not False:
                 taken, kept, lost = self._take_back_locked(None if take_back is True else frozenset(take_back), others)
@@ -3675,7 +3681,7 @@ class ChatSession:
         self._hung = self._watched = None
         # Each job has a Stop of its own: a word for the last one is no word
         # against the next.
-        self._stop_is_over = self._goes_on = self._beside = False
+        self._stop_is_over = self._goes_on = self._beside = self._given = False
         self._idle.clear()
         if job["kind"] == "prompt":
             self._turn += 1
@@ -4001,6 +4007,7 @@ class ChatSession:
             return
         self._to_open = None
         self._opens_again()
+        self._choose(stopped=None)  # it stays with the conversation that is left
         result = getattr(client, "last_session_result", None)
         if previous and previous != new_id and hasattr(client, "close_session"):
             try:
@@ -4326,6 +4333,7 @@ class ChatSession:
         # session was opened since the last one.
         if (why := self._confirm_mode()) is not None:
             raise ModeNotSet(why)
+        stopped = self._tell_stop(client, sid, text)
         with self._lock:
             if self._stop_requested:
                 return acp_client.PromptResult(stopReason="cancelled")  # not even sent
@@ -4335,10 +4343,10 @@ class ChatSession:
                 # "not sent" (ADR-117 §5.2). Not writable: the turn fails and
                 # the message stays undelivered.
                 self._deliveries.handed_over(message_id)
-            self._prompt_out = True
+            self._prompt_out = self._given = True
             self._begin_steering_locked()
         try:
-            result = self._prompt_when_free(client, sid, _model_text(text, context))
+            result = self._prompt_when_free(client, sid, _model_text(_model_text(text, context), stopped))
         finally:
             with self._lock:
                 self._prompt_out = False
@@ -4347,6 +4355,46 @@ class ChatSession:
                     lambda: not any(s["phase"] == "sent" for s in self._steers), self.STEER_LAST_ANSWER_S)
         self._journal_do("prompt_answered")
         return result
+
+    #: So long the agent's extension has to say that the note is in the
+    #: conversation (some ms).
+    STOP_TOLD_S = 2.0
+
+    def _tell_stop(self, client: Any, sid: str, text: str) -> Optional[str]:
+        """Before the first message after a Stop the model hears of it, once.
+        Its own history does not say it: after a message that steered there is
+        only an empty answer, and a real model did the stopped work after all
+        (measured, omp 18.14.2). omp keeps a hidden message for the model in
+        the conversation, right where the Stop was; our extension puts it
+        there (`STOP_NOTE_COMMAND`). Returned: the note for in front of the
+        text, where there is no extension or it does not answer."""
+        note = self._choices.get("stopped")
+        if not isinstance(note, str):
+            return None
+        if any(c.get("name") == TODO_COMMAND for c in self._commands):
+            # Its open steps are called off with it: else omp tells the model
+            # after its answer to go on with them (measured, with a real one).
+            try:
+                self._ask_quietly(client, sid, f"/{TODO_COMMAND} drop")
+            except Exception as exc:  # noqa: BLE001 — the note says it too
+                logger.warning("the open steps of the stopped work stay: %s", exc)
+        said = stop_note(self._last_stop is None or self._last_stop.get("outcome") != "incomplete")
+        if getattr(client, "keeps_notes", False) is True:
+            self._stop_heard = None
+            self._stop_told.clear()
+            try:
+                self._ask_quietly(client, sid, f"/{STOP_NOTE_COMMAND} {note} {said}")
+                self._stop_told.wait(self.STOP_TOLD_S)
+            except Exception as exc:  # noqa: BLE001 — it goes the other way
+                logger.warning("the agent was not told of the stop: %s", exc)
+            if self._stop_heard == note:
+                self._choose(stopped=None)
+                return None
+            logger.warning("the agent's extension did not take the note of the stop")
+        if text.lstrip().startswith("/"):
+            return None  # behind the note it would be no command; the next message brings it
+        self._choose(stopped=None)
+        return said
 
     def _prompt_when_free(self, client: Any, sid: str, text: str):
         """`session/prompt`. omp refuses it while it works on something it
@@ -4569,6 +4617,9 @@ class ChatSession:
             self._on_retry(report)
         elif report.get("type") == "writing":
             self._journal_do("step_being_written", report)
+        elif report.get("type") == "stop_note":
+            self._stop_heard = report.get("id")
+            self._stop_told.set()
         else:
             self._journal_do("report", report)
 
@@ -5060,7 +5111,7 @@ class ChatSession:
         if not isinstance(commands, list):
             return
         with self._lock:
-            self._commands = [c for c in commands if isinstance(c, dict)]
+            self._commands = [c for c in commands if isinstance(c, dict) and c.get("name") != STOP_NOTE_COMMAND]
 
     def _write_state(self) -> None:
         """Mirror the state next to the transcript, where the backend reads
@@ -5286,6 +5337,26 @@ def handoff_text_of(value: Any, env: Optional[Mapping[str, str]] = None) -> str:
     if configured is not None:
         return configured.strip()[:RETRY_TEXT_MAX_CHARS]
     return HANDOFF_TEXT
+
+
+#: Our extension's own command (`mc-chat-ext.mjs`); no surface offers it.
+STOP_NOTE_COMMAND = "mc-stop-note"
+#: omp's own list of steps; `drop` marks every open one as given up.
+TODO_COMMAND = "todo"
+
+
+def stop_note(ended: bool) -> str:
+    """What the model reads after a Stop, one line. `ended`: it is confirmed
+    that nothing works on in the background."""
+    return (
+        "[Stopped by the user] The user pressed Stop here. Everything above this note is called off: the task you were working on "
+        "and every message that was sent while you worked, also the one right above this note, answered or not. "
+        + ("Commands and helpers that ran in the background have been ended. " if ended else
+           "Commands and helpers that ran in the background were told to end; one may still be running. ")
+        + "Do not go on with any of it, do not finish, repeat or check it, and do not mention this note. The user's "
+        "new message begins below this note; do only what it asks for. Only if it asks you to go on (\"continue\") take the work up again where it stopped: "
+        "the conversation above still holds, but the last step may have been cut off, so look at what is really there first."
+    )
 
 
 def _model_text(text: str, context: Optional[str]) -> str:
