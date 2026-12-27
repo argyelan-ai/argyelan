@@ -530,7 +530,7 @@ def test_a_chat_that_does_not_open_says_why_and_until_when(tmp_path, monkeypatch
             time.sleep(0.01)
         assert said()[-3:] == [("state", waits), ("opened", "-"), ("turn_started", "-")], "a session that opens takes it back"
         real_connect = sess._connect
-        monkeypatch.setattr(sess, "_connect", lambda p: (real_connect(p), sess._write_state()))
+        monkeypatch.setattr(sess, "_connect", lambda *a: (real_connect(*a), sess._write_state()))
         client._proc = SimpleNamespace(poll=lambda: 1)
         sess._shut_since = "2026-12-23T12:00:00Z"
         sess.prompt("three", origin="operator")
