@@ -11,6 +11,11 @@ Fetching waits for GitHub and may take minutes, so it holds no lock of a place;
 copying takes seconds and does (:meth:`ProjectCopies.bring`). A place whose
 copy is missing does not start (:meth:`ProjectCopies.waits_for`): its messages
 stay with MC and go out once the copy is there.
+
+A chat that takes no project after all keeps the folder, empty
+(:func:`own_folder`): the program names its conversation after the folder it
+works in, and the container was made for it. Such a place has ``copied_at`` and
+no ``project_branch``; everywhere else it is one without a project.
 """
 from __future__ import annotations
 
@@ -115,6 +120,22 @@ def _make_room(work: Path, *, seen: bool) -> None:
     if seen and os.path.lexists(there):
         os.rename(there, work / f"{_BEFORE}{uuid.uuid4().hex[:8]}")
     places._remove_tree(there)
+
+
+def works_in_the_folder(row: ChatPlace) -> bool:
+    """The agent's working folder is ``/workspace/project``: the chat has a
+    project, or had one and dropped it."""
+    return row.project_branch is not None or row.copied_at is not None
+
+
+def own_folder(work: Path) -> None:
+    """The folder of a chat that dropped its project, as a folder. What is in
+    it is the agent's and stays; a link or a file in its place is laid aside."""
+    from app.services import places
+
+    if not _is_there(work):
+        _make_room(work, seen=True)
+        places._real_dir(work / FOLDER)
 
 
 def _give_to_the_agent(folder: Path, uid: int) -> None:
@@ -278,10 +299,7 @@ class ProjectCopies:
         part = folder / f"{_PART}{uuid.uuid4().hex}"
 
         def make() -> tuple[str, Any]:
-            manager.make_folders(row.id)
-            _make_room(folder / "work", seen=row.copied_at is not None or row.image is not None)
-            for left in folder.glob(f"{_PART}*"):  # of one that broke off
-                places._remove_tree(left)
+            self._clear(row)
             made = project_base.make_copy(self.bases.folder(repo.id), repo.full_name, row.project_branch, part)
             _give_to_the_agent(part, places.PLACE_UID)
             return made
@@ -308,11 +326,24 @@ class ProjectCopies:
         logger.info("project_copied place=%s seconds=%.1f", row.id, manager._mono() - began)
         return None
 
+    def _clear(self, row: ChatPlace) -> None:
+        """Nothing where the copy goes, and nothing left of one that broke off."""
+        from app.services import places
+
+        folder = self._manager.folder(row.id)
+        self._manager.make_folders(row.id)
+        _make_room(folder / "work", seen=row.copied_at is not None or row.image is not None)
+        for left in folder.glob(f"{_PART}*"):
+            places._remove_tree(left)
+
     # -- another one, or once more -----------------------------------------
 
     async def change(self, place_id: uuid.UUID, to: dict[str, Any] | None) -> str | None:
         """Another project (:func:`choice`), or none, as long as there is no
-        copy. The reason of a refusal, else ``None``."""
+        copy. None: the agent goes on in the same folder, empty, with its
+        computer and its conversation. The reason of a refusal, else ``None``."""
+        from app.services import places
+
         async with self._manager.settling(place_id) as got:
             if not got:
                 return "agent_busy"  # most likely the copy is being made
@@ -322,10 +353,15 @@ class ProjectCopies:
             if self._done(row):
                 await self._manager._set(place_id, copy_state="ready", copy_reason=None)
                 return "copy_exists"
-            # A container it has was made to work in the copy.
-            if to is None and (why := await self._manager.drop_container(row)) is not None:
-                return why
-            await self._manager._set(place_id, **(to or NONE))
+            if to is None:
+                try:
+                    await asyncio.to_thread(self._clear, row)
+                    await asyncio.to_thread(own_folder, self._manager.folder(place_id) / "work")
+                except (OSError, places._Fail) as exc:
+                    logger.warning("project_not_dropped place=%s reason=%s", place_id, type(exc).__name__)
+                    return "place_deferred"
+            # ``copied_at`` alone: the folder is the agent's own from here on.
+            await self._manager._set(place_id, **(to or {**NONE, "copied_at": self._manager._clock()}))
         if to is not None:
             self.begin(place_id)
         else:  # nothing keeps what waits any more
@@ -360,14 +396,6 @@ class ProjectCopies:
 # ── what the chat's view shows ───────────────────────────────────────────
 
 
-def _remembers(place_id: uuid.UUID) -> bool:
-    """The chat's program has a conversation it would go on with: the pointer
-    it keeps beside its sessions, in a folder named after the working folder."""
-    from app.services.places import place_root
-
-    return any((place_root() / str(place_id) / "omp").glob("*/acp-chat.json"))
-
-
 async def project_view(session: AsyncSession, chat: Any) -> dict[str, Any] | None:
     """``state.project``, from MC's rows only; ``None``: no project."""
     row = await session.get(ChatPlace, chat.place_id) if chat.place_id is not None else None
@@ -389,9 +417,6 @@ async def project_view(session: AsyncSession, chat: Any) -> dict[str, Any] | Non
         "branch": row.project_branch, "main": repo.default_branch if repo is not None else None,
         "at": _iso(row.base_at), "copy": row.copy_state,
         "why": why or None, "tooBig": {"what": what, "most": int(most)} if what else None, "from": str(row.from_chat_id) if row.from_chat_id else None,
-        # What choosing none would cost. Another project costs neither.
-        "withoutProject": {"newComputer": row.image is not None or row.state != "off",
-                           "forgets": await asyncio.to_thread(_remembers, row.id)},
         "changes": None, "proposal": None,
     }
 

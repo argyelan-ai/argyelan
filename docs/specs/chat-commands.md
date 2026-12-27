@@ -595,7 +595,10 @@ also when there was one and its folder is gone.
 
 - **200** `{}`. With `null` the chat is one without a project from then on, and what waits goes out.
 - **409** `copy_exists`, `no_project`, `project_unknown`, `branch_unknown`; `agent_busy`: the copy is being made right now.
-  With `null` in a chat that has worked, its computer is made anew: `turn_running`, `install_running`, `place_deferred`.
+  `place_deferred`: the folder could not be made ready; try again.
+- Neither costs the chat its computer, the programs in it or the agent's conversation: nothing has to be asked first.
+  With `null` the agent goes on in `/workspace/project`, empty from then on; everything else is as in a chat that never
+  had a project, and there is no way back to one (`no_project`). Its results lie in `/workspace/files`, as in every chat.
 
 ### `POST /project/fetch`
 

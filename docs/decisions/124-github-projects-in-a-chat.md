@@ -33,6 +33,10 @@ the result back with one tap.
    agent removes the whole folder or puts a link or a file in its place, a fresh
    copy is made at the next start; what lay there is set aside, never followed
    and never deleted.
+   A chat that takes no project after all stays in that folder, emptied: the
+   chat program names its conversation after its working folder and the
+   container was made for it, so both would be lost with another one. It is a
+   chat without a project everywhere else, and it cannot go back to one.
    Before anything is laid out the project is measured from git's objects and
    refused over fixed limits (`project_base.py`: 1 GiB, 40,000 files and
    folders, 40 deep, paths of 800 bytes, 128 MiB for one file). GitHub's own
@@ -71,7 +75,9 @@ Built in steps: 1–4, 7 and 10 first (choose a project, own copy), then 5, 6 an
 chat's journal, and the session survives a restart of the place.
 The copy's owner is the number MC gives a place's folders; the current image's
 agent has another one, and git then refuses the repository. So a place with a
-project names the folder in `safe.directory` through its environment.
+project names the folder in `safe.directory` through its environment. The agent's file
+tools are kept to the session's working folder: the same environment opens
+`/workspace` to them, else nothing could be written to `/workspace/files`.
 
 ## Alternatives
 

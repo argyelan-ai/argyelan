@@ -320,15 +320,6 @@ async def test_disconnected_and_gone_another_project(rig):
     assert (rig.copy(pid) / "book.md").exists() and (await rig.manager.ensure_on(pid)).status == "ready"
 
 
-async def test_disconnected_and_gone_no_project_starts_in_the_working_folder(rig):
-    pid = await _stranded(rig)
-    assert await rig.manager.projects.change(pid, None) is None
-    await rig.manager.projects.settled()
-    assert (await rig.manager.ensure_on(pid)).status == "ready"
-    env = rig.docker.containers[rig.manager.name(pid)]["Config"]["Env"]
-    assert "OMP_DEFAULT_CWD=/workspace" in env, "the container of before would look for the copy's folder"
-
-
 async def test_disconnected_and_gone_connected_again(rig):
     pid = await _stranded(rig)
     assert await rig.manager.projects.fetch_again(pid) is None
@@ -339,55 +330,6 @@ async def test_disconnected_and_gone_connected_again(rig):
     await rig.manager.projects.settled()
     r = await row(pid)
     assert (r.copy_state, r.repo_id) == ("ready", again.id) and (await rig.manager.ensure_on(pid)).status == "ready"
-
-
-async def test_no_project_is_refused_while_its_computer_works(rig):
-    pid = await _ready(rig)
-    assert (await rig.manager.ensure_on(pid)).status == "ready"
-    shutil.rmtree(rig.copy(pid))
-    name = rig.manager.name(pid)
-    rig.manager._daemon.states[name] = {"ok": True, "busy": True, "queue": []}
-    assert await rig.manager.projects.change(pid, None) == "turn_running"
-    assert rig.docker.status(name) == "running" and (await row(pid)).project_branch == "main"
-
-
-async def test_the_view_says_what_no_project_would_cost(rig):
-    """From what is there, also after another project was chosen and failed."""
-    fresh = await rig.place()
-    assert (await _asks(rig, fresh))["withoutProject"] == {"newComputer": False, "forgets": False}
-    pid = await _ready(rig)
-    assert (await _asks(rig, pid))["withoutProject"] == {"newComputer": False, "forgets": False}
-    assert (await rig.manager.ensure_on(pid)).status == "ready"
-    assert (await _asks(rig, pid))["withoutProject"] == {"newComputer": True, "forgets": False}, "no word was said yet"
-    session = rig.manager.folder(pid) / "omp" / "--workspace-project--"
-    session.mkdir()
-    (session / "acp-chat.json").write_text("{}")
-    assert (await rig.manager.turn_off(pid, operator=True)).status == "done"
-    shutil.rmtree(rig.copy(pid))
-    other = await make_repo("acme/handbook")
-    rig.hub.make("acme/handbook", {"b": "b"})
-    to = await _chosen(rig, other)
-    rig.hub.down = True
-    assert await rig.manager.projects.change(pid, to) is None
-    await rig.manager.projects.settled()
-    seen = await _asks(rig, pid)
-    assert (seen["copy"], seen["at"], seen["withoutProject"]) == ("unreachable", None, {"newComputer": True, "forgets": True})
-    assert rig.manager.name(pid) in rig.docker.containers, "another project keeps the computer"
-    assert await rig.manager.projects.change(pid, None) is None
-    assert rig.manager.name(pid) not in rig.docker.containers
-
-
-async def test_a_computer_that_never_got_ready_is_not_kept_for_no_project(rig):
-    pid = await _ready(rig)
-    name = rig.manager.name(pid)
-    rig.manager._daemon.silent.add(name)
-    assert (await rig.manager.ensure_on(pid)).status == "failed" and (await row(pid)).image is None
-    assert (await _asks(rig, pid))["withoutProject"]["newComputer"] is True
-    shutil.rmtree(rig.copy(pid))
-    assert await rig.manager.projects.change(pid, None) is None
-    rig.manager._daemon.silent.clear()
-    assert (await rig.manager.ensure_on(pid)).status == "ready"
-    assert "OMP_DEFAULT_CWD=/workspace" in rig.docker.containers[name]["Config"]["Env"]
 
 
 async def test_a_folder_the_agent_made_while_mc_copied(rig, monkeypatch):

@@ -252,6 +252,7 @@ async def test_the_agent_works_in_the_copy_and_git_takes_it(rig):
     run = next(c for c in rig.docker.calls if c[0] == "run")
     assert "OMP_DEFAULT_CWD=/workspace/project" in run and "OMP_DEFAULT_CWD=/workspace" not in run
     env = dict(a.split("=", 1) for f, a in zip(run, run[1:]) if f == "-e")
+    assert env["MC_DELIVERABLES_DIR"] == "/workspace", "its file tools reach /workspace/files and what was attached"
     assert env["GIT_CONFIG_KEY_0"] == "safe.directory" and env["GIT_CONFIG_VALUE_0"] == "/workspace/project"
     assert not [a for a in run if "project-bases" in a or "project-part" in a]
 
@@ -355,20 +356,6 @@ async def test_another_project_while_the_first_is_being_fetched(rig):
     await rig.manager.projects.settled()
     assert (await row(pid)).copy_state == "ready"
     assert (rig.copy(pid) / "book.md").exists() and not (rig.copy(pid) / "README.md").exists()
-
-
-async def test_no_project_after_all_starts_as_a_chat_without(rig):
-    rig.hub.down = True
-    pid = await rig.place()
-    await rig.manager.projects.bring(pid)
-    assert await rig.manager.projects.change(pid, None) is None
-    await rig.manager.projects.settled()
-    r = await row(pid)
-    assert {k: getattr(r, k) for k in project_copy.NONE} == project_copy.NONE and rig.handed == [1]
-    assert (await rig.manager.ensure_on(pid)).status == "ready"
-    assert "OMP_DEFAULT_CWD=/workspace" in next(c for c in rig.docker.calls if c[0] == "run")
-    assert await rig.manager.projects.change(pid, await _chosen(rig, rig.repo)) == "no_project"
-    assert await rig.manager.projects.fetch_again(pid) == "no_project"
 
 
 async def test_only_what_is_connected_and_named_by_github_can_be_chosen(rig):

@@ -106,8 +106,7 @@ async def test_a_message_waits_for_the_copy_and_goes_out_by_itself(rig):
     chat_id, place = await rig.on("redesign")
     doc = await rig.state(chat_id)
     assert doc["project"] == {"name": "website", "public": False, "branch": "redesign", "main": "main", "at": None,
-                              "copy": "fetching", "why": None, "tooBig": None, "from": None,
-                              "withoutProject": {"newComputer": False, "forgets": False}, "changes": None, "proposal": None}
+                              "copy": "fetching", "why": None, "tooBig": None, "from": None, "changes": None, "proposal": None}
     mid = str(uuid.uuid4())
     r = await rig.client.post(f"{CHATS}/{chat_id}/messages", json={"messageId": mid, "text": "count", "attachments": []},
                               headers=rig.auth)

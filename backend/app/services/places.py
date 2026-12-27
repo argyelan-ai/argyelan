@@ -612,9 +612,16 @@ class PlaceManager:
             _real_dir(self.folder(place_id) / sub)
 
     async def _prepare(self, s: AsyncSession, row: ChatPlace) -> None:
+        from app.services import project_copy
+
         self.make_folders(row.id)
         if self._waits_for_project(row) is not None:
             raise _Fail("project_missing")  # never a start with an empty folder instead
+        if row.project_branch is None and project_copy.works_in_the_folder(row):
+            try:  # its container would not start without
+                project_copy.own_folder(self.folder(row.id) / "work")
+            except OSError:
+                raise _Fail("folder_not_real") from None
         key = self.key_file(row.id)
         if not row.github or row.project_branch is not None:  # a project's chat never holds the key (ADR-124)
             _remove_tree(key.parent)
@@ -644,6 +651,7 @@ class PlaceManager:
             raise _Fail("folder_not_real") from None
 
     async def _environment(self, s: AsyncSession, row: ChatPlace, model_id: str) -> dict[str, str]:
+        from app.services import project_copy
         from app.models.chat_record import Chat
         from app.models.runtime import Runtime
         from app.services.sealed_places import journal_environment
@@ -651,7 +659,7 @@ class PlaceManager:
         chat = (await s.exec(select(Chat).where(Chat.place_id == row.id))).first()
         runtime = await s.get(Runtime, chat.runtime_id)
         return place_env(model_id, {**await _runtime_values(s, runtime), **journal_environment()},
-                         project=row.project_branch is not None)
+                         project=project_copy.works_in_the_folder(row))
 
     # -- operations -------------------------------------------------------
 
@@ -1005,25 +1013,6 @@ class PlaceManager:
             return await self._failed(place_id, exc.reason)
         await self._set(place_id, state="off")
         return Outcome("done")
-
-    async def drop_container(self, row: ChatPlace) -> str | None:
-        """Under its lock: its container goes and it is off, so that the next
-        start makes it anew (programs in it go, as with a renewal). The code
-        of a refusal, else ``None``."""
-        if row.state == "on" and is_busy(await self._ask(row.id)):
-            return "turn_running"
-        if await self.installs.running(row.id):
-            return "install_running"
-        try:
-            await self._remove(row.id)
-        except (docker_gateway.DockerDeferred, _Fail):
-            return "place_deferred"
-        await self._set(row.id, state="off")
-        try:
-            await self._send_list()
-        except _Fail:
-            pass
-        return None
 
     async def set_github(self, place_id: uuid.UUID, on: bool, *, wait: bool = True) -> Outcome:
         """The switch (§5, D4): changing it renews the place at once. The same

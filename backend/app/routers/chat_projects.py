@@ -96,10 +96,6 @@ def _said(why: str | None) -> None:
         raise _no("agent_busy")
     if why == "no_project":
         raise _no("no_project")
-    if why == "turn_running":
-        raise _no("turn_running")
-    if why == "install_running":
-        raise _no("install_running")
     if why == "place_deferred":
         raise _no("place_deferred")
     if why is not None:

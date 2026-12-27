@@ -81,7 +81,8 @@ class ChatPlace(SQLModel, table=True):
     #: Why it is ``unreachable``, as a code (``project_copy``).
     copy_reason: str | None = Field(default=None, max_length=60)
     #: The copy is whole and the agent's own from here on: MC never writes
-    #: into it again.
+    #: into it again. Without a branch: the chat dropped its project, and the
+    #: agent goes on in the same folder, emptied then.
     copied_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     #: "Start over" made this chat: the one that keeps the earlier changes.
     from_chat_id: uuid.UUID | None = Field(default=None)
