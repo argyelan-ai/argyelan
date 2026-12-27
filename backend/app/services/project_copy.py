@@ -299,7 +299,7 @@ class ProjectCopies:
         part = folder / f"{_PART}{uuid.uuid4().hex}"
 
         def make() -> tuple[str, Any]:
-            self._clear(row)
+            self._clear(row, copying=True)
             made = project_base.make_copy(self.bases.folder(repo.id), repo.full_name, row.project_branch, part)
             _give_to_the_agent(part, places.PLACE_UID)
             return made
@@ -326,13 +326,17 @@ class ProjectCopies:
         logger.info("project_copied place=%s seconds=%.1f", row.id, manager._mono() - began)
         return None
 
-    def _clear(self, row: ChatPlace) -> None:
-        """Nothing where the copy goes, and nothing left of one that broke off."""
+    def _clear(self, row: ChatPlace, *, copying: bool) -> None:
+        """Nothing left of a copy that broke off, and nothing where one goes.
+        Without one to come, what lies there in a chat that has worked is its
+        agent's, and stays."""
         from app.services import places
 
+        worked = row.copied_at is not None or row.image is not None
         folder = self._manager.folder(row.id)
         self._manager.make_folders(row.id)
-        _make_room(folder / "work", seen=row.copied_at is not None or row.image is not None)
+        if copying or not worked:
+            _make_room(folder / "work", seen=worked)
         for left in folder.glob(f"{_PART}*"):
             places._remove_tree(left)
 
@@ -355,7 +359,7 @@ class ProjectCopies:
                 return "copy_exists"
             if to is None:
                 try:
-                    await asyncio.to_thread(self._clear, row)
+                    await asyncio.to_thread(self._clear, row, copying=False)
                     await asyncio.to_thread(own_folder, self._manager.folder(place_id) / "work")
                 except (OSError, places._Fail) as exc:
                     logger.warning("project_not_dropped place=%s reason=%s", place_id, type(exc).__name__)

@@ -74,6 +74,24 @@ async def test_after_another_project_failed_too(rig):
     assert rig.docker.containers[rig.manager.name(pid)] is before
 
 
+async def test_what_the_agent_made_itself_meanwhile_stays_where_it_is(rig):
+    """A's copy gone, B chosen and not to be had, and the agent goes on in a
+    folder it made itself."""
+    pid = await _worked(rig)
+    other = await make_repo("acme/handbook")
+    rig.hub.make("acme/handbook", {"b": "b"})
+    to = await _chosen(rig, other)
+    rig.hub.down = True
+    await rig.manager.projects.change(pid, to)
+    await rig.manager.projects.settled()
+    rig.copy(pid).mkdir()
+    (rig.copy(pid) / "mine").write_text("work")
+    part = rig.manager.folder(pid) / "project-part-0"
+    part.mkdir()
+    await _drop(rig, pid)
+    assert (rig.copy(pid) / "mine").read_text() == "work" and _beside(rig, pid) == ["project"] and not part.exists()
+
+
 async def test_while_its_computer_runs(rig):
     pid = await _worked(rig)
     await rig.manager.projects.fetch_again(pid)

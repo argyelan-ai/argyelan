@@ -39,7 +39,9 @@ the result back with one tap.
    chat without a project everywhere else, and it cannot go back to one.
    Before anything is laid out the project is measured from git's objects and
    refused over fixed limits (`project_base.py`: 1 GiB, 40,000 files and
-   folders, 40 deep, paths of 800 bytes, 128 MiB for one file). GitHub's own
+   folders, 40 deep, paths of 800 bytes, 128 MiB for one file, 1 MiB of
+   `.gitattributes`, which git holds in memory at 20 to 30 times their size).
+   Every git MC runs on a project has a memory ceiling besides. GitHub's own
    number is the packed size and says little: 88 KB became 1 GB. Files count as
    large as the project's own `.gitattributes` make them (line ends, `$Id$`,
    encodings: up to 47 times measured). Ignoring those attributes instead was

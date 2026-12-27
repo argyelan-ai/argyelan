@@ -21,12 +21,14 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +53,16 @@ MAX_DEPTH = 40  # parts of a path
 MAX_PATH = 800  # bytes; macOS ends at 1024, the place's own folder included
 MAX_NAME = 255  # bytes, on every file system
 MAX_FILE = 128 * 1024 ** 2  # GitHub itself takes 100 MiB
+#: All ``.gitattributes`` together: git holds each one on the way to a file in
+#: memory, 20 to 30 times its size (measured). Usual ones have a few kilobytes.
+MAX_ATTRIBUTES = 1024 ** 2
+MAX_LINK = 1000  # bytes of a link's target; macOS ends at 1023
+#: One folder or commit as git stores it, which git reads whole: more than a
+#: folder of ``MAX_ENTRIES`` of the longest names takes.
+MAX_OBJECT = 12 * 1024 ** 2
+#: The most memory one git process may take (Linux). The largest allowed file
+#: with its line ends and encoding changed takes about a third of it.
+GIT_MEMORY = 1536 * 1024 ** 2
 #: What every file and folder takes at least.
 _BLOCK = 4096
 #: Branches shown per project, the main one always among them.
@@ -86,7 +98,7 @@ class CopyFailed(Exception):
 
 class TooBig(Exception):
     """More than MC lays out. ``what``: ``size`` or ``file`` (bytes), ``files``,
-    ``depth``, ``path`` (bytes); ``most``: the limit."""
+    ``depth``, ``path``, ``attributes`` (bytes); ``most``: the limit."""
 
     def __init__(self, what: str, most: int) -> None:
         super().__init__(f"{what} over {most}")
@@ -166,6 +178,17 @@ def _said(raw: Any) -> Said | None:
                 branches=[{"name": n, "at": found[n].isoformat() if found[n] else None} for n in names[:MAX_BRANCHES]])
 
 
+#: Memory for speed, turned down: few threads, and packs read in small windows.
+_SMALL = ("-c", "pack.threads=2", "-c", "core.packedGitWindowSize=32m", "-c", "core.packedGitLimit=256m")
+
+
+def limited(argv: list[str]) -> list[str]:
+    """``argv`` with a ceiling for its memory: whatever a project brings that
+    git reads whole ends that git, not what else runs on the machine. macOS
+    has no such ceiling and goes without."""
+    return ["sh", "-c", f'ulimit -v {GIT_MEMORY // 1024} 2>/dev/null; exec "$@"', "sh", *argv]
+
+
 class Github:
     """The two things MC asks GitHub for: what a project is, and its files."""
 
@@ -197,10 +220,10 @@ class Github:
         try:
             code, _out, err = await self._git.run(
                 # git's own tidying stays inside this call and this lock
-                "git", "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
+                "git", "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false", *_SMALL,
                 "fetch", "--quiet", "--depth", "1", "--no-tags", "--no-recurse-submodules",
                 "--no-write-fetch-head", address(full_name), f"+refs/heads/{branch}:{kept_as(branch)}",
-                cwd=str(base), timeout=FETCH_WAIT_S)
+                cwd=str(base), timeout=FETCH_WAIT_S, wrap=limited)
         except (OSError, TimeoutError) as exc:
             raise Unreachable(f"fetch_{type(exc).__name__}") from None
         if code != 0:
@@ -297,18 +320,19 @@ def kept_as(branch: str) -> str:
 #: For what MC does with its own files: no key, nobody's configuration. Paths
 #: that a case-blind disk would take for ``.git`` are refused on every system
 #: (the containers write to the Mac's disk).
-_CLEAN = {"PATH": os.environ.get("PATH", os.defpath), "HOME": "/nonexistent", "LC_ALL": "C",
+_CLEAN = {"PATH": os.environ.get("PATH", os.defpath), "HOME": "/nonexistent", "LC_ALL": "C", "MALLOC_ARENA_MAX": "2",
           "GIT_CONFIG_NOSYSTEM": "1", "GIT_ATTR_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_COUNT": "3",
           "GIT_CONFIG_KEY_0": "core.protectHFS", "GIT_CONFIG_VALUE_0": "true",
           "GIT_CONFIG_KEY_1": "core.protectNTFS", "GIT_CONFIG_VALUE_1": "true",
           "GIT_CONFIG_KEY_2": "core.logAllRefUpdates", "GIT_CONFIG_VALUE_2": "false"}
 
 
-def _run(folder: Path, *args: str, given: bytes = b"") -> bytes:
+def _run(folder: Path, *args: str) -> bytes:
     what = next((a for a in args if not a.startswith("-")), "")
     try:
-        done = subprocess.run(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
-                              input=given, capture_output=True, timeout=COPY_WAIT_S)
+        done = subprocess.run(limited(hardened_argv([*_SMALL, *args])), cwd=folder,
+                              env=hardened_env(folder, args, _CLEAN), stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=COPY_WAIT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CopyFailed(f"git_{what}_{type(exc).__name__}") from None
     if done.returncode != 0:
@@ -318,6 +342,42 @@ def _run(folder: Path, *args: str, given: bytes = b"") -> bytes:
 
 def _git(folder: Path, *args: str) -> str:
     return _run(folder, *args).decode(errors="replace").strip()
+
+
+@contextlib.contextmanager
+def _reading(folder: Path, *args: str, given: Any = subprocess.DEVNULL) -> Iterator[subprocess.Popen]:
+    """A git whose answer is read as it comes, never collected; ended with the block."""
+    what = next((a for a in args if not a.startswith("-")), "")
+    try:
+        git = subprocess.Popen(limited(hardened_argv([*_SMALL, *args])), cwd=folder,
+                               env=hardened_env(folder, args, _CLEAN), stdin=given, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        raise CopyFailed(f"git_{what}_{type(exc).__name__}") from None
+    clock = threading.Timer(COPY_WAIT_S, git.kill)
+    clock.start()
+    try:
+        yield git
+        if given != subprocess.PIPE and git.wait() != 0:
+            raise CopyFailed(f"git_{what} rc={git.returncode}")
+    except OSError as exc:
+        raise CopyFailed(f"git_{what}_{type(exc).__name__}") from None
+    finally:
+        clock.cancel()
+        git.kill()
+        git.wait()
+        git.stdout.close()
+        if git.stdin is not None:
+            with contextlib.suppress(OSError):
+                git.stdin.close()
+
+
+def _fields(stream: Any) -> Iterator[bytes]:
+    """What stands between the NUL bytes."""
+    rest = b""
+    while piece := stream.read1(1 << 16):
+        *whole, rest = (rest + piece).split(b"\0")
+        yield from whole
 
 
 #: What a project's own ``.gitattributes`` can make of a file when it is laid out.
@@ -339,15 +399,16 @@ def _grown(folder: Path, tree: str, files: list[tuple[bytes, bytes, int]]) -> It
     project's attributes make larger: its line ends, its ``$Id$`` and its
     encoding, counted and not converted (that would take the memory that is to
     be saved). The attributes come from ``tree`` alone, as in ``make_copy``."""
-    asked = _run(folder, f"--attr-source={tree}", "check-attr", "-z", "--stdin", *_GROWS,
-                 given=b"".join(path + b"\0" for _sha, path, _size in files))
-    said = asked.split(b"\0")
-    args = ("cat-file", "--batch")
-    reader: subprocess.Popen | None = None
-    clock: threading.Timer | None = None
-    try:
-        for n, (sha, path, size) in enumerate(files):
-            row = said[n * 9:n * 9 + 9]
+    with (tempfile.TemporaryFile() as paths, contextlib.ExitStack() as later):
+        for _sha, path, _size in files:
+            paths.write(path + b"\0")
+        paths.seek(0)
+        asked = later.enter_context(
+            _reading(folder, f"--attr-source={tree}", "check-attr", "-z", "--stdin", *_GROWS, given=paths))
+        said = _fields(asked.stdout)
+        reader: subprocess.Popen | None = None
+        for sha, path, size in files:
+            row = list(islice(said, 9))
             if len(row) != 9 or row[0] != path:
                 raise CopyFailed("git_check-attr answer")
             eol, ident, encoding = (value.decode(errors="replace") for value in row[2::3])
@@ -357,10 +418,7 @@ def _grown(folder: Path, tree: str, files: list[tuple[bytes, bytes, int]]) -> It
             grown = size
             if lines or ids:
                 if reader is None:
-                    reader = subprocess.Popen(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
-                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                    clock = threading.Timer(COPY_WAIT_S, reader.kill)
-                    clock.start()
+                    reader = later.enter_context(_reading(folder, "cat-file", "--batch", given=subprocess.PIPE))
                 reader.stdin.write(sha + b"\n")
                 reader.stdin.flush()
                 if reader.stdout.readline().split() != [sha, b"blob", b"%d" % size]:
@@ -375,17 +433,6 @@ def _grown(folder: Path, tree: str, files: list[tuple[bytes, bytes, int]]) -> It
                     before = piece[-2:]
                 reader.stdout.read(1)
             yield size, _in_encoding(grown, encoding)
-    except OSError as exc:
-        raise CopyFailed(f"git_cat-file_{type(exc).__name__}") from None
-    finally:
-        if clock is not None:
-            clock.cancel()
-        if reader is not None:
-            reader.kill()
-            reader.wait()
-            reader.stdout.close()
-            with contextlib.suppress(OSError):
-                reader.stdin.close()
 
 
 def _blocks(size: int) -> int:
@@ -397,60 +444,52 @@ def measure(folder: Path, tree: str) -> None:
     each file as large as the project's attributes make it. Read from git's
     objects, name by name, and given up at the first one too many: nothing is
     written, and what is read stays small however much the tree stands for."""
-    args = ("ls-tree", "-r", "-t", "-l", "-z", "--full-tree", tree)
-    try:
-        listing = subprocess.Popen(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except OSError as exc:
-        raise CopyFailed(f"git_ls-tree_{type(exc).__name__}") from None
-    clock = threading.Timer(COPY_WAIT_S, listing.kill)
-    clock.start()
-    try:
-        entries = size = 0
-        files: list[tuple[bytes, bytes, int]] = []
-        attributes = False
-        rest = b""
-        while piece := listing.stdout.read1(1 << 16):
-            *lines, rest = (rest + piece).split(b"\0")
-            for line in lines:
-                about, _, path = line.partition(b"\t")
-                mode, kind, sha, said = about.split()
-                entries += 1
-                parts = path.split(b"/")
-                if entries > MAX_ENTRIES:
-                    raise TooBig("files", MAX_ENTRIES)
-                if len(parts) > MAX_DEPTH:
-                    raise TooBig("depth", MAX_DEPTH)
-                if len(parts[-1]) > MAX_NAME:
-                    raise TooBig("path", MAX_NAME)
-                if len(path) > MAX_PATH:
-                    raise TooBig("path", MAX_PATH)
-                if kind == b"blob" and not said.isdigit():
-                    raise CopyFailed("git_ls-tree object_missing")
-                own = int(said) if kind == b"blob" else 0
-                if own > MAX_FILE:
-                    raise TooBig("file", MAX_FILE)
-                size += _blocks(own)
-                attributes = attributes or parts[-1] == b".gitattributes"
-                if kind == b"blob" and mode != b"120000":
-                    files.append((sha, path, own))
-                if size > MAX_BYTES:
-                    raise TooBig("size", MAX_BYTES)
-            if len(rest) > 8192:  # one name without an end
+    with _reading(folder, "cat-file", "--batch-all-objects", "--unordered",
+                  "--batch-check=%(objecttype) %(objectsize)") as objects:
+        for line in objects.stdout:  # sizes only: a folder is read whole below
+            kind, _, said = line.partition(b" ")
+            if kind != b"blob" and int(said) > MAX_OBJECT:
+                raise TooBig("files", MAX_ENTRIES)
+    entries = size = attributes = 0
+    files: list[tuple[bytes, bytes, int]] = []
+    with _reading(folder, "ls-tree", "-r", "-t", "-l", "-z", "--full-tree", tree) as listing:
+        for line in _fields(listing.stdout):
+            about, _, path = line.partition(b"\t")
+            mode, kind, sha, said = about.split()
+            entries += 1
+            parts = path.split(b"/")
+            if entries > MAX_ENTRIES:
+                raise TooBig("files", MAX_ENTRIES)
+            if len(parts) > MAX_DEPTH:
+                raise TooBig("depth", MAX_DEPTH)
+            if len(parts[-1]) > MAX_NAME:
                 raise TooBig("path", MAX_NAME)
-        if listing.wait() != 0:
-            raise CopyFailed(f"git_ls-tree rc={listing.returncode}")
-    finally:
-        clock.cancel()
-        listing.kill()
-        listing.wait()
-        listing.stdout.close()
-    for own, laid_out in _grown(folder, tree, files) if attributes else ():
-        if laid_out > MAX_FILE:
-            raise TooBig("file", MAX_FILE)
-        size += _blocks(laid_out) - _blocks(own)
-        if size > MAX_BYTES:
-            raise TooBig("size", MAX_BYTES)
+            if len(path) > MAX_PATH:
+                raise TooBig("path", MAX_PATH)
+            if kind == b"blob" and not said.isdigit():
+                raise CopyFailed("git_ls-tree object_missing")
+            own = int(said) if kind == b"blob" else 0
+            if own > MAX_FILE:
+                raise TooBig("file", MAX_FILE)
+            if mode == b"120000" and own > MAX_LINK:
+                raise TooBig("path", MAX_LINK)
+            size += _blocks(own)
+            if size > MAX_BYTES:
+                raise TooBig("size", MAX_BYTES)
+            attributes += own if parts[-1] == b".gitattributes" else 0
+            if attributes > MAX_ATTRIBUTES:
+                raise TooBig("attributes", MAX_ATTRIBUTES)
+            if kind == b"blob" and mode != b"120000":
+                files.append((sha, path, own))
+    if not attributes:
+        return
+    with contextlib.closing(_grown(folder, tree, files)) as grown:  # its gits end with it
+        for own, laid_out in grown:
+            if laid_out > MAX_FILE:
+                raise TooBig("file", MAX_FILE)
+            size += _blocks(laid_out) - _blocks(own)
+            if size > MAX_BYTES:
+                raise TooBig("size", MAX_BYTES)
 
 
 def _git_works_in(folder: Path, proc: Path = Path("/proc")) -> bool:
@@ -559,7 +598,7 @@ class Bases:
         def look() -> bool:
             args, base = ("pack-objects", "--quiet", "--revs", "--stdout"), self.folder(repo_id)
             try:
-                return subprocess.run(hardened_argv(args), cwd=base, env=hardened_env(base, args, _CLEAN),
+                return subprocess.run(limited(hardened_argv([*_SMALL, *args])), cwd=base, env=hardened_env(base, args, _CLEAN),
                                       input=f"{kept_as(branch)}\n".encode(), stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, timeout=COPY_WAIT_S).returncode == 0
             except (OSError, subprocess.TimeoutExpired):

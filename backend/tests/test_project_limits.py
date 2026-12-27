@@ -10,6 +10,7 @@ import asyncio
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -162,6 +163,88 @@ async def test_files_that_grow_when_laid_out_count_as_they_will_be(rig, monkeypa
         third = await rig.place()
         await rig.manager.projects.bring(third)
         assert (await _asks(rig, third))["tooBig"]["what"] == "file" and _nothing_left(rig, third)
+
+
+# ── what git would take whole into memory ────────────────────────────────
+
+
+@pytest.mark.parametrize("how", ["one", "nested", "links"])
+async def test_attributes_beyond_a_megabyte_are_refused_before_git_reads_them(rig, monkeypatch, how):
+    """git holds every ``.gitattributes`` on the way to a file, 20 to 30 times its size."""
+    assert project_base.MAX_ATTRIBUTES == 1 << 20
+    monkeypatch.setattr(project_base, "MAX_ATTRIBUTES", 2900)
+    monkeypatch.setattr(project_base, "_grown", lambda *a: pytest.fail("git was asked for the attributes"))
+    size = 2901 if how == "one" else 970
+    own = ("120000" if how == "links" else "100644", "blob", _blob(rig, b"a a\n" * (size // 4) + b"#" * (size % 4)), b".gitattributes")
+    tree = _tree(rig, own)
+    for _ in range(0 if how == "one" else 2):
+        tree = _tree(rig, own, ("040000", "tree", tree, b"d"))
+    assert _too_big(rig, tree) == ("attributes", 2900)
+    monkeypatch.undo()
+    project_base.measure(_bare(rig), tree)
+
+
+async def test_a_link_longer_than_any_path_is_refused(rig):
+    def link(size):
+        return _tree(rig, ("120000", "blob", _blob(rig, b"x" * size), b"l"))
+
+    project_base.measure(_bare(rig), link(project_base.MAX_LINK))
+    assert _too_big(rig, link(project_base.MAX_LINK + 1)) == ("path", project_base.MAX_LINK)
+
+
+async def test_one_folder_too_large_to_read_is_refused_before_it_is_read(rig, monkeypatch):
+    assert project_base.MAX_OBJECT >= project_base.MAX_ENTRIES * (project_base.MAX_NAME + 28)
+    tree = _tree(rig, *[("100644", "blob", _blob(rig), b"%04d" % i) for i in range(100)])  # 100 * 32 bytes
+    monkeypatch.setattr(project_base, "MAX_OBJECT", 3200)
+    project_base.measure(_bare(rig), tree)
+    monkeypatch.setattr(project_base, "MAX_OBJECT", 3199)
+    assert _too_big(rig, tree) == ("files", project_base.MAX_ENTRIES)
+
+
+async def test_words_of_attributes_are_not_piled_up(rig, monkeypatch):
+    """A long value comes back for each file: read one at a time, never kept."""
+    monkeypatch.setattr(project_base, "_run", lambda *a, **k: pytest.fail("the answer was collected"))
+    value = b"x" * 1500
+    tree = _tree(rig, ("100644", "blob", _blob(rig, b"* working-tree-encoding=" + value + b" eol=" + value[:400] + b"\n"),
+                       b".gitattributes"), *[("100644", "blob", _blob(rig, b"y" * 1000), b"%03d" % i) for i in range(300)])
+    monkeypatch.setattr(project_base, "MAX_BYTES", 302 * 8192)
+    project_base.measure(_bare(rig), tree)
+    monkeypatch.setattr(project_base, "MAX_BYTES", 302 * 8192 - 1)
+    assert _too_big(rig, tree)[0] == "size"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="macOS does not limit the memory of a process")
+async def test_every_git_has_a_ceiling_for_its_memory():
+    def takes(size):
+        return subprocess.run(project_base.limited([sys.executable, "-c", f"bytearray({size})"]), capture_output=True).returncode
+
+    assert takes(1 << 20) == 0 and takes(project_base.GIT_MEMORY + 1) != 0
+
+
+async def test_and_none_goes_without(rig, monkeypatch):
+    import asyncio as aio
+
+    seen = []
+    real_popen, real_exec = subprocess.Popen, aio.create_subprocess_exec
+
+    class Popen(real_popen):
+        def __init__(self, argv, *a, **k):
+            seen.append(list(argv))
+            super().__init__(argv, *a, **k)
+
+    async def spawned(*argv, **k):
+        seen.append(list(argv))
+        return await real_exec(*argv, **k)
+
+    pid = await rig.place()
+    rig.hub.said[NAME]  # everything of GitHub's side is made
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    monkeypatch.setattr(aio, "create_subprocess_exec", spawned)
+    await rig.manager.projects.bring(pid)
+    await rig.manager.projects.bases.sound(rig.repo.id, "main")
+    assert (await row(pid)).copy_state == "ready"
+    work = [a for a in seen if {"fetch", "reset", "ls-tree", "cat-file", "rev-parse", "show", "pack-objects"} & set(a)]
+    assert len(work) >= 8 and all(a[:2] == ["sh", "-c"] and "ulimit -v" in a[2] for a in work), work
 
 
 async def test_a_project_with_encodings_and_line_ends_is_laid_out_as_its_authors_want(rig):

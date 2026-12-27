@@ -6,6 +6,7 @@ and Review-Handoff.
 """
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import logging
@@ -93,9 +94,11 @@ class GitService:
             raise RuntimeError(f"Git command failed: {' '.join(args)} → {err}")
         return stdout
 
-    async def run(self, *args: str, cwd: str | None = None, timeout: float | None = None) -> tuple[int, str, str]:
+    async def run(self, *args: str, cwd: str | None = None, timeout: float | None = None,
+                  wrap: Callable[[list[str]], list[str]] | None = None) -> tuple[int, str, str]:
         """The same, with its exit code, stdout and stderr as they are.
-        ``timeout``: ended after so many seconds (``TimeoutError``)."""
+        ``timeout``: ended after so many seconds (``TimeoutError``). ``wrap``:
+        the last word on the hardened command (a ceiling for its memory)."""
         await self._ensure_git_auth()
         env = None
         if self._token:
@@ -111,7 +114,7 @@ class GitService:
             if argv[0] == "git":
                 argv = hardened_argv(argv[1:])
         proc = await asyncio.create_subprocess_exec(
-            *argv,
+            *(wrap(argv) if wrap is not None else argv),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=cwd,
