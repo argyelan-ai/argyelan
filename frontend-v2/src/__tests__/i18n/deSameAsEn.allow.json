@@ -84,6 +84,7 @@
     "common.effortLevel.max",
     "common.effortLevel.minimal",
     "common.effortLevel.ultracode",
+    "conversation.context.part.skills",
     "conversation.dictation.recogniser.elevenlabs",
     "conversation.question.optional",
     "conversation.result.kind.pdf",
