@@ -409,7 +409,7 @@ async def test_backend_shutdown_closes_every_screen(rig):
 
 # ── taking over (ADR-122 §5) ────────────────────────────────────────────
 
-MARKER = "Zebrafink-Grün-7731"
+MARKER = "Zebrafink-Grün-7731"  # lang-de-ok
 
 
 async def _live(rig, ws) -> "object":
@@ -474,7 +474,7 @@ async def test_take_type_and_give_back_through_the_socket(rig):
     await two.state("live")
     await _take(rig, ws, helper)
     assert (await _control(two, "other"))["control"] == "other"
-    text = "Grüße 🦊 " + MARKER
+    text = "Grüße 🦊 " + MARKER  # lang-de-ok
     ws.send(json.dumps({"type": "text", "text": text}))
     ws.send('{"type":"key","key":"Enter","mods":[]}')
     two.send('{"type":"text","text":"from the other one"}')

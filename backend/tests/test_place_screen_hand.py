@@ -29,7 +29,7 @@ from tests.test_place_screen_keeper import (
     keeper_mod,
 )
 
-MARKER = "Zebrafink-Grün-7731"
+MARKER = "Zebrafink-Grün-7731"  # lang-de-ok
 
 
 class Screen:
@@ -231,7 +231,7 @@ async def test_shares_of_the_picture_become_page_pixels_below_the_bars(rig):
 
 async def test_text_goes_in_whole_with_umlauts_and_emoji(rig):
     await rig.ask({"op": "take"})
-    text = "Grüße aus Zürich 🦊 " + MARKER
+    text = "Grüße aus Zürich 🦊 " + MARKER  # lang-de-ok
     assert await rig.put({"type": "text", "text": text}) == {"type": "input", "ok": True}
     assert [m["params"] for m in rig.sent("Input.insertText")] == [{"text": text}]
     assert (await rig.put({"type": "text", "text": "x" * 4001}))["reason"] == "bad_input"
@@ -328,12 +328,12 @@ async def test_a_dialog_the_agent_left_open_is_answered_after_the_cut(rig):
     await asyncio.sleep(0.02)
     await rig.ask({"op": "take"})
     assert a.client.closed
-    await rig.put({"type": "text", "text": "Jürg"})
+    await rig.put({"type": "text", "text": "Jürg"})  # lang-de-ok
     await rig.put({"type": "key", "key": "Backspace", "mods": []})
     await rig.put({"type": "text", "text": "g 🦊"})
     await rig.put({"type": "key", "key": "Enter", "mods": []})
     (answer,) = rig.sent("Page.handleJavaScriptDialog")
-    assert answer["params"] == {"accept": True, "promptText": "Jürg 🦊"} and answer["sessionId"] == watch
+    assert answer["params"] == {"accept": True, "promptText": "Jürg 🦊"} and answer["sessionId"] == watch  # lang-de-ok
     assert not rig.sent("Input.insertText"), "nothing went into the page behind the dialog"
     hand = rig.control.hand.client.root
     assert not [m for m in rig.sent("Page.enable") if m.get("sessionId") == hand], \
@@ -545,7 +545,7 @@ async def test_mc_takes_over_types_and_gives_back_through_the_helper(helper_on_k
     try:
         states = await _frames(proc, lambda m: any(s.get("type") == "state" for s in m))
         assert next(s for s in states if s["type"] == "state")["control"] == "person"
-        text = "Grüße 🦊 " + MARKER
+        text = "Grüße 🦊 " + MARKER  # lang-de-ok
         proc.stdin.write(json.dumps({"op": "input", "event": {"type": "text", "text": text}},
                                     ensure_ascii=False).encode() + b"\n")
         # a watcher's stdin can neither give back nor take: only input passes

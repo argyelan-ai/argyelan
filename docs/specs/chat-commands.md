@@ -470,8 +470,8 @@ Backend: `backend/app/routers/chat_computer.py`, `backend/app/services/place_scr
 - **Taking over, client → server** (only a person who may write in the chat; a viewer gets `not_allowed`):
   - `{"type": "take"}` — the agent is cut off the browser, and only once that is confirmed `control` says `"you"`.
     With no browser running it starts one (`starting` first).
-  - `{"type": "done"}` — input shut, the agent's again, then the person's message "I'm done in the browser." /
-    "Ich bin fertig im Browser." (their UI language) goes into the chat as every message does, so the agent goes on.
+  - `{"type": "done"}` — input shut, the agent's again, then the person's message "I'm done in the browser." (in
+    their UI language) goes into the chat as every message does, so the agent goes on.
     Once, also when sent twice or when the line drops in the middle.
   - `{"type": "mouse", "kind": "move" | "down" | "up" | "wheel", "x": 0..1, "y": 0..1, "button": "left" | "middle" |
     "right", "clicks": 1..3, "dx": <n>, "dy": <n>}` — shares of the picture; `button` and `clicks` only with `down`

@@ -16,7 +16,7 @@ from app.services import place_control
 from app.services.place_control import Control, NotTaken
 
 ME, YOU = str(uuid.uuid4()), str(uuid.uuid4())
-MARKER = "Zebrafink-Grün-7731"
+MARKER = "Zebrafink-Grün-7731"  # lang-de-ok
 
 
 class FakeKeeper:
@@ -218,7 +218,7 @@ async def test_done_shuts_input_opens_the_door_and_tells_the_agent_once(world, c
     await control.take(world.place, world.chat, ME)
     await control.done(world.place, ME)
     assert world.keeper.order == ["door_open person_input=True", "message"]
-    assert list(world.said.values()) == ["Ich bin fertig im Browser."], "in the person's language"
+    assert list(world.said.values()) == ["Ich bin fertig im Browser."], "in the person's language"  # lang-de-ok
     assert await _record(world) is None and control.view(world.place, ME, "agent") == "agent"
     assert control.input(world.place, ME, {"type": "text", "text": "x"}) == "not_allowed"
     await control.done(world.place, ME)
@@ -263,7 +263,7 @@ async def test_a_line_that_drops_during_done_still_gives_back_at_once(world, con
     done.cancel()  # the socket that asked went away
     world.keeper.hold_done.set()
     await asyncio.sleep(0.05)
-    assert list(world.said.values()) == ["Ich bin fertig im Browser."] and await _record(world) is None
+    assert list(world.said.values()) == ["Ich bin fertig im Browser."] and await _record(world) is None  # lang-de-ok
 
 
 async def test_a_message_that_did_not_go_out_goes_again_with_the_same_id(world, control):
@@ -314,7 +314,7 @@ async def test_after_a_backend_restart_control_goes_on_from_redis(world, control
     assert again.view(world.place, ME, "person") == "you"
     assert again.input(world.place, ME, {"type": "text", "text": "x"}) is None
     await again.done(world.place, ME)
-    assert list(world.said.values()) == ["Ich bin fertig im Browser."]
+    assert list(world.said.values()) == ["Ich bin fertig im Browser."]  # lang-de-ok
 
 
 async def test_a_keeper_that_started_again_ends_control_and_the_agent_hears_it(world, control):
