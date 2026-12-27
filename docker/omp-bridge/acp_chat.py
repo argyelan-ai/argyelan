@@ -2722,7 +2722,7 @@ class ChatSession:
     def _unload_session(self) -> None:
         """The agent forgets everything of this session that is not in its
         record. It is opened again when the turn has been said to be over
-        (`_work`). A Stop takes 45 ms longer for both (measured)."""
+        (`_work`). A Stop takes 45 to 70 ms longer for both (measured)."""
         client, sid = self._client, self._session_id
         try:
             if getattr(client, "can_close", False) is not True:
