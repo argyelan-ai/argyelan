@@ -85,21 +85,31 @@ function useEscCloses(open: boolean, onClose: () => void) {
 }
 
 /** Focus goes back to where it came from (the ⋯ menu's button, the screen
- *  card), else to the message field. */
-function useFocusReturn(open: boolean) {
+ *  card); when that is gone, to the message field, and on a touch screen to
+ *  the chat's ⋯ (the field would raise the keyboard).
+ *  The cleanup runs before React takes the panel out of the page: the button
+ *  that closed it still holds the focus there, so "inside what closes" counts
+ *  as nowhere. */
+export function useFocusReturn(open: boolean, root: React.RefObject<HTMLElement | null>) {
   const from = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!open) return;
     from.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const box = root.current;
     return () => {
       const back = from.current;
       from.current = null;
-      // Only when the focus was inside what closes, or nowhere.
       const active = document.activeElement;
-      if (active && active !== document.body && active.isConnected) return;
-      if (back?.isConnected && !back.closest("[data-computer-panel]")) back.focus();
-      else document.querySelector<HTMLTextAreaElement>('[data-testid="composer-dropzone"] textarea')?.focus();
+      const nowhere = !active || active === document.body || !active.isConnected || !!box?.contains(active);
+      if (!nowhere) return;
+      if (back && back !== document.body && back.isConnected && !box?.contains(back) && !back.closest("[data-computer-panel]")) return back.focus();
+      const touch = window.matchMedia?.("(pointer: coarse)").matches === true;
+      const next = touch
+        ? document.querySelector<HTMLElement>('[data-testid="chat-header-more"]')
+        : document.querySelector<HTMLElement>("[data-conversation] [data-composer] textarea");
+      next?.focus();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening; the box is the one that was open
   }, [open]);
 }
 
@@ -236,7 +246,7 @@ function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = 
 
   useSidebarYield();
   useEscCloses(!fullscreen, close);
-  useFocusReturn(true);
+  useFocusReturn(true, ref);
   useEffect(() => {
     if (win.tab !== "screen") setFullscreen(false);
   }, [win.tab]);
@@ -347,11 +357,12 @@ export function ComputerScreenStrip({ chatId, place, running, isAdmin }: { chatI
   const win = useComputerWindow(chatId);
   const shown = phone && !!place && win?.tab === "screen";
   const close = useCallback(() => closeComputer(), []);
+  const box = useRef<HTMLDivElement>(null);
   useEscCloses(shown, close);
-  useFocusReturn(shown);
+  useFocusReturn(shown, box);
   if (!shown || !place) return null;
   return (
-    <div data-computer-panel data-esc-open data-testid="computer-strip" role="region" aria-label={t("computer.title")} className="shrink-0 hairline-b">
+    <div ref={box} data-computer-panel data-esc-open data-testid="computer-strip" role="region" aria-label={t("computer.title")} className="shrink-0 hairline-b">
       <ScreenView
         chatId={chatId}
         active

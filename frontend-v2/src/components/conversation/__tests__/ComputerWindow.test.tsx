@@ -240,7 +240,7 @@ describe("the computer panel beside the chat", () => {
     const { rerender } = renderWindow();
     const panel = await screen.findByRole("complementary", { name: en.conversation.computer.title });
     expect(within(panel).queryByRole("tab", { name: en.conversation.computer.result })).toBeNull();
-    act(() => openResult("c1", "/workspace/files/site/index.html"));
+    act(() => openResult("c1", "site/index.html"));
     rerender();
     const tab = await within(panel).findByRole("tab", { name: en.conversation.computer.result });
     expect(tab).toHaveAttribute("aria-selected", "true");
@@ -252,7 +252,7 @@ describe("the computer panel beside the chat", () => {
   });
 
   it("the Result tab in German", async () => {
-    openResult("c1", "/workspace/files/a.svg");
+    openResult("c1", "a.svg");
     renderWindow({}, "de");
     const panel = await screen.findByRole("complementary", { name: de.conversation.computer.title });
     expect(within(panel).getByRole("tab", { name: de.conversation.computer.result })).toHaveAttribute("aria-selected", "true");
@@ -331,6 +331,27 @@ describe("on a phone", () => {
     const picture = await screen.findByTestId("screen-picture");
     // jsdom drops container units; the browser run checks the drawn size.
     expect(picture).toHaveAttribute("data-fit", "30cqh");
+  });
+
+  it("closing the picture gives the focus to the chat's ⋯, never to nowhere (no keyboard popping up)", async () => {
+    setPhone(true);
+    const media = window.matchMedia;
+    Object.defineProperty(window, "matchMedia", { configurable: true, writable: true, value: (q: string) => ({ ...media(q), matches: q.includes("max-width") || q.includes("coarse") }) });
+    drawn.live = true;
+    openComputer("c1", "screen");
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <button type="button" data-testid="chat-header-more">more</button>
+        <div data-conversation><div data-composer><textarea aria-label="field" /></div></div>
+        <ComputerScreenStrip chatId="c1" place={place()} running isAdmin />
+      </NextIntlClientProvider>,
+    );
+    const strip = await screen.findByRole("region", { name: en.conversation.computer.title });
+    const close = within(strip).getByTestId("computer-close");
+    close.focus();
+    await userEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("region", { name: en.conversation.computer.title })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByTestId("chat-header-more"));
   });
 
   it("Files and Console stay a sheet", async () => {
