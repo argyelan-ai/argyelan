@@ -586,14 +586,16 @@ does not answer it is what GitHub last said; **503** `projects_unreachable` when
 `"project": {"id", "branch"}` beside the other fields. **409** `project_unknown`, `branch_unknown`, `no_computer` (this
 chat would get no computer of its own), **404** `projects_off`: no chat is made then. Asked again with the same `id` it is
 the same chat with the same copy. The copy is made at once; until it is there no turn starts and what is sent waits with
-MC (`"place": {"status": "waiting", "reason": "project_fetching" | "project_unreachable"}`), then goes out by itself.
+MC (`"place": {"status": "waiting", "reason": "project_fetching" | "project_unreachable" | "project_too_big"}`), then goes out by itself.
 
 ### `PUT /project`
 
-`{"project": {"id", "branch"}}` or `{"project": null}`: another project, or none after all. Only while there is no copy.
+`{"project": {"id", "branch"}}` or `{"project": null}`: another project, or none after all. Only while there is no copy;
+also when there was one and its folder is gone.
 
 - **200** `{}`. With `null` the chat is one without a project from then on, and what waits goes out.
 - **409** `copy_exists`, `no_project`, `project_unknown`, `branch_unknown`; `agent_busy`: the copy is being made right now.
+  With `null` in a chat that has worked, its computer is made anew: `turn_running`, `install_running`, `place_deferred`.
 
 ### `POST /project/fetch`
 

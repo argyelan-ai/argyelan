@@ -25,8 +25,8 @@ from app.utils import utcnow
 PLACE_STATES = ("off", "starting", "on", "paused", "failed")
 STATE_CHECK = "state IN (" + ", ".join(f"'{state}'" for state in PLACE_STATES) + ")"
 
-#: The copy of the chat's project. ``unreachable``: there is none, GitHub did
-#: not answer, and no turn starts without one. NULL: no project.
+#: The copy of the chat's project. ``unreachable``: there is none (why:
+#: ``copy_reason``), and no turn starts without one. NULL: no project.
 COPY_CHECK = "copy_state IS NULL OR copy_state IN ('fetching', 'ready', 'unreachable')"
 #: The newest try to send what changed in the copy; NULL: none.
 PROPOSAL_CHECK = "proposal_state IS NULL OR proposal_state IN ('sending', 'sent', 'held', 'failed')"
@@ -78,6 +78,8 @@ class ChatPlace(SQLModel, table=True):
     base_sha: str | None = Field(default=None, max_length=64)
     base_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     copy_state: str | None = Field(default=None, max_length=20)
+    #: Why it is ``unreachable``, as a code (``project_copy``).
+    copy_reason: str | None = Field(default=None, max_length=60)
     #: The copy is whole and the agent's own from here on: MC never writes
     #: into it again.
     copied_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))

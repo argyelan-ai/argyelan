@@ -20,6 +20,8 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass
@@ -37,6 +39,19 @@ logger = logging.getLogger("mc.projects")
 _NAME = re.compile(r"[\w-][\w.-]*/[\w.-]+", re.ASCII)
 #: What GitHub says a repository takes, with its whole history (kilobytes).
 MAX_KB = 2 * 1024 * 1024
+#: What a project may be once it is laid out. Measured: the largest one at hand
+#: is 379 MB in 7307 files and folders, 6 deep; the deepest is 11 deep with
+#: paths of 200 bytes. All of it lies on the host's disk, through Docker's file
+#: sharing: a few packed kilobytes can be terabytes there, and a very deep tree
+#: is more than some file systems and tools take. Copying writes about 60 MB/s.
+MAX_BYTES = 1024 ** 3
+MAX_ENTRIES = 40_000  # files, links and folders together
+MAX_DEPTH = 40  # parts of a path
+MAX_PATH = 800  # bytes; macOS ends at 1024, the place's own folder included
+MAX_NAME = 255  # bytes, on every file system
+MAX_FILE = 128 * 1024 ** 2  # GitHub itself takes 100 MiB
+#: What every file and folder takes at least.
+_BLOCK = 4096
 #: Branches shown per project, the main one always among them.
 MAX_BRANCHES = 20
 #: Branches looked at: GitHub sorts branches by name only, MC by date.
@@ -47,6 +62,9 @@ FETCH_WAIT_S = 600.0
 COPY_WAIT_S = 300
 #: How long GitHub's answer for the list is new enough not to ask again.
 FRESH_S = 60
+#: A lock file of git's in a base this old is nobody's: whatever git MC runs
+#: there has been ended by then.
+LOCK_LEFT_S = FETCH_WAIT_S + 60
 
 
 class Unreachable(Exception):
@@ -63,6 +81,15 @@ class CopyFailed(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class TooBig(Exception):
+    """More than MC lays out. ``what``: ``size`` or ``file`` (bytes), ``files``,
+    ``depth``, ``path`` (bytes); ``most``: the limit."""
+
+    def __init__(self, what: str, most: int) -> None:
+        super().__init__(f"{what} over {most}")
+        self.what, self.most = what, most
 
 
 @dataclass(frozen=True)
@@ -166,13 +193,11 @@ class Github:
 
     async def fetch(self, full_name: str, base: Path, branch: str) -> None:
         """The newest commit of ``branch`` into ``base``, nothing else."""
-        # Another process may have ended in the middle: the caller holds the
-        # repository's lock, so a lock file of git's here is nobody's.
-        for left in [*base.glob("*.lock"), *base.glob("refs/**/*.lock")]:
-            left.unlink(missing_ok=True)
         try:
             code, _out, err = await self._git.run(
-                "git", "fetch", "--quiet", "--depth", "1", "--no-tags", "--no-recurse-submodules",
+                # git's own tidying stays inside this call and this lock
+                "git", "-c", "gc.autoDetach=false", "-c", "maintenance.autoDetach=false",
+                "fetch", "--quiet", "--depth", "1", "--no-tags", "--no-recurse-submodules",
                 "--no-write-fetch-head", address(full_name), f"+refs/heads/{branch}:{kept_as(branch)}",
                 cwd=str(base), timeout=FETCH_WAIT_S)
         except (OSError, TimeoutError) as exc:
@@ -289,17 +314,97 @@ def _git(folder: Path, *args: str) -> str:
     return done.stdout.decode(errors="replace").strip()
 
 
+def measure(folder: Path, tree: str) -> None:
+    """Raises :class:`TooBig` when ``tree`` would lay out more than MC allows.
+    Read from git's objects, name by name, and given up at the first one too
+    many: nothing is written, and what is read stays small however much the
+    tree stands for."""
+    args = ("ls-tree", "-r", "-t", "-l", "-z", "--full-tree", tree)
+    try:
+        listing = subprocess.Popen(hardened_argv(args), cwd=folder, env=hardened_env(folder, args, _CLEAN),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        raise CopyFailed(f"git_ls-tree_{type(exc).__name__}") from None
+    clock = threading.Timer(COPY_WAIT_S, listing.kill)
+    clock.start()
+    try:
+        entries = size = 0
+        rest = b""
+        while piece := listing.stdout.read1(1 << 16):
+            *lines, rest = (rest + piece).split(b"\0")
+            for line in lines:
+                about, _, path = line.partition(b"\t")
+                _mode, kind, _sha, said = about.split()
+                entries += 1
+                parts = path.split(b"/")
+                if entries > MAX_ENTRIES:
+                    raise TooBig("files", MAX_ENTRIES)
+                if len(parts) > MAX_DEPTH:
+                    raise TooBig("depth", MAX_DEPTH)
+                if len(parts[-1]) > MAX_NAME:
+                    raise TooBig("path", MAX_NAME)
+                if len(path) > MAX_PATH:
+                    raise TooBig("path", MAX_PATH)
+                if kind == b"blob" and not said.isdigit():
+                    raise CopyFailed("git_ls-tree object_missing")
+                own = int(said) if kind == b"blob" else 0
+                if own > MAX_FILE:
+                    raise TooBig("file", MAX_FILE)
+                size += max(1, -(-own // _BLOCK)) * _BLOCK
+                if size > MAX_BYTES:
+                    raise TooBig("size", MAX_BYTES)
+            if len(rest) > 8192:  # one name without an end
+                raise TooBig("path", MAX_NAME)
+        if listing.wait() != 0:
+            raise CopyFailed(f"git_ls-tree rc={listing.returncode}")
+    finally:
+        clock.cancel()
+        listing.kill()
+        listing.wait()
+        listing.stdout.close()
+
+
+def _git_works_in(folder: Path, proc: Path = Path("/proc")) -> bool:
+    """A git process this container can see has ``folder`` as its own."""
+    for one in proc.glob("[0-9]*"):
+        try:
+            if (one / "comm").read_text().startswith("git") and os.path.samefile(one / "cwd", folder):
+                return True
+        except OSError:
+            continue  # it has ended, or is not ours to look at
+    return False
+
+
+def clear_locks(base: Path) -> None:
+    """The lock files an ended git left in ``base``: they would keep every
+    later fetch out for good. Only old ones, and only while no git works there;
+    the caller holds the repository's lock."""
+    found = [*base.glob("*.lock"), *base.glob("refs/**/*.lock"), *base.glob("objects/*.lock"),
+             *base.glob("objects/info/**/*.lock")]
+    if not found or _git_works_in(base):
+        return
+    for left in found:
+        try:
+            if time.time() - os.lstat(left).st_mtime > LOCK_LEFT_S:
+                left.unlink()
+                logger.warning("project_base_lock_removed base=%s name=%s", base.name, left.name)
+        except FileNotFoundError:
+            pass
+
+
 def make_copy(base: Path, full_name: str, branch: str, into: Path) -> tuple[str, datetime | None]:
     """``branch`` as the base holds it, checked out in the new folder ``into``:
     a repository of its own that names GitHub as its origin and carries neither
     a key nor a trace of the base. Returns its commit and that commit's date.
-    Submodules are not followed. Raises :class:`CopyFailed`."""
+    Submodules are not followed. Raises :class:`CopyFailed`, and
+    :class:`TooBig` before anything is laid out."""
     origin = f"refs/remotes/origin/{branch}"
     into.mkdir(mode=0o755)
     _git(into, "init", "--quiet", "--template=")
     _git(into, "fetch", "--quiet", "--depth", "1", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
          str(base), f"+{kept_as(branch)}:{origin}")
     sha = _git(into, "rev-parse", "--verify", f"{origin}^{{commit}}")
+    measure(into, sha)
     # Names of branches come from outside: they only ever stand inside a ref.
     _git(into, "update-ref", f"refs/heads/{branch}", sha)
     _git(into, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
@@ -324,14 +429,16 @@ class Bases:
 
     async def refresh(self, repo: Repo, branch: str, *, heard: Callable[[Said], Awaitable[None]]) -> None:
         """The newest state of ``branch``. ``heard``: what GitHub says of the
-        project, told before anything is fetched."""
+        project, told before anything is fetched. Raises :class:`Unreachable`
+        and :class:`TooBig`."""
         said = (await self.github.look([repo.full_name], wait=LIST_WAIT_S * 2))[repo.full_name]
         if said is None:
             raise Unreachable("not_on_github")
         await heard(said)
         if said.kb > MAX_KB:
-            raise Unreachable(f"too_large kb={said.kb}")
+            raise TooBig("size", MAX_KB * 1024)
         base = self.folder(repo.id)
+        await asyncio.to_thread(clear_locks, base)
         await asyncio.to_thread(self._make, base)
         await self.github.fetch(repo.full_name, base, branch)
 
@@ -352,6 +459,20 @@ class Bases:
                 return bool(_git(base, "rev-parse", "--verify", f"{kept_as(branch)}^{{commit}}"))
             except CopyFailed:
                 return False
+
+        return await asyncio.to_thread(look)
+
+    async def sound(self, repo_id: uuid.UUID, branch: str) -> bool:
+        """Can everything of ``branch`` be read from the base? As a copy reads
+        it, but written nowhere."""
+        def look() -> bool:
+            args, base = ("pack-objects", "--quiet", "--revs", "--stdout"), self.folder(repo_id)
+            try:
+                return subprocess.run(hardened_argv(args), cwd=base, env=hardened_env(base, args, _CLEAN),
+                                      input=f"{kept_as(branch)}\n".encode(), stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, timeout=COPY_WAIT_S).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                return base.is_dir()  # not known: it stays
 
         return await asyncio.to_thread(look)
 

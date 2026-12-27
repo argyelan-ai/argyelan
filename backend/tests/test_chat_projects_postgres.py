@@ -103,8 +103,3 @@ async def test_two_processes_and_a_start_make_one_copy(tmp_path, monkeypatch):
     assert (folder / "work/project/README.md").read_text() == "one" and not list(folder.glob("project-part-*"))
     assert (await managers[0][0].ensure_on(pid)).status == "ready"
     await redis.aclose()
-    # git asked for MC's key over the app's own engine: its connections belong
-    # to this test's loop, and the next test must not find them in the pool.
-    from app.database import engine
-
-    await engine.dispose()

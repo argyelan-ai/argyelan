@@ -289,18 +289,6 @@ async def test_a_copy_its_agent_removed_is_made_anew(rig):
     assert (await rig.manager.ensure_on(pid)).status == "ready" and (rig.copy(pid) / "README.md").exists()
 
 
-async def test_a_link_in_the_place_of_the_copy_is_refused(rig, tmp_path):
-    pid = await _ready(rig)
-    shutil.rmtree(rig.copy(pid))
-    (tmp_path / "elsewhere").mkdir()
-    os.symlink(tmp_path / "elsewhere", rig.copy(pid))
-    assert (await rig.manager.ensure_on(pid)) == places.Outcome("failed", "folder_not_real")
-    await rig.manager.projects.round()
-    await rig.manager.projects.settled()
-    assert rig.copy(pid).is_symlink() and not list((tmp_path / "elsewhere").iterdir())
-    assert not {"run", "start"} & {c[0] for c in rig.docker.calls}
-
-
 async def test_a_full_disk_copies_nothing_and_goes_on_later(rig):
     rig.manager._disk = lambda _path: place_disk.HOST_LOW
     pid = await rig.place()

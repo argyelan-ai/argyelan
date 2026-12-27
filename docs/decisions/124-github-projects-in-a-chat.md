@@ -30,7 +30,13 @@ the result back with one tap.
    The copy grows beside the working folder, is moved there whole and only then
    written down (`copied_at`). From then on MC never writes into it. Without a
    copy the place does not start, and the chat's messages wait with MC. If the
-   agent removes the whole folder, a fresh copy is made at the next start.
+   agent removes the whole folder or puts a link or a file in its place, a fresh
+   copy is made at the next start; what lay there is set aside, never followed
+   and never deleted.
+   Before anything is laid out the project is measured from git's objects and
+   refused over fixed limits (`project_base.py`: 1 GiB, 40,000 files and
+   folders, 40 deep, paths of 800 bytes, 128 MiB for one file). GitHub's own
+   number is the packed size and says little: 88 KB became 1 GB.
 4. **[T]** What the place wrote is hostile (ADR-121 §7). MC never runs git inside
    the copy once the agent has it. It reads the folder with a git directory and
    an index of its own, with no system or user configuration.
@@ -97,6 +103,8 @@ existing repositories page. Limits are constants, changed by a measured PR.
 - MC parses hostile folders.
 - A false alarm of the check can only be cleared by changing the line.
 - Private code can still leave through the internet (ADR-121 §4).
+- A project over the limits cannot be worked on. The limits hold for what MC
+  lays out, not for what an agent writes later.
 - The copy has no history: `git log` in it shows one commit.
 
 ## References

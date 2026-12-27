@@ -9,7 +9,7 @@ import yaml
 
 from tests.test_places_migration_0246 import REPO_ROOT, _alembic
 
-COLUMNS = ("repo_id", "project_name", "project_branch", "base_sha", "base_at", "copy_state", "copied_at", "from_chat_id",
+COLUMNS = ("repo_id", "project_name", "project_branch", "base_sha", "base_at", "copy_state", "copy_reason", "copied_at", "from_chat_id",
            "unsent_files", "proposal_state", "proposal_number", "proposal_url", "proposal_sha", "proposal_files",
            "proposal_found")
 

@@ -62,7 +62,7 @@ REQUEST_WAIT_S = 30.0
 DISK_LOG_S = 10 * 60
 HOLDS = ("starting", "on", "paused")
 #: What of a place's row its chat's view shows (``chat_core/read``).
-SEEN = frozenset({"state", "github", "renewed_at", "repo_id", "project_branch", "copy_state", "base_at"})
+SEEN = frozenset({"state", "github", "renewed_at", "repo_id", "project_branch", "copy_state", "copy_reason", "base_at"})
 READY_TRIES = 2
 READY_WAIT_S = 30.0
 TURN_END_WAIT_S = 300.0
@@ -1006,6 +1006,25 @@ class PlaceManager:
         await self._set(place_id, state="off")
         return Outcome("done")
 
+    async def drop_container(self, row: ChatPlace) -> str | None:
+        """Under its lock: its container goes and it is off, so that the next
+        start makes it anew (programs in it go, as with a renewal). The code
+        of a refusal, else ``None``."""
+        if row.state == "on" and is_busy(await self._ask(row.id)):
+            return "turn_running"
+        if await self.installs.running(row.id):
+            return "install_running"
+        try:
+            await self._remove(row.id)
+        except (docker_gateway.DockerDeferred, _Fail):
+            return "place_deferred"
+        await self._set(row.id, state="off")
+        try:
+            await self._send_list()
+        except _Fail:
+            pass
+        return None
+
     async def set_github(self, place_id: uuid.UUID, on: bool, *, wait: bool = True) -> Outcome:
         """The switch (§5, D4): changing it renews the place at once. The same
         value changes nothing: no renewal, no container removed (programs in
@@ -1063,7 +1082,7 @@ class PlaceManager:
                 return Outcome("refused", exc.reason)
             _remove_tree(self.folder(place_id) / "omp")
             for part in self.folder(place_id).glob("project-part-*"):  # a copy that broke off
-                _remove_tree(part)
+                await asyncio.to_thread(_remove_tree, part)
             _remove_tree(self.key_file(place_id).parent)
             pictures = chat_media._agent_dir(str(place_id))  # the place's own key (chat_media.context_for)
             if pictures is not None:

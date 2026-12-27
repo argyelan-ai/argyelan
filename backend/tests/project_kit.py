@@ -9,7 +9,8 @@ from pathlib import Path
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.repo import Repo
-from app.services import project_base
+from app.services import git_service, project_base
+from app.services.github_config import GithubConfig
 from tests.conftest import test_engine
 
 #: MC's key in these tests. It may stand nowhere a chat or a person sees.
@@ -84,6 +85,11 @@ def hub(tmp_path: Path, monkeypatch) -> Hub:
     root = tmp_path / "github"
     root.mkdir()
     monkeypatch.setenv("GH_TOKEN", KEY)
+
+    async def config():  # not over the app's own engine: no test may ask that database
+        return GithubConfig(owner="acme", owner_source="vault", token=KEY, token_source="vault")
+
+    monkeypatch.setattr(git_service, "resolve_github_config", config)
     monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{root}/.insteadOf")
     monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/")

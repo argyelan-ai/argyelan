@@ -38,6 +38,7 @@ def upgrade() -> None:
         t.add_column(sa.Column("base_sha", sa.String(64), nullable=True))
         t.add_column(sa.Column("base_at", sa.DateTime(timezone=True), nullable=True))
         t.add_column(sa.Column("copy_state", sa.String(20), nullable=True))
+        t.add_column(sa.Column("copy_reason", sa.String(60), nullable=True))
         t.add_column(sa.Column("copied_at", sa.DateTime(timezone=True), nullable=True))
         t.add_column(sa.Column("from_chat_id", sa.Uuid(), nullable=True))
         t.add_column(sa.Column("unsent_files", sa.Integer(), nullable=True))
@@ -58,6 +59,6 @@ def downgrade() -> None:
         t.drop_constraint("ck_places_copy_state", type_="check")
         t.drop_constraint("fk_places_repo_id", type_="foreignkey")
         for name in ("proposal_found", "proposal_files", "proposal_sha", "proposal_url", "proposal_number",
-                     "proposal_state", "unsent_files", "from_chat_id", "copied_at", "copy_state", "base_at",
+                     "proposal_state", "unsent_files", "from_chat_id", "copied_at", "copy_reason", "copy_state", "base_at",
                      "base_sha", "project_branch", "project_name", "repo_id"):
             t.drop_column(name)

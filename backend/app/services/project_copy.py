@@ -37,12 +37,14 @@ logger = logging.getLogger("mc.projects")
 FOLDER = "project"
 #: Where it grows, beside the working folder: no container ever sees it.
 _PART = "project-part-"
+#: What the agent had put in the copy's place, beside the fresh copy.
+_BEFORE = "project-before-"
 #: Fetches and copies at the same time, per process.
 AT_ONCE = 2
 
 #: What a place's row holds of a project; none of it: no project.
 NONE = {"repo_id": None, "project_name": None, "project_branch": None, "base_sha": None, "base_at": None,
-        "copy_state": None, "copied_at": None, "from_chat_id": None}
+        "copy_state": None, "copy_reason": None, "copied_at": None, "from_chat_id": None}
 
 
 class ProjectChoice(BaseModel):
@@ -52,6 +54,15 @@ class ProjectChoice(BaseModel):
 
     id: uuid.UUID
     branch: str = Field(min_length=1, max_length=255)
+
+
+#: The ``copy_reason`` of a project over MC's limits: this, what, and the limit.
+TOO_BIG = "project_too_big"
+
+
+def _too_big(place_id: uuid.UUID, exc: project_base.TooBig) -> str:
+    logger.warning("project_too_big place=%s what=%s most=%d", place_id, exc.what, exc.most)
+    return f"{TOO_BIG}:{exc.what}:{exc.most}"
 
 
 class NoSuchProject(Exception):
@@ -85,15 +96,25 @@ async def choice(session: AsyncSession, redis: Any, project_id: uuid.UUID, branc
 
 
 def _is_there(work: Path) -> bool:
-    """The copy's folder exists, as a folder. What the agent put in its place
-    is no copy: ``OSError``."""
+    """The copy's folder exists, as a folder. A link or a file its agent put
+    there is no copy."""
     try:
-        mode = os.lstat(work / FOLDER).st_mode
+        return stat.S_ISDIR(os.lstat(work / FOLDER).st_mode)
     except FileNotFoundError:
         return False
-    if not stat.S_ISDIR(mode):
-        raise NotADirectoryError(FOLDER)
-    return True
+
+
+def _make_room(work: Path, *, seen: bool) -> None:
+    """Nothing in the way of a fresh copy. ``seen``: the place has run, so
+    what lies there may be its agent's: it is laid aside, whole and beside the
+    copy, never followed and never deleted. Else it is a copy of MC's own that
+    nobody wrote down."""
+    from app.services import places
+
+    there = work / FOLDER
+    if seen and os.path.lexists(there):
+        os.rename(there, work / f"{_BEFORE}{uuid.uuid4().hex[:8]}")
+    places._remove_tree(there)
 
 
 def _give_to_the_agent(folder: Path, uid: int) -> None:
@@ -123,14 +144,14 @@ class ProjectCopies:
 
     def waits_for(self, row: ChatPlace) -> str | None:
         """Why the place cannot start yet; ``None``: it can. Never a start
-        with an empty folder instead. A copy its agent removed is made anew.
-        ``OSError``: something else lies where the copy was."""
+        with an empty folder instead. A copy its agent removed or put something
+        else in the place of is made anew."""
         if row.project_branch is None:
             return None
         if row.copied_at is not None and _is_there(self._manager.folder(row.id) / "work"):
             return None
         if row.copy_state == "unreachable":
-            return "project_unreachable"
+            return TOO_BIG if (row.copy_reason or "").startswith(TOO_BIG) else "project_unreachable"
         self.begin(row.id)
         return "project_fetching"
 
@@ -174,7 +195,7 @@ class ProjectCopies:
                 if row.copy_state == "ready":
                     return
             elif row.copy_state != "fetching":  # its agent removed the copy
-                await manager._set(place_id, copy_state="fetching")
+                await manager._set(place_id, copy_state="fetching", copy_reason=None)
             if await manager.disk_problem() is not None:
                 return  # stays on the way: the next round looks again
             async with self._slots:
@@ -184,15 +205,14 @@ class ProjectCopies:
                 if now is None or now.project_branch is None:
                     return
                 if self._done(now):  # another process was faster
-                    await manager._set(place_id, copy_state="ready")
+                    await manager._set(place_id, copy_state="ready", copy_reason=None)
                     return
                 if (now.repo_id, now.project_branch) != (row.repo_id, row.project_branch):
                     continue  # another project was chosen meanwhile
                 if why is None:
                     why = await self._copy(now, repo)
                 if why is not None:
-                    logger.warning("project_unreachable place=%s reason=%s", place_id, why)
-                    await manager._set(place_id, copy_state="unreachable")
+                    await manager._set(place_id, copy_state="unreachable", copy_reason=why)
                     return
             await manager.hand_over_waiting()
             return
@@ -201,16 +221,20 @@ class ProjectCopies:
         try:
             return row.copied_at is not None and _is_there(self._manager.folder(row.id) / "work")
         except OSError:
-            return True  # not MC's to touch
+            return True  # not to be read: a start says so
 
     async def _fetch(self, row: ChatPlace) -> tuple[Repo | None, str | None]:
         """The base brought up to date. Without GitHub the base as it is will
-        do; the reason only when there is none."""
+        do; the reason (``copy_reason``) only when there is none. A repository
+        that was disconnected and connected again is found by its name."""
         manager = self._manager
         async with manager._sessions() as s:
             repo = await s.get(Repo, row.repo_id) if row.repo_id is not None else None
-        if repo is None:
-            return None, "repository_disconnected"
+            if repo is None:
+                repo = (await s.exec(select(Repo).where(Repo.full_name == row.project_name))).first()
+        if repo is None or not project_base.can_be_chosen(repo):
+            logger.warning("project_unreachable place=%s reason=disconnected", row.id)
+            return None, "project_disconnected"
 
         async def heard(said: project_base.Said) -> None:
             redis = None
@@ -224,9 +248,12 @@ class ProjectCopies:
         async with manager._locks.place(repo.id):  # one fetch of a repository at a time
             try:
                 await self.bases.refresh(repo, row.project_branch, heard=heard)
+            except project_base.TooBig as exc:
+                return repo, _too_big(row.id, exc)
             except project_base.Unreachable as exc:
                 if not await self.bases.holds(repo.id, row.project_branch):
-                    return repo, exc.reason
+                    logger.warning("project_unreachable place=%s reason=%s", row.id, exc.reason)
+                    return repo, "github_unreachable"
                 logger.warning("project_from_the_last_state place=%s reason=%s", row.id, exc.reason)
         return repo, None
 
@@ -241,7 +268,7 @@ class ProjectCopies:
                 await s.commit()
 
     async def _copy(self, row: ChatPlace, repo: Repo) -> str | None:
-        """Under the place's lock, its container not running. ``None``: done."""
+        """Under the place's lock. ``None``: done, else the ``copy_reason``."""
         from app.services import places
 
         manager, folder = self._manager, self._manager.folder(row.id)
@@ -249,9 +276,9 @@ class ProjectCopies:
 
         def make() -> tuple[str, Any]:
             manager.make_folders(row.id)
+            _make_room(folder / "work", seen=row.copied_at is not None or row.image is not None)
             for left in folder.glob(f"{_PART}*"):  # of one that broke off
                 places._remove_tree(left)
-            places._remove_tree(folder / "work" / FOLDER)  # whole or not: nobody has written it down
             made = project_base.make_copy(self.bases.folder(repo.id), repo.full_name, row.project_branch, part)
             _give_to_the_agent(part, places.PLACE_UID)
             return made
@@ -262,16 +289,19 @@ class ProjectCopies:
             # Here, not in the thread: one that runs on after its task has
             # ended must never put its copy in the place of another.
             os.rename(part, folder / "work" / FOLDER)
-        except (OSError, places._Fail) as exc:
-            shutil.rmtree(part, ignore_errors=True)
-            return f"copy_{type(exc).__name__}"
-        except (project_base.CopyFailed, project_base.Unreachable) as exc:
-            shutil.rmtree(part, ignore_errors=True)
-            async with manager._locks.place(repo.id, wait=False) as got:
-                if got:
-                    await self.bases.drop(repo.id)
-            return exc.reason
-        await manager._set(row.id, copy_state="ready", copied_at=manager._clock(), base_sha=sha, base_at=at)
+        except (OSError, places._Fail, project_base.TooBig, project_base.CopyFailed, project_base.Unreachable) as exc:
+            await asyncio.to_thread(shutil.rmtree, part, True)  # many files: never in the event loop
+            if isinstance(exc, project_base.TooBig):
+                return _too_big(row.id, exc)
+            logger.warning("project_copy_failed place=%s reason=%s", row.id,
+                           getattr(exc, "reason", None) or type(exc).__name__)
+            if isinstance(exc, project_base.CopyFailed):
+                async with manager._locks.place(repo.id, wait=False) as got:
+                    # Other chats are made from it too: it goes only when it is broken itself.
+                    if got and not await self.bases.sound(repo.id, row.project_branch):
+                        await self.bases.drop(repo.id)
+            return "copy_failed"
+        await manager._set(row.id, repo_id=repo.id, copy_state="ready", copy_reason=None, copied_at=manager._clock(), base_sha=sha, base_at=at)
         logger.info("project_copied place=%s seconds=%.1f", row.id, manager._mono() - began)
         return None
 
@@ -286,8 +316,12 @@ class ProjectCopies:
             row = await self._manager._row(place_id)
             if (why := self._no_project(row)) is not None:
                 return why
-            if row.copied_at is not None:
+            if self._done(row):
                 return "copy_exists"
+            if to is None and row.image is not None:
+                # It has run: its container was made to work in the copy.
+                if (why := await self._manager.drop_container(row)) is not None:
+                    return why
             await self._manager._set(place_id, **(to or NONE))
         if to is not None:
             self.begin(place_id)
@@ -307,7 +341,7 @@ class ProjectCopies:
                 return why
             if self._done(row):
                 return "copy_exists"
-            await self._manager._set(place_id, copy_state="fetching")
+            await self._manager._set(place_id, copy_state="fetching", copy_reason=None)
         self.begin(place_id)
         return None
 
@@ -331,12 +365,15 @@ async def project_view(session: AsyncSession, chat: Any) -> dict[str, Any] | Non
     short = project_base.shown_name(name)
     twins = (await session.exec(select(Repo.id).where(
         Repo.is_active.is_(True), Repo.source != "scratch", Repo.full_name.endswith(f"/{short}", autoescape=True)))).all()
+    why, _, more = ((row.copy_reason or "") if row.copy_state == "unreachable" else "").partition(":")
+    what, _, most = more.partition(":")
     return {
         "name": project_base.shown_name(name, whole=len(twins) > 1),
         # Not known: public, the careful way round.
         "public": repo is None or repo.visibility != "private",
         "branch": row.project_branch, "main": repo.default_branch if repo is not None else None,
-        "at": _iso(row.base_at), "copy": row.copy_state, "from": str(row.from_chat_id) if row.from_chat_id else None,
+        "at": _iso(row.base_at), "copy": row.copy_state,
+        "why": why or None, "tooBig": {"what": what, "most": int(most)} if what else None, "from": str(row.from_chat_id) if row.from_chat_id else None,
         "changes": None, "proposal": None,
     }
 
