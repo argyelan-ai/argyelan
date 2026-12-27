@@ -48,6 +48,13 @@ describe("a notice leaves the message field free", () => {
     expect(undoLayer()).toHaveClass("bottom-4");
   });
 
+  it("a field that fills the window does not push the notice out of it", async () => {
+    dock(0, -40, 1000, 840);
+    render(<ChatUndoToast />);
+    act(() => showUndoToast("Chat deleted", () => {}));
+    await waitFor(() => expect(undoLayer()).toHaveStyle({ bottom: "736px" }));
+  });
+
   it("a toast in the corner rises only over a field that reaches into the corner", async () => {
     const field = dock(0, 700, 500, 100);
     render(<ToastRenderer />);

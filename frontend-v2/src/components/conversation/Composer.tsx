@@ -635,7 +635,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
 
   return (
     <>
-      <div className={cn(ROW, "min-h-0 shrink overflow-y-auto")}>
+      <div data-bottom-dock className={cn(ROW, "min-h-0 shrink overflow-y-auto")}>
         <OtherDraft draft={draft} />
         <PlanHint session={session} chat={chat} />
       </div>

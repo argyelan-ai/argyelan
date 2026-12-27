@@ -4,6 +4,8 @@ import { useLayoutEffect, useState } from "react";
 
 /** Space between a notice and what it stands above (px). */
 const GAP = 12;
+/** What a notice needs at the top of the window (px): a very tall field never pushes it out. */
+const ROOM = 64;
 
 /** Where a notice stands so that it leaves the controls at the bottom free. */
 export interface BottomDock {
@@ -24,13 +26,13 @@ function read(): BottomDock | null {
   for (const el of document.querySelectorAll("[data-bottom-dock]")) {
     const r = el.getBoundingClientRect();
     // Hidden (the other layout) or outside the window: nothing to keep free.
-    if (r.width === 0 || r.height === 0 || r.top <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
+    if (r.width === 0 || r.height === 0 || r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) continue;
     top = Math.min(top, r.top);
     left = Math.min(left, r.left);
     right = Math.max(right, r.right);
   }
   if (top === Infinity) return null;
-  return { bottom: Math.round(window.innerHeight - top) + GAP, left: Math.round(left), width: Math.round(right - left) };
+  return { bottom: Math.min(Math.round(window.innerHeight - top) + GAP, window.innerHeight - ROOM), left: Math.round(left), width: Math.round(right - left) };
 }
 
 /**
