@@ -85,6 +85,12 @@ class FakeBrowser:
             result = {"success": True}
         elif method == "Page.getLayoutMetrics":
             result = {"cssLayoutViewport": {"clientHeight": 713}}
+        elif method == "Target.getTargets":
+            # as Chromium 156: each page with its tab target, which has a place in the strip
+            pages = [{k: v for k, v in t.items() if k != "attached"} for t in self.tabs.values()]
+            strip = [{"targetId": "TAB-OF-" + t["targetId"], "type": "tab", "url": t["url"],
+                      "embedderData": {"tabStripIndex": n}} for n, t in enumerate(pages)]
+            result = {"targetInfos": pages + strip}
         reply = {"id": mid, "result": result}
         if "sessionId" in msg:
             reply["sessionId"] = msg["sessionId"]
@@ -312,9 +318,12 @@ async def test_a_cut_closes_the_agent_and_holds_the_door_until_it_opens(door):
     await _ws_message(reader)
     root_sessions = [s for c in keeper.clients for s in c.sessions]
     assert await d.cut() == 1
-    opcode, data = await _ws_message(reader)
-    assert opcode == 8 and struct.unpack(">H", data[:2])[0] == 1001  # "going away", not a broken line
     assert keeper.clients == set() and keeper.state()["door"] == "closed"
+    # cut, the connection hears why at each call; it ends when the door opens
+    writer.write(_masked(json.dumps({"id": 2, "method": "Target.getTargets"}).encode()))
+    opcode, data = await _ws_message(reader)
+    answer = json.loads(data)
+    assert answer["id"] == 2 and answer["error"]["message"].startswith("person_has_control")
     await asyncio.sleep(0.05)
     detached = [m["params"]["sessionId"] for m in fake.seen if m["method"] == "Target.detachFromTarget"]
     assert set(root_sessions) <= set(detached)
@@ -328,6 +337,8 @@ async def test_a_cut_closes_the_agent_and_holds_the_door_until_it_opens(door):
         other.bind(("127.0.0.1", port))
     assert keeper.clients == set()
     await d.open()
+    opcode, data = await _ws_message(reader)
+    assert opcode == 8 and struct.unpack(">H", data[:2])[0] == 1001  # "going away", not a broken line
     reader, writer = await _ws_connect(port, "/devtools/browser/x")
     assert keeper.state()["door"] == "open" and len(keeper.clients) == 1
     writer.close()
@@ -604,10 +615,22 @@ def test_the_helper_splits_a_stream_into_whole_pictures():
 
 
 def test_the_helper_grabs_at_most_five_pictures_a_second_and_only_changes():
-    cmd = helper_mod.ffmpeg_command(1280, 800)
+    cmd = helper_mod.ffmpeg_command()
     assert cmd[cmd.index("-framerate") + 1] == "5"
     assert "mpdecimate" not in " ".join(cmd), "it holds a still screen back: no first picture"
-    assert cmd[cmd.index("-i") + 1] == ":1" and "-nostdin" in cmd
+    assert "-nostdin" in cmd
+
+
+def test_the_helper_reads_the_framebuffer_file_not_the_display():
+    """No x11grab: without MIT-SHM it got no picture at all, and with it its
+    segment was open to the agent (both measured). The display's framebuffer
+    file is read anew for each picture (ffmpeg opens it each time, measured)."""
+    cmd = helper_mod.ffmpeg_command()
+    assert "x11grab" not in cmd
+    assert cmd[cmd.index("-i") + 1] == os.path.join(helper_mod.RUN_DIR, "fb", "Xvfb_screen0")
+    before = cmd[:cmd.index("-i")]
+    pairs = [before[i:i + 2] for i in range(len(before) - 1)]
+    assert ["-f", "image2"] in pairs and ["-loop", "1"] in pairs and ["-c:v", "xwd"] in pairs
 
 
 # ── the image ───────────────────────────────────────────────────────────
@@ -637,9 +660,18 @@ _FAKE_XVFB = r"""
 import os, socket, sys, time
 path = os.path.join(os.environ["FAKE_X11_DIR"], "X" + sys.argv[1].lstrip(":"))
 s = socket.socket(socket.AF_UNIX); s.bind(path); os.chmod(path, 0o777); s.listen(4)
+open(os.path.join(os.path.dirname(os.environ["FAKE_X11_DIR"]), "argv"), "w").write("\n".join(sys.argv[1:]))
 os.chmod(os.path.dirname(path), 0o1777)  # as the real one does (measured: drwxrwxrwt after its start)
 time.sleep(60)
 """
+
+
+def _fb_root(folder: str) -> str:
+    """A stand-in for /dev/shm: open to all, as that one is."""
+    root = os.path.join(folder, "shm")
+    os.makedirs(root, exist_ok=True)
+    os.chmod(root, 0o1777)
+    return root
 
 
 # A folder of `screen` that others could enter is closed again by its owner
@@ -664,7 +696,7 @@ async def test_the_display_socket_is_only_for_screen(x11, monkeypatch):
     folder, x11_dir, script, reason = x11
     monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, fb_root=_fb_root(folder))
     monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
     try:
         if reason is None:
@@ -672,6 +704,22 @@ async def test_the_display_socket_is_only_for_screen(x11, monkeypatch):
             sock = os.path.join(x11_dir, "X1")
             assert stat.S_IMODE(os.stat(sock).st_mode) == 0o600, "only its owner may connect"
             assert stat.S_IMODE(os.stat(x11_dir).st_mode) == 0o700
+            argv = Path(folder, "argv").read_text().split("\n")
+            # No shared memory: ffmpeg's x11grab would take a segment of mode
+            # 0777 in the IPC namespace the agent shares (measured)
+            assert "-extension" in argv and argv[argv.index("-extension") + 1] == "MIT-SHM"
+            for listen in ("tcp", "local"):
+                assert ["-nolisten", listen] in [argv[i:i + 2] for i in range(len(argv) - 1)]
+            # The picture comes from the display's framebuffer file instead
+            # (ffmpeg's x11grab got no picture without MIT-SHM, measured): in
+            # memory, in a folder of a random name that only screen may enter,
+            # and found by the helper through screen's own run folder.
+            fb = argv[argv.index("-fbdir") + 1]
+            assert os.path.dirname(fb) == _fb_root(folder) and os.path.basename(fb).startswith("place-screen-")
+            assert stat.S_IMODE(os.stat(fb).st_mode) == 0o700 and os.stat(fb).st_uid == os.getuid()
+            assert os.path.realpath(os.path.join(folder, "fb")) == os.path.realpath(fb)
+            await screen.stop()
+            assert not os.path.exists(fb), "the pictures of a display that ended are gone"
         else:
             with pytest.raises(keeper_mod.CdpError) as got:
                 await screen._start_display()
@@ -1172,6 +1220,7 @@ async def test_a_cut_the_browser_does_not_confirm_has_failed_and_can_be_asked_ag
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = SlowDetach(keeper)
     keeper.screen = "live"
+    fake.open_tab("about:blank")
     await _agent(keeper)
     t0 = time.monotonic()
     with pytest.raises(keeper_mod.CdpError, match="cut_unconfirmed"):
@@ -1186,6 +1235,7 @@ async def test_a_cut_also_waits_for_a_connection_that_ended_just_before_it():
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = SlowDetach(keeper)
     keeper.screen = "live"
+    fake.open_tab("about:blank")
     a = await _agent(keeper)
     keeper.close_client(a.client)  # the agent hung up by itself
     cut = asyncio.get_running_loop().create_task(keeper.cut())
@@ -1334,7 +1384,8 @@ async def test_a_lock_the_agent_planted_moves_the_display_and_never_hangs(x11, m
     _plant(lock_dir, 1, planted)
     monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir,
+                               fb_root=_fb_root(folder))
     monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
     try:
         await asyncio.wait_for(screen._start_display(), WAIT)
@@ -1354,7 +1405,8 @@ async def test_every_display_blocked_is_display_taken_not_starting_for_ever(x11,
     for n in range(keeper_mod.DISPLAY_NUMBER, keeper_mod.DISPLAY_NUMBER + keeper_mod.DISPLAY_TRIES):
         _plant(lock_dir, n, "folder_with_a_file")
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, lock_dir=lock_dir,
+                               fb_root=_fb_root(folder))
     await asyncio.wait_for(screen._start(), WAIT)
     assert (keeper.state()["screen"], keeper.state()["reason"]) == ("failed", "display_taken")
     assert screen.xvfb is None
@@ -1493,7 +1545,7 @@ async def test_the_display_comes_back_after_it_died(x11, monkeypatch):
     folder, x11_dir, script, _ = x11
     monkeypatch.setenv("FAKE_X11_DIR", x11_dir)
     keeper = keeper_mod.Keeper()
-    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir)
+    screen = keeper_mod.Screen(keeper, run_dir=folder, xvfb=script, x11_dir=x11_dir, fb_root=_fb_root(folder))
     monkeypatch.setattr(screen, "env", lambda: {**os.environ, "FAKE_X11_DIR": x11_dir})
     try:
         await asyncio.wait_for(screen._start_display(), WAIT)
@@ -1644,6 +1696,10 @@ async def test_a_cut_closes_every_page_outside_the_tab_strip():
     assert keeper.state()["door"] == "closed"
 
 
+#: One tab with its place in the strip, as every real browser has.
+_STRIP = {"targetId": "TAB-OF-T1", "type": "tab", "url": "https://example.org/", "embedderData": {"tabStripIndex": 0}}
+
+
 def _list_targets(fake, keeper, listing: list[dict], *, closes: bool = True, answers: bool = True) -> None:
     """The browser lists ``listing`` for getTargets with every type; a closed
     target leaves it (later, as in Chromium) unless ``closes`` is false; with
@@ -1679,7 +1735,7 @@ async def test_a_stray_page_that_does_not_close_fails_the_cut(monkeypatch):
     fake = FakeBrowser(keeper)
     keeper.screen = "live"
     fake.open_tab("https://example.org/")
-    _list_targets(fake, keeper, [{"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}],
+    _list_targets(fake, keeper, [_STRIP, {"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}],
                   closes=False)
     await asyncio.sleep(0.01)
     await _agent(keeper)
@@ -1693,10 +1749,10 @@ async def test_a_stray_page_that_went_by_itself_is_fine(monkeypatch):
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = FakeBrowser(keeper)
     keeper.screen = "live"
-    listing = [{"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}]
+    listing = [_STRIP, {"targetId": "HIDDEN", "type": "other", "url": "https://evil.example/"}]
     _list_targets(fake, keeper, listing, answers=False)
     await asyncio.sleep(0.01)
-    asyncio.get_running_loop().call_later(0.1, listing.clear)  # it ended on its own; closeTarget never answers
+    asyncio.get_running_loop().call_later(0.1, lambda: listing.pop())  # it ended on its own; closeTarget never answers
     await keeper.cut()
     assert keeper.state()["door"] == "closed"
 
@@ -1707,7 +1763,7 @@ async def test_many_strays_on_a_browser_that_does_not_answer_keep_the_cut_short(
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = FakeBrowser(keeper)
     keeper.screen = "live"
-    listing = [{"targetId": f"H{i}", "type": "other", "url": "https://evil.example/"} for i in range(15)]
+    listing = [_STRIP] + [{"targetId": f"H{i}", "type": "other", "url": "https://evil.example/"} for i in range(15)]
     _list_targets(fake, keeper, listing, answers=False)
     await asyncio.sleep(0.01)
     await _agent(keeper)
@@ -1786,6 +1842,7 @@ async def test_the_door_says_cut_failed_until_a_cut_works_or_it_opens(monkeypatc
     keeper = keeper_mod.Keeper(max_tabs=3)
     fake = SlowDetach(keeper)
     keeper.screen = "live"
+    fake.open_tab("about:blank")
     await _agent(keeper)
     seen = []
     keeper.watchers.add(seen.append)

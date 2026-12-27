@@ -12,6 +12,7 @@ a link at any part, and every refusal carries a code of
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -317,8 +318,28 @@ async def get_computer_file(path: str, place_id: uuid.UUID = Depends(_seeing)):
 
 #: How often an open screen looks again whether its person may still see the chat.
 SCREEN_ACCESS_S = 15.0
-#: The largest client message that is read at all; ``seen`` is a few bytes.
-SCREEN_MESSAGE_CHARS = 256
+#: The largest client message that is read at all: a ``text`` event of
+#: 4000 characters, written out as JSON.
+SCREEN_MESSAGE_CHARS = 32768
+#: The keys a person may press (interface A). Every key with its modifiers
+#: (sorted), exactly these and nothing else: no shortcut of the browser that
+#: opens the inspector (ctrl+shift+c), the task manager (shift+Escape),
+#: clearing data (ctrl+shift+Delete), tabs or windows. The keeper holds the
+#: same table (a test compares them).
+SCREEN_KEY_COMBOS: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
+    {(k, ()) for k in ("Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp",
+                       "ArrowDown", "Home", "End", "PageUp", "PageDown")}
+    | {(k, ("ctrl",)) for k in ("a", "c", "v", "x", "z")} | {("z", ("ctrl", "shift"))}
+    | {(k, ("shift",)) for k in ("Tab", "Enter", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End",
+                                 "PageUp", "PageDown")}
+    | {(k, ("ctrl",)) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Backspace",
+                                "Delete", "Enter", "Tab")}
+    | {(k, ("ctrl", "shift")) for k in ("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "Tab")})
+SCREEN_TEXT_CHARS = 4000
+SCREEN_WHEEL = 2000
+#: Reasons of interface A for a refused take, done or input.
+_REFUSED = frozenset({"not_allowed", "other_has_control", "no_browser", "cut_unconfirmed", "door_taken",
+                      "too_fast", "failed"})
 #: Close codes after the socket was accepted; the close reason is the code
 #: of ``docs/specs/chat-commands.md``.
 SCREEN_CLOSE = {"chat_gone": 4404, "chat_record_disabled": 4404, "no_computer": 4409}
@@ -359,18 +380,81 @@ async def _still_sees(user: Any, chat_id: str, place_id: uuid.UUID) -> str | Non
 
 
 def _seen_number(text: str) -> int | None:
-    """``{"type": "seen", "n": <int>}``, else None: everything else a client
-    sends is dropped here and goes nowhere."""
+    """``{"type": "seen", "n": <int>}``, else None."""
+    doc = _client_message(text)
+    return doc["n"] if doc is not None and doc["type"] == "seen" else None
+
+
+def _num(value: Any, low: float, high: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:  # an integer too big for a float
+        return None
+    return value if low <= value <= high else None  # NaN is never inside
+
+
+def _utf8(text: str) -> bool:
+    """False for a lone surrogate: it cannot be written to the place."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _client_message(text: str) -> dict | None:
+    """A message of interface A, rebuilt from its known fields: ``seen``,
+    ``take``, ``done``, ``mouse``, ``text``, ``key``. Anything else is None,
+    dropped here and never guessed."""
     if len(text) > SCREEN_MESSAGE_CHARS:
         return None
     try:
         doc = json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
-    if not isinstance(doc, dict) or doc.get("type") != "seen":
+    if not isinstance(doc, dict):
         return None
-    n = doc.get("n")
-    return n if isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 0xFFFFFFFF else None
+    kind = doc.get("type")
+    if kind == "seen":
+        n = doc.get("n")
+        ok = isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 0xFFFFFFFF
+        return {"type": "seen", "n": n} if ok else None
+    if kind in ("take", "done"):
+        return {"type": kind}
+    if kind == "mouse":
+        what, x, y = doc.get("kind"), _num(doc.get("x"), 0, 1), _num(doc.get("y"), 0, 1)
+        if not isinstance(what, str) or what not in ("move", "down", "up", "wheel") or x is None or y is None:
+            return None
+        out: dict[str, Any] = {"type": "mouse", "kind": what, "x": x, "y": y}
+        if what in ("down", "up"):
+            button, clicks = doc.get("button", "left"), doc.get("clicks", 1)
+            if not isinstance(button, str) or button not in ("left", "middle", "right") or isinstance(clicks, bool) \
+                    or not isinstance(clicks, int) or clicks not in (1, 2, 3):
+                return None
+            out.update(button=button, clicks=clicks)
+        elif what == "wheel":
+            dx, dy = _num(doc.get("dx", 0), -SCREEN_WHEEL, SCREEN_WHEEL), _num(doc.get("dy", 0), -SCREEN_WHEEL,
+                                                                              SCREEN_WHEEL)
+            if dx is None or dy is None:
+                return None
+            out.update(dx=dx, dy=dy)
+        return out
+    if kind == "text":
+        typed = doc.get("text")
+        if not isinstance(typed, str) or not 1 <= len(typed) <= SCREEN_TEXT_CHARS or not _utf8(typed):
+            return None
+        return {"type": "text", "text": typed}
+    if kind == "key":
+        key, mods = doc.get("key"), doc.get("mods", [])
+        if not isinstance(key, str) or not isinstance(mods, list) or not all(isinstance(m, str) for m in mods):
+            return None
+        combo = (key, tuple(sorted(mods)))
+        if combo not in SCREEN_KEY_COMBOS:
+            return None
+        return {"type": "key", "key": key, "mods": list(combo[1])}
+    return None
 
 
 @router.websocket("/computer/screen")
@@ -399,14 +483,43 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
         await websocket.close(code=1000)
         return
 
+    from app.services import place_control
+
+    control = place_control.control()
+    me = str(user.id)
+    may_control = has_role(user, Role.ADMIN)  # who may write in the chat (a viewer may not)
+    await control.refresh(place_id)
+    await control.line(place_id, me)  # the holder who comes back has control again
+    sending = asyncio.Lock()
+    said: dict[tuple[str, str], float] = {}
+
+    async def out(doc: dict) -> None:
+        async with sending:
+            await websocket.send_text(json.dumps(doc))
+
+    async def refuse(op: str, reason: str) -> None:
+        reason = reason if reason in _REFUSED else "failed"
+        now = asyncio.get_running_loop().time()
+        if op == "input" and now - said.get((op, reason), -10.0) < 1.0:
+            return  # one a second is enough to say it
+        said[(op, reason)] = now
+        await out({"type": "refused", "op": op, "reason": reason})
+
     async with place_screen.hub().watching(place_id) as watcher:
+        acts: asyncio.Queue = asyncio.Queue(maxsize=4)
 
         async def send() -> tuple[int, str | None]:
             while (item := await watcher.next()) is not None:
                 if isinstance(item, bytes):
-                    await websocket.send_bytes(item)
+                    async with sending:
+                        await websocket.send_bytes(item)
+                elif item.get("type") == "state":
+                    await out({**item, "control": control.view(place_id, me, item.get("control"))})
+                elif item.get("type") == "refused":
+                    if control.holds(place_id, me):
+                        await refuse("input", item["reason"])
                 else:
-                    await websocket.send_text(json.dumps(item))
+                    await out(item)
             return _GOING_AWAY, None
 
         async def receive() -> None:
@@ -415,8 +528,35 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
                 if message["type"] == "websocket.disconnect":
                     return
                 text = message.get("text")
-                if text is not None and (n := _seen_number(text)) is not None:
-                    watcher.seen(n)
+                doc = _client_message(text) if text is not None else None
+                if doc is None:
+                    continue
+                if doc["type"] == "seen":
+                    watcher.seen(doc["n"])
+                elif not may_control:
+                    await refuse("input" if doc["type"] not in ("take", "done") else doc["type"], "not_allowed")
+                elif doc["type"] in ("take", "done"):
+                    if acts.full():
+                        await refuse(doc["type"], "too_fast")
+                    else:
+                        acts.put_nowait(doc["type"])
+                elif (reason := control.input(place_id, me, doc)) is not None:
+                    await refuse("input", reason)
+
+        async def act() -> None:
+            """Take and done, one after the other, beside the pictures."""
+            while True:
+                op = await acts.get()
+                try:
+                    if op == "take":
+                        await control.take(place_id, uuid.UUID(chat_id), me)
+                    else:
+                        await control.done(place_id, me)
+                except place_control.NotTaken as exc:
+                    await refuse(op, exc.reason)
+                except Exception as exc:  # noqa: BLE001 — said as failed, the socket goes on
+                    logger.error("chat_screen_control_failed op=%s error=%s", op, type(exc).__name__)
+                    await refuse(op, "failed")
 
         async def access() -> tuple[int, str]:
             while True:
@@ -424,14 +564,17 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
                 refusal = await _still_sees(user, chat_id, place_id)
                 if refusal is not None:
                     return SCREEN_CLOSE.get(refusal, 1000), refusal
+                await control.line(place_id, me)
 
-        tasks = [asyncio.create_task(job()) for job in (send, receive, access)]
+        tasks = [asyncio.create_task(job()) for job in (send, receive, access, act)]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await control.left(place_id, me)  # nothing stays pressed while they are away
         if tasks[1] in done or (tasks[0] in done and tasks[0].exception() is not None):
             return  # the person left, or the socket broke
         ended = tasks[0] if tasks[0] in done else tasks[2]

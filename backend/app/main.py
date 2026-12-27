@@ -311,7 +311,21 @@ async def lifespan(app: FastAPI):
             "MC_SEALED_WATCH=0: the sealed-place health cycle is OFF — no outside check, "
             "no seal-failure card, no stop of an unexpected sealed container"
         )
+    # A person's control of a computer's browser (place_control, ADR-122 §5):
+    # kept awake, given back after a line is gone, finished after a fault.
+    # From Redis, so a restart goes on where it was.
+    app.state.place_control_task = None
+    if os.environ.get("MC_PLACE_CONTROL", "1") != "0":
+        from app.services import place_control as _place_control
+        app.state.place_control_task = asyncio.create_task(_place_control.control().run())
     yield
+    _control_task = getattr(app.state, "place_control_task", None)
+    if _control_task is not None and not _control_task.done():
+        _control_task.cancel()
+        try:
+            await _control_task
+        except (asyncio.CancelledError, Exception):
+            pass
     # The screens of chats' computers (place_screen): every `docker exec`
     # behind an open screen ends with the backend, none is left running.
     try:

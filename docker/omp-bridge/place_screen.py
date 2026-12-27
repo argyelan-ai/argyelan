@@ -10,13 +10,20 @@ and to tell what changes, and writes to stdout:
 - **A picture only when the screen changed,** at most :data:`FPS` a second
   (ffmpeg grabs the display; a picture equal to the last one is dropped).
 - **State** (``J``): ``{"type":"state","screen":"off|starting|live|failed",
-  "reason","width","height","page":{"url","title"}}``; width and height
-  only with a picture. **Pointer** (``J``): ``{"type":"pointer","x","y",
-  "click"}`` from the agent's real input events, shares of the screen.
+  "reason","width","height","page":{"url","title"},"control":"agent|person"}``;
+  width and height only with a picture; ``control`` is what the keeper says
+  (ADR-122 §5). **Pointer** (``J``): ``{"type":"pointer","x","y",
+  "click"}`` from real input events, shares of the screen. **Refused**
+  (``J``): ``{"type":"refused","op":"input","reason"}`` when the keeper did
+  not take a person's input, at most one a second.
 - **It ends when stdin closes** — killing the ``docker exec`` client does not
-  end a process in the container, the closed stdin does. stdin lines are read
-  and dropped (input comes in a later step).
-- stderr only for its own log, never page content.
+  end a process in the container, the closed stdin does. stdin lines
+  ``{"op":"input","event":{…}}`` go to the keeper in their order; every other
+  line is dropped. What a person types is never written anywhere else.
+- **One question** (``place-screen --op take|done|hold|state``): asks the
+  keeper once and writes its answer as one JSON line; ``take`` starts the
+  keeper first if none runs. This is how MC takes over and gives back.
+- stderr only for its own log, never page content or input.
 
 No keeper (an image from before the screen): ``failed``/``no_keeper``, then it
 ends. The keeper is started from here once if its socket is missing.
@@ -49,6 +56,13 @@ MAX_FRAME = 4 * 1024 * 1024
 MAX_JSON = 64 * 1024
 KEEPER = "place-screen-keeper"
 CONNECT_WAIT_S = 10.0
+#: A question may wait for the browser to start (the keeper's START_WAIT_S)
+#: and for the cut to be confirmed.
+ASK_WAIT_S = 60.0
+OPS = ("take", "done", "hold", "release", "state")
+#: Reasons of the keeper passed on as they are; anything else is "failed".
+REASONS = frozenset({"door_taken", "no_browser", "cut_unconfirmed", "not_in_control", "bad_input", "no_page",
+                     "browser_not_answering", "no_keeper", "failed"})
 _SOI, _EOI = b"\xff\xd8", b"\xff\xd9"
 
 
@@ -93,7 +107,8 @@ def interface_state(keeper: dict, picture: bool) -> dict:
     live = screen == "live" and picture
     return {"type": "state", "screen": screen, "reason": reason if isinstance(reason, str) else None,
             "width": keeper.get("width") if live else None, "height": keeper.get("height") if live else None,
-            "page": keeper.get("page") if screen == "live" else None}
+            "page": keeper.get("page") if screen == "live" else None,
+            "control": "person" if keeper.get("control") == "person" else "agent"}
 
 
 def split_jpegs(buffer: bytearray) -> list[bytes]:
@@ -114,14 +129,21 @@ def split_jpegs(buffer: bytearray) -> list[bytes]:
         del buffer[:end + 2]
 
 
-def ffmpeg_command(width: int, height: int, display: str = DISPLAY) -> list[str]:
-    """:data:`FPS` pictures a second. What did not change is dropped here
+#: The display's framebuffer file (Xvfb ``-fbdir``), through the keeper's
+#: link in screen's run folder (ADR-122 §2).
+FRAMEBUFFER = os.path.join(RUN_DIR, "fb", "Xvfb_screen0")
+
+
+def ffmpeg_command() -> list[str]:
+    """:data:`FPS` pictures a second, read from the display's framebuffer
+    file, which ffmpeg opens anew for each one (measured). Not x11grab: with
+    MIT-SHM its segment was open to the agent, without it x11grab got no
+    picture (both measured). What did not change is dropped here
     (:meth:`Helper.pump`), not by ffmpeg: its ``mpdecimate`` holds a picture
     until the next one differs, so a still page never showed (measured)."""
     binary = os.environ.get("PLACE_SCREEN_FFMPEG") or shutil.which("ffmpeg") or "ffmpeg"
-    return [binary, "-nostdin", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0",
-            "-framerate", str(FPS), "-video_size", f"{width}x{height}", "-i", display,
-            "-c:v", "mjpeg", "-q:v", str(QUALITY),
+    return [binary, "-nostdin", "-loglevel", "error", "-f", "image2", "-loop", "1", "-framerate", str(FPS),
+            "-c:v", "xwd", "-i", FRAMEBUFFER, "-c:v", "mjpeg", "-q:v", str(QUALITY),
             "-f", "image2pipe", "-"]
 
 
@@ -133,16 +155,82 @@ class Helper:
         self.grab_lock = threading.Lock()
         self.keeper_state: dict = {}
         self.pictures = 0
+        self.ops: socket.socket | None = None
+        self.ops_lock = threading.Lock()
+        self._refused_at = 0.0
 
-    # -- stdin: its end is the end ---------------------------------------
+    # -- stdin: a person's input, and its end is the end -------------------
 
     def read_stdin(self, stream) -> None:
         try:
-            while stream.readline():
-                pass  # input is a later step; nothing written here is used
+            while True:
+                line = stream.readline(MAX_JSON + 1)
+                if not line:
+                    break
+                if len(line) > MAX_JSON or not line.endswith(b"\n"):
+                    while line and not line.endswith(b"\n"):  # the rest of a line too long
+                        line = stream.readline(MAX_JSON + 1)
+                    continue
+                self.forward(line)
         except (OSError, ValueError):
             pass
         self.done.set()
+
+    def forward(self, line: bytes) -> None:
+        """One input event to the keeper, in order; nothing else passes."""
+        try:
+            req = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(req, dict) or req.get("op") != "input" or not isinstance(req.get("event"), dict):
+            return
+        take = req.get("take")
+        if isinstance(take, bool) or not isinstance(take, int):
+            return  # every line belongs to one take (ADR-122 §5)
+        data = json.dumps({"op": "input", "event": req["event"], "take": take}, ensure_ascii=False).encode() + b"\n"
+        with self.ops_lock:
+            for _ in range(2):  # a keeper that started again: once more on a new line
+                if self.ops is None:
+                    self.ops = self._connect_once()
+                    if self.ops is None:
+                        self.refused("no_keeper")
+                        return
+                    threading.Thread(target=self.answers, args=(self.ops,), daemon=True).start()
+                try:
+                    self.ops.sendall(data)
+                    return
+                except OSError:
+                    self.ops.close()
+                    self.ops = None
+
+    def answers(self, sock: socket.socket) -> None:
+        try:
+            for line in sock.makefile("rb"):
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(msg, dict) and msg.get("type") == "error":
+                    self.refused(msg.get("reason"))
+        except OSError:
+            pass
+
+    def refused(self, reason) -> None:
+        now = time.monotonic()
+        if now - self._refused_at < 1.0:
+            return
+        self._refused_at = now
+        self.out.json({"type": "refused", "op": "input", "reason": reason if reason in REASONS else "failed"})
+
+    @staticmethod
+    def _connect_once() -> socket.socket | None:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.connect(CONTROL)
+            return s
+        except OSError:
+            s.close()
+            return None
 
     # -- the keeper ---------------------------------------------------------
 
@@ -213,7 +301,7 @@ class Helper:
             env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": pwd.getpwuid(os.getuid()).pw_dir,
                    "DISPLAY": display, "XAUTHORITY": XAUTH, "LANG": "C.UTF-8"}
             try:
-                self.grab = subprocess.Popen(ffmpeg_command(width, height, display), stdin=subprocess.DEVNULL,
+                self.grab = subprocess.Popen(ffmpeg_command(), stdin=subprocess.DEVNULL,
                                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
             except OSError:
                 self.out.json(interface_state({"screen": "failed", "reason": "grab_failed"}, False))
@@ -264,9 +352,49 @@ class Helper:
         return 0
 
 
+def ask(op: str, stdout) -> int:
+    """One question to the keeper, its answer as one JSON line."""
+    helper = Helper(Out(stdout))
+    sock = helper.connect() if op == "take" else Helper._connect_once()
+    if sock is None:
+        answer: dict = {"type": "error", "reason": "no_keeper"}
+    else:
+        try:
+            sock.settimeout(ASK_WAIT_S)
+            sock.sendall(json.dumps({"op": op}).encode() + b"\n")
+            line = sock.makefile("rb").readline(MAX_JSON)
+            got = json.loads(line) if line else {}
+        except (OSError, ValueError):
+            got = {}
+        finally:
+            sock.close()
+        if not isinstance(got, dict) or got.get("type") not in ("state", "error"):
+            answer = {"type": "error", "reason": "failed"}
+        elif got["type"] == "error":
+            answer = {"type": "error", "reason": got.get("reason") if got.get("reason") in REASONS else "failed"}
+        else:
+            answer = {"type": "state", "control": "person" if got.get("control") == "person" else "agent",
+                      "door": got.get("door") if got.get("door") in ("open", "closed", "cut_failed", "taken") else None,
+                      "screen": got.get("screen") if got.get("screen") in ("off", "starting", "live", "failed")
+                      else "failed"}
+            take = got.get("take")
+            if op == "take" and isinstance(take, int) and not isinstance(take, bool):
+                answer["take"] = take
+    stdout.write(json.dumps(answer).encode() + b"\n")
+    stdout.flush()
+    return 0 if sock is not None else 3
+
+
 def main() -> int:
     stdout = sys.stdout.buffer
     sys.stdout = sys.stderr  # nothing else may ever write to the channel
+    if len(sys.argv) == 3 and sys.argv[1] == "--op" and sys.argv[2] in OPS:
+        try:
+            code = ask(sys.argv[2], stdout)
+        except Exception as exc:  # noqa: BLE001 — never 1
+            print(f"place-screen: {type(exc).__name__}", file=sys.stderr)
+            code = 4
+        os._exit(code)
     try:
         code = Helper(Out(stdout)).run(sys.stdin.buffer)
     except Exception as exc:  # noqa: BLE001 — never 1: MC reads 1 as "not in this image"
