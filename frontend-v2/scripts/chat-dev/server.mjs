@@ -443,6 +443,7 @@ function reset() {
   for (const set of screenSockets.values()) for (const conn of [...set]) closeScreen(conn, 1000);
   screenSockets.clear();
   screenModes.clear();
+  screenHands.clear();
   tickets.clear();
   for (const c of chats.values()) for (const s of [...c.streams]) s.end();
   chats.clear();
@@ -631,6 +632,9 @@ const screenState = (screen) => ({ type: "state", screen, reason: null, width: n
 const SCREEN_MODES = new Set(["live", "starting", "off", "failed", "drop", "gone"]);
 const screenModes = new Map();
 const screenSockets = new Map();
+/** Who has control of a chat's screen, what came in since, and what the next take or done answers. */
+const screenHands = new Map();
+const hand = (chat) => screenHands.get(chat) ?? screenHands.set(chat, { control: "agent", inputs: [], refuse: null }).get(chat);
 const tickets = new Map();
 let screenPointerTick = 0;
 
@@ -757,6 +761,26 @@ function screenSeen(conn, n) {
   conn.frameTimer.unref?.();
 }
 
+/** One message of a person: take, done, or input while they are in control. */
+function screenHand(conn, message) {
+  const h = hand(conn.chatId);
+  const tell = (value) => screenSend(conn, 0x1, Buffer.from(JSON.stringify(value), "utf8"));
+  if (message.type === "take" || message.type === "done") {
+    if (h.refuse) return tell({ type: "refused", op: message.type, reason: h.refuse });
+    h.control = message.type === "take" ? "you" : "agent";
+    if (message.type === "take" && conn.mode !== "live") screenModes.set(conn.chatId, "live");
+    // A moment, as the real one waits for the browser.
+    setTimeout(() => {
+      for (const other of [...(screenSockets.get(conn.chatId) ?? [])]) applyScreenMode(other, screenModes.get(conn.chatId) ?? "live");
+    }, 400).unref?.();
+    return;
+  }
+  if (["mouse", "text", "key"].includes(message.type)) {
+    if (h.control === "you") h.inputs.push(message);
+    else tell({ type: "refused", op: "input", reason: "failed" });
+  }
+}
+
 function applyScreenMode(conn, mode) {
   if (conn.closed) return;
   stopScreenTimers(conn);
@@ -765,14 +789,16 @@ function applyScreenMode(conn, mode) {
   if (mode === "drop") return closeScreen(conn, 1011);
   if (mode === "live") {
     conn.n = 0;
-    screenSend(conn, 0x1, Buffer.from(JSON.stringify(SCREEN_LIVE), "utf8"));
-    sendScreenPointer(conn);
-    conn.pointerTimer = setInterval(() => sendScreenPointer(conn), 250);
-    conn.pointerTimer.unref?.();
+    screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...SCREEN_LIVE, control: hand(conn.chatId).control }), "utf8"));
+    if (hand(conn.chatId).control === "agent") {
+      sendScreenPointer(conn);
+      conn.pointerTimer = setInterval(() => sendScreenPointer(conn), 250);
+      conn.pointerTimer.unref?.();
+    }
     sendScreenPicture(conn);
     return;
   }
-  screenSend(conn, 0x1, Buffer.from(JSON.stringify(screenState(mode)), "utf8"));
+  screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...screenState(mode), control: hand(conn.chatId).control }), "utf8"));
 }
 
 function screenSocketData(conn, chunk) {
@@ -836,6 +862,7 @@ function screenSocketData(conn, chunk) {
       try {
         const message = JSON.parse(body.toString("utf8"));
         if (message?.type === "seen") screenSeen(conn, message.n);
+        else if (message) screenHand(conn, message);
       } catch {
         // not a message for us
       }
@@ -894,6 +921,16 @@ const dev = {
     const set = screenSockets.get(chat);
     if (set) for (const conn of [...set]) applyScreenMode(conn, mode);
     return { chat, mode };
+  },
+  /** Who has control (`control`), what the next take or done is refused with (`refuse`); gives back what a person sent. */
+  hand: ({ chat, control, refuse }) => {
+    const h = hand(chat);
+    if (refuse !== undefined) h.refuse = refuse;
+    if (control) {
+      h.control = control;
+      for (const conn of [...(screenSockets.get(chat) ?? [])]) applyScreenMode(conn, screenModes.get(chat) ?? "live");
+    }
+    return { control: h.control, inputs: h.inputs };
   },
   /** Gives a chat a computer of its own, or changes it; `place: null` takes it away. `files: {}` empties its folder. */
   place: ({ chat, place: change = {}, files, truncated }) => {

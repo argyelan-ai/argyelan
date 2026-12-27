@@ -1,0 +1,309 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ScreenState } from "@/lib/chatCore/screen";
+import type { ScreenHook } from "../useScreen";
+import de from "../../../../messages/de.json";
+import en from "../../../../messages/en.json";
+
+vi.unmock("next-intl");
+vi.mock("../useScreen", () => ({ useScreen: vi.fn() }));
+
+const { NextIntlClientProvider } = await import("next-intl");
+const { ScreenView } = await import("../ScreenView");
+const { ScreenKeyboard } = await import("../ScreenKeyboard");
+const { useScreen } = await import("../useScreen");
+const mockedUseScreen = vi.mocked(useScreen);
+
+const makeState = (more: Partial<ScreenState> = {}): ScreenState => ({
+  screen: "live",
+  reason: null,
+  width: 1280,
+  height: 720,
+  page: { url: "https://example.com/path", title: "Example" },
+  control: "agent",
+  ...more,
+});
+
+const freshSend = () => ({ take: vi.fn(), done: vi.fn(), input: vi.fn() });
+
+function setScreen(more: Partial<Omit<ScreenHook, "state">> & { state?: Partial<ScreenState> } = {}) {
+  const { state: stateMore, ...rest } = more;
+  const hook: ScreenHook = {
+    frame: "blob:live",
+    state: makeState(stateMore),
+    pointer: null,
+    connection: "open",
+    refused: null,
+    asking: null,
+    send: freshSend(),
+    ...rest,
+  };
+  mockedUseScreen.mockReturnValue(hook);
+  return hook;
+}
+
+function renderLive(locale: "en" | "de" = "en") {
+  return render(
+    <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
+      <ScreenView chatId="chat-1" active />
+    </NextIntlClientProvider>,
+  );
+}
+
+function setTouch(touch: boolean) {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({
+      matches: touch && query.includes("pointer: coarse"),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
+}
+
+const WORDS = {
+  en: {
+    take: "Take over",
+    taking: "Taking over …",
+    you: "You are in control. The agent waits.",
+    done: "I'm done",
+    givingBack: "Giving back …",
+    keyboard: "Keyboard",
+    passwordHint: "Don't type passwords here yet. Scripts of the page could read them.",
+    other: "Somebody else is in control.",
+    lostYou: "Connection lost. The agent keeps waiting for you.",
+    refused: {
+      not_allowed: "You may only watch in this chat.",
+      other_has_control: "Somebody else is already in control.",
+      no_browser: "The browser did not start. Try again.",
+      cut_unconfirmed: "The agent could not be paused safely, so nobody can take over right now. Try again.",
+      door_taken: "A program in this computer blocks the browser. Turn the computer off and on again.",
+      failed: "That did not work. Try again.",
+    },
+  },
+  de: {
+    take: "Übernehmen", // lang-de-ok
+    taking: "Übernehme …", // lang-de-ok
+    you: "Du steuerst. Der Agent wartet.", // lang-de-ok
+    done: "Ich bin fertig", // lang-de-ok
+    givingBack: "Gebe zurück …", // lang-de-ok
+    keyboard: "Tastatur", // lang-de-ok
+    passwordHint: "Tippe hier noch keine Passwörter. Skripte der Seite könnten mitlesen.", // lang-de-ok
+    other: "Gerade steuert jemand anderes.", // lang-de-ok
+    lostYou: "Verbindung getrennt. Der Agent wartet weiter auf dich.", // lang-de-ok
+    refused: {
+      not_allowed: "Du darfst in diesem Chat nur zusehen.", // lang-de-ok
+      other_has_control: "Gerade steuert schon jemand anderes.", // lang-de-ok
+      no_browser: "Der Browser ist nicht gestartet. Versuche es noch einmal.", // lang-de-ok
+      cut_unconfirmed: "Der Agent konnte nicht sicher angehalten werden, deshalb kann gerade niemand übernehmen. Versuche es noch einmal.", // lang-de-ok
+      door_taken: "Ein Programm auf diesem Computer blockiert den Browser. Schalte den Computer aus und wieder ein.", // lang-de-ok
+      failed: "Das hat nicht geklappt. Versuche es noch einmal.", // lang-de-ok
+    },
+  },
+} as const;
+
+type Locale = "en" | "de";
+type RefusedKey = keyof (typeof WORDS)["de"]["refused"];
+const REASONS: RefusedKey[] = ["not_allowed", "other_has_control", "no_browser", "cut_unconfirmed", "door_taken", "failed"];
+
+beforeEach(() => {
+  setTouch(false);
+});
+
+afterEach(() => {
+  cleanup();
+  mockedUseScreen.mockReset();
+});
+
+describe("ScreenTakeOver states", () => {
+  for (const locale of ["en", "de"] as const) {
+    const words = WORDS[locale];
+
+    it(`shows Take over while the agent is in control in ${locale}`, () => {
+      const hook = setScreen({ state: { control: "agent", screen: "live" } });
+      renderLive(locale);
+      const take = screen.getByRole("button", { name: words.take });
+      expect(take).toBeEnabled();
+      fireEvent.click(take);
+      expect(hook.send.take).toHaveBeenCalledTimes(1);
+      cleanup();
+
+      setScreen({ state: { control: "agent", screen: "off", page: null }, frame: null, connection: "open" });
+      renderLive(locale);
+      expect(screen.getByRole("button", { name: words.take })).toBeInTheDocument();
+      cleanup();
+
+      setScreen({ state: { control: "agent", screen: "starting", page: null }, frame: null, connection: "open" });
+      renderLive(locale);
+      expect(screen.getByRole("button", { name: words.take })).toBeInTheDocument();
+      cleanup();
+
+      setScreen({ state: { control: "agent", screen: "live" }, asking: "take" });
+      renderLive(locale);
+      const asking = screen.getByRole("button", { name: words.taking });
+      expect(asking).toBeDisabled();
+    });
+
+    it(`shows control and done buttons in ${locale}`, () => {
+      const hook = setScreen({ state: { control: "you", screen: "live" } });
+      renderLive(locale);
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(words.you);
+      expect(screen.getByText(words.passwordHint)).toBeInTheDocument();
+      const done = screen.getByRole("button", { name: words.done });
+      expect(done).toBeEnabled();
+      fireEvent.click(done);
+      expect(hook.send.done).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("button", { name: words.keyboard })).toBeNull();
+      expect(screen.getByTestId("screen-input")).toBeInTheDocument();
+      cleanup();
+
+      setScreen({ state: { control: "you", screen: "live" }, asking: "done" });
+      renderLive(locale);
+      expect(screen.getByRole("button", { name: words.givingBack })).toBeDisabled();
+      expect(screen.queryByTestId("screen-input")).toBeNull();
+      cleanup();
+
+      setScreen({ state: { control: "you", screen: "live" }, connection: "lost" });
+      renderLive(locale);
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(words.lostYou);
+    });
+
+    it(`shows other control without buttons in ${locale}`, () => {
+      setScreen({ state: { control: "other", screen: "live" } });
+      renderLive(locale);
+      expect(screen.getByTestId("screen-status")).toHaveTextContent(words.other);
+      expect(screen.queryByRole("button", { name: words.take })).toBeNull();
+      expect(screen.queryByRole("button", { name: words.done })).toBeNull();
+      expect(screen.queryByRole("button", { name: words.keyboard })).toBeNull();
+      expect(screen.queryByText(words.passwordHint)).toBeNull();
+    });
+
+    it(`shows each refusal reason in ${locale}`, () => {
+      for (const reason of REASONS) {
+        setScreen({ state: { control: "agent", screen: "live" }, refused: { op: "take", reason } });
+        renderLive(locale);
+        const alert = screen.getByRole("alert");
+        expect(alert).toHaveTextContent(words.refused[reason]);
+        expect(alert.className).toContain("text-ui-destructive");
+        cleanup();
+      }
+      setScreen({ state: { control: "agent", screen: "live" }, refused: { op: "take", reason: "too_fast" } });
+      renderLive(locale);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it(`shows Keyboard for touch in ${locale}`, () => {
+      setTouch(true);
+      setScreen({ state: { control: "you", screen: "live" } });
+      renderLive(locale);
+      expect(screen.getByRole("button", { name: words.keyboard })).toBeInTheDocument();
+    });
+  }
+});
+
+describe("ScreenTakeOver layer and keyboard", () => {
+  it("mounts the layer only while in control", () => {
+    setScreen({ state: { control: "agent", screen: "live" } });
+    renderLive();
+    expect(screen.queryByTestId("screen-input")).toBeNull();
+    cleanup();
+
+    setScreen({ state: { control: "other", screen: "live" } });
+    renderLive();
+    expect(screen.queryByTestId("screen-input")).toBeNull();
+    cleanup();
+
+    setScreen({ state: { control: "you", screen: "live" } });
+    renderLive();
+    expect(screen.getByTestId("screen-input")).toBeInTheDocument();
+  });
+
+  it("keeps full screen open on Escape inside the layer", () => {
+    setScreen({ state: { control: "you", screen: "live" } });
+    renderLive();
+    fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.fullscreen }));
+    const full = screen.getByTestId("screen-fullscreen");
+    const layer = full.querySelector<HTMLElement>('[data-testid="screen-input"]');
+    expect(layer).not.toBeNull();
+    const field = layer!.querySelector("textarea")!;
+    field.focus();
+    fireEvent.keyDown(field, { key: "Escape", bubbles: true });
+    expect(screen.getByTestId("screen-fullscreen")).toBeInTheDocument();
+    expect(screen.getByTestId("screen-fullscreen-buttons")).toBeInTheDocument();
+  });
+
+  it("sends keyboard text and empties the field", () => {
+    setTouch(true);
+    const hook = setScreen({ state: { control: "you", screen: "live" } });
+    renderLive();
+    fireEvent.click(screen.getByRole("button", { name: WORDS.en.keyboard }));
+    const field = screen.getByRole("textbox", { name: en.conversation.screen.keyboardText });
+    fireEvent.change(field, { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: en.conversation.screen.insert }));
+    expect(hook.send.input).toHaveBeenCalledWith({ type: "text", text: "hello" });
+    expect(field).toHaveValue("");
+
+    const keys: [keyof typeof en.conversation.screen, string][] = [
+      ["keyEnter", "Enter"],
+      ["keyTab", "Tab"],
+      ["keyBackspace", "Backspace"],
+      ["keyEscape", "Escape"],
+      ["keyLeft", "ArrowLeft"],
+      ["keyUp", "ArrowUp"],
+      ["keyDown", "ArrowDown"],
+      ["keyRight", "ArrowRight"],
+    ];
+    for (const [labelKey, key] of keys) {
+      fireEvent.click(screen.getByRole("button", { name: en.conversation.screen[labelKey] }));
+      expect(hook.send.input).toHaveBeenLastCalledWith({ type: "key", key, mods: [] });
+    }
+  });
+
+  it("empties keyboard text when control ends", () => {
+    const input = vi.fn();
+    const view = render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenKeyboard input={input} active />
+      </NextIntlClientProvider>,
+    );
+    const field = screen.getByRole("textbox", { name: en.conversation.screen.keyboardText });
+    fireEvent.change(field, { target: { value: "abc" } });
+    expect(field).toHaveValue("abc");
+    view.rerender(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenKeyboard input={input} active={false} />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByRole("textbox", { name: en.conversation.screen.keyboardText })).toHaveValue("");
+  });
+
+  it("hides the agent dot while the person is in control", () => {
+    setScreen({ state: { control: "agent", screen: "live" }, pointer: { x: 10, y: 20, click: false } });
+    renderLive();
+    expect(screen.getByTestId("screen-pointer")).toBeInTheDocument();
+    cleanup();
+
+    setScreen({ state: { control: "you", screen: "live" }, pointer: { x: 10, y: 20, click: false } });
+    renderLive();
+    expect(screen.queryByTestId("screen-pointer")).toBeNull();
+  });
+
+  it("keeps the watch-only variant without buttons", () => {
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView frame="blob:live" state={makeState({ control: "you" })} pointer={{ x: 10, y: 20, click: false }} connection="open" />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.queryByRole("button", { name: WORDS.en.take })).toBeNull();
+    expect(screen.queryByRole("button", { name: WORDS.en.done })).toBeNull();
+    expect(screen.queryByRole("button", { name: WORDS.en.keyboard })).toBeNull();
+    expect(screen.queryByTestId("screen-input")).toBeNull();
+    expect(screen.getByRole("button", { name: en.conversation.screen.fullscreen })).toBeInTheDocument();
+  });
+});
