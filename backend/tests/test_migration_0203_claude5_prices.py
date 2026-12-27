@@ -119,9 +119,11 @@ def test_revision_chain():
 
 
 @pytest.mark.parametrize("model", ["claude-opus-5", "claude-opus-5-5", "claude-sonnet-5"])
-def test_before_migration_claude5_is_billed_zero(model):
-    """Documents the bug: without 0203 these ids only hit the `*` fallback."""
-    assert _price(model, _baseline()) == (0.0, 0.0, 0.0, 0.0)
+def test_before_migration_claude5_has_no_price(model):
+    """Without 0203 these ids matched only the `*` catch-all. That row is no
+    price any more (0250): the cost is NULL and the model shows as unpriced,
+    where it used to be silently billed at 0 USD."""
+    assert match_price(model, _TS, _baseline()) is None
 
 
 @pytest.mark.parametrize(

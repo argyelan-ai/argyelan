@@ -2,7 +2,8 @@
 
 Test fixtures per spec:
 (a) Normal assistant line with cache tokens
-(b) Two lines with the same message.id but different uuid (both count)
+(b) Two lines with the same message.id but different uuid: harvest_file returns
+    both, the answer is booked once (tests/test_harvest_answer_once.py)
 (c) Same uuid twice (counts once — UNIQUE constraint backstop)
 (d) <synthetic> model (skip)
 (e) user line (skip)
@@ -43,16 +44,18 @@ def _make_line(
     cwd: str = "/Users/testuser/Workspace/Projects/mission-control",
     git_branch: str | None = "feat/test",
     model: str = "claude-sonnet-4-6",
-    msg_id: str = "msg_abc123",
+    msg_id: str | None = None,  # default: a distinct answer per line (one message.id each)
     input_tokens: int = 100,
     output_tokens: int = 50,
     cache_read: int = 200,
     cache_write: int = 300,
     type_: str = "assistant",
 ) -> str:
+    uuid_ = uuid_ or str(uuid.uuid4())
+    msg_id = msg_id or f"msg_{uuid_}"
     line: dict = {
         "type": type_,
-        "uuid": uuid_ or str(uuid.uuid4()),
+        "uuid": uuid_,
         "sessionId": session_id,
         "timestamp": timestamp,
         "cwd": cwd,
@@ -519,7 +522,8 @@ class TestHarvestFile:
         assert len(records) == 2
 
     def test_same_msg_id_different_uuid_both_counted(self, tmp_path):
-        """(b) Two lines with the same message.id but different uuid: both count."""
+        """(b) Two lines with the same message.id but different uuid: harvest_file
+        returns both; the DB books the answer once (test_harvest_answer_once.py)."""
         from app.services.token_harvester import harvest_file
 
         jsonl = tmp_path / "session.jsonl"

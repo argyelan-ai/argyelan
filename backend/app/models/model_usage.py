@@ -5,7 +5,8 @@ check_budget_warnings (cost_collector) reads from this table too; CostEvent
 is retained only as a historical archive (last write 04/2026).
 
 Data source: JSONL transcripts written by Claude Code / openclaude.
-Dedup key: top-level `uuid` (UNIQUE) — NEVER message.id (has collisions).
+Dedup: `uuid` (UNIQUE) is the line key; `message_id` is the ANSWER key (see
+ModelUsageEvent.message_id and docs/decisions/123-each-answer-counts-once.md).
 """
 import uuid
 from datetime import datetime
@@ -15,10 +16,10 @@ from sqlmodel import Column, Field, SQLModel
 
 
 class ModelUsageEvent(SQLModel, table=True):
-    """An assistant line from a JSONL transcript.
+    """One answer of a model, read from a JSONL transcript.
 
-    One row = one message (uuid UNIQUE). Idempotent: can run over the
-    same files any number of times without duplicates.
+    One row = one answer (``message_id`` and ``message_uuid`` UNIQUE).
+    Idempotent: can run over the same files any number of times.
     """
 
     __tablename__ = "model_usage_events"
@@ -61,6 +62,14 @@ class ModelUsageEvent(SQLModel, table=True):
     cache_read_tokens: int = Field(default=0)   # cache_read_input_tokens
     cache_write_tokens: int = Field(default=0)  # cache_creation_input_tokens (5m+1h)
 
+    # The answer this row books: ``<message.id>|<requestId>`` of the Claude Code
+    # transcript line (``<message.id>`` alone when the provider sends no
+    # requestId). One answer is written as several lines with several uuids;
+    # this row is the line with the highest output, kept up to date as later
+    # lines arrive. NULL: rows booked before 0250 and every non-Claude-Code
+    # source (omp, grok, hermes) — those keep the uuid as their only key.
+    message_id: str | None = Field(default=None, nullable=True)
+
     # Computed cost (from model_prices at insert time)
     cost_usd: float | None = Field(default=None, nullable=True)
 
@@ -78,6 +87,9 @@ class ModelUsageEvent(SQLModel, table=True):
     source_file: str = Field()  # JSONL path for debug + re-harvest skip
 
     __table_args__ = (
+        # One row per answer, across all files and sources. Only Claude Code
+        # lines carry the key; NULLs never collide.
+        Index("uq_model_usage_events_message_id", "message_id", unique=True),
         Index("ix_model_usage_model_ts", "model", "ts"),
         Index("ix_model_usage_agent_ts", "agent_id", "ts"),
         Index("ix_model_usage_harness_ts", "harness", "ts"),
@@ -107,7 +119,7 @@ class ModelPrice(SQLModel, table=True):
     )
     priority: int = Field(default=0, index=True)
     # Higher priority = more specific pattern wins when matching.
-    # Fallback `*` has priority=0 (lowest).
+    # A `*` row at 0 USD is no price (match_price skips it).
 
     note: str | None = Field(default=None, nullable=True)
 
@@ -130,3 +142,41 @@ class ModelUsageHarvestState(SQLModel, table=True):
             DateTime(timezone=True), server_default=text("CURRENT_TIMESTAMP")
         )
     )
+
+
+class ModelUsageRemoved(SQLModel, table=True):
+    """Rows the count-once cleanup removed (scripts/count_answers_once.py).
+
+    A copy of the removed row (same columns, original ``id``) plus why and which
+    row stayed. It is the backup before every delete, and the harvester never
+    books a ``message_uuid`` that stands here again. No foreign keys: the
+    history of what was removed must survive the agent or task it pointed at.
+    """
+
+    __tablename__ = "model_usage_events_removed"
+
+    id: uuid.UUID = Field(primary_key=True)
+    agent_id: uuid.UUID | None = Field(default=None, nullable=True)
+    task_id: uuid.UUID | None = Field(default=None, nullable=True)
+    harness: str
+    head_run_id: str | None = Field(default=None, nullable=True)
+    locality: str | None = Field(default=None, nullable=True)
+    model: str
+    provider: str | None = Field(default=None, nullable=True)
+    session_id: str
+    message_uuid: str = Field(index=True)
+    message_id: str | None = Field(default=None, nullable=True)
+    input_tokens: int = Field(default=0)
+    output_tokens: int = Field(default=0)
+    cache_read_tokens: int = Field(default=0)
+    cache_write_tokens: int = Field(default=0)
+    cost_usd: float | None = Field(default=None, nullable=True)
+    ts: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    harvested_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    source_file: str
+    # Why and what stayed instead.
+    removed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    reason: str  # "transcript" (same message_id) | "window" (no transcript: 600 s rule)
+    kept_id: uuid.UUID
