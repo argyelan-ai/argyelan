@@ -1699,6 +1699,10 @@ async def test_a_repeated_send_never_starts_a_new_attempt(chat, daemon):
     assert (await chat.again())[1]["duplicate"] is False and daemon.ran == ["hello"]
 
 
+# On SQLite every session shares one connection: a session that only read rolls
+# back what another one has not committed yet, and nobody is the first. So the
+# race is asked where each session has its own connection.
+@pytest.mark.postgres
 async def test_again_on_two_devices_is_one_attempt(chat, daemon):
     daemon.busy = True
     await chat.send()
@@ -1706,6 +1710,34 @@ async def test_again_on_two_devices_is_one_attempt(chat, daemon):
     daemon.busy = False
     said = await asyncio.gather(*[chat.again() for _ in range(4)])
     assert sorted(s[1]["duplicate"] for s in said) == [False, True, True, True] and daemon.ran == ["hello"]
+    assert len(daemon.seen) == 2, "the agent was asked again by more than one of them"
+
+
+@pytest.mark.postgres
+async def test_again_while_another_device_reads_before_the_note_is_committed(chat, daemon, monkeypatch):
+    daemon.busy = True
+    await chat.send()
+    daemon.restart()
+    daemon.busy = False
+    made, read = database.async_session_maker, []
+
+    def maker():
+        db = made()
+        commit = db.commit
+
+        async def _commit():
+            async with made() as other:  # another device looks, and closes without a commit
+                read.append((await other.execute(select(ChatSentMessage.state))).first())
+            await commit()
+
+        db.commit = _commit
+        return db
+
+    monkeypatch.setattr(database, "async_session_maker", maker)
+    said = await asyncio.gather(*[chat.again() for _ in range(4)])
+    assert read, "nobody read in between, so nothing was tried"
+    assert sorted(s[1]["duplicate"] for s in said) == [False, True, True, True] and daemon.ran == ["hello"]
+    assert len(daemon.seen) == 2, "the agent was asked again by more than one of them"
 
 
 async def test_again_when_the_other_device_was_faster_by_a_moment(chat, daemon, monkeypatch):
