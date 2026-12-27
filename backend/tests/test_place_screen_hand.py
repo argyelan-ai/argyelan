@@ -69,7 +69,7 @@ class FakeX:
 
     def did(self) -> list[dict]:
         """What the person did on the display: not the questions, not the let-go."""
-        return [a for a in self.acts if a["op"] not in ("popups", "release")]
+        return [a for a in self.acts if a["op"] not in ("popups", "release", "forget")]
 
 
 class Rig:
@@ -675,7 +675,7 @@ async def test_every_way_back_lets_go_of_all_keys_and_closes_menus_first(way_bac
         real_open = r.door.open
 
         async def open_and_note():
-            order.append(("door_open", _released(r), r.x.popups))
+            order.append(("door_open", _released(r), {"op": "forget"} in r.x.acts, r.x.popups))
             await real_open()
 
         r.door.open = open_and_note
@@ -690,7 +690,8 @@ async def test_every_way_back_lets_go_of_all_keys_and_closes_menus_first(way_bac
                 if not r.keeper.person and order:
                     break
                 await asyncio.sleep(0.02)
-        assert order == [("door_open", True, 0)], "let go and menus closed before the agent's door opened"
+        assert order == [("door_open", True, True, 0)], \
+            "let go, the clipboard and selections forgotten, menus closed, before the agent's door opened"
         escapes = [a for a in r.x.did() if a.get("sym") == "Escape"]
         assert len(escapes) == 4, "one Escape for each open menu"
     finally:
@@ -702,7 +703,20 @@ async def test_the_keeper_ending_lets_go_and_ends_its_x_child(rig):
     await rig.put({"type": "mouse", "kind": "down", "x": 0.5, "y": 0.5, "button": "left", "clicks": 1})
     rig.x.acts.clear()
     await rig.control.hand.end()
-    assert [a["op"] for a in rig.x.acts] == ["release", "end"]
+    assert [a["op"] for a in rig.x.acts] == ["release", "forget", "end"]
+
+
+async def test_the_take_forgets_what_the_agent_copied(rig):
+    """The person must not paste the agent's clipboard by accident."""
+    await rig.ask({"op": "take"})
+    assert [a["op"] for a in rig.x.acts][:2] == ["release", "forget"]
+
+
+async def test_a_line_that_drops_keeps_the_persons_clipboard(rig):
+    await rig.ask({"op": "take"})
+    rig.x.acts.clear()
+    await rig.ask({"op": "release"})
+    assert [a["op"] for a in rig.x.acts] == ["release"], "their control and their clipboard stay"
 
 
 async def test_a_dialog_is_never_answered_by_the_give_back(rig):

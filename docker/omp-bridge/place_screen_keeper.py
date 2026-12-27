@@ -1766,7 +1766,7 @@ class Hand:
             if k.door_state() != "closed":
                 await self._open()
                 raise CdpError(CUT_UNCONFIRMED)
-            await self._let_go(close_menus=False)  # nothing pressed from before
+            await self._let_go(close_menus=False, forget=True)  # nothing pressed, nothing copied from before
             k.person = True
             self._hold()
             logger.info("control_taken")
@@ -1803,7 +1803,7 @@ class Hand:
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
-            await self._let_go(close_menus=True)
+            await self._let_go(close_menus=True, forget=True)
             await self._open()
             logger.info("control_given_back")
 
@@ -1817,16 +1817,20 @@ class Hand:
     async def end(self) -> None:
         """The keeper ends: let go of everything, then end the X child."""
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(self._let_go(close_menus=False), INPUT_WAIT_S)
+            await asyncio.wait_for(self._let_go(close_menus=False, forget=True), INPUT_WAIT_S)
         await self.x.end()
 
-    async def _let_go(self, *, close_menus: bool) -> None:
-        """Every key and button up; then, unless a page's dialog is open (Escape
-        would answer it), Escape until no menu or popup is left."""
+    async def _let_go(self, *, close_menus: bool, forget: bool = False) -> None:
+        """Every key and button up; with ``forget`` the clipboard and the
+        selections lose their owner (what one side copied is not pasted by
+        the other); then, unless a page's dialog is open (Escape would answer
+        it), Escape until no menu or popup is left."""
         if self.keeper.display is None:
             return
         with contextlib.suppress(CdpError, OSError, asyncio.TimeoutError):
             await self.x.ask({"op": "release"})
+            if forget:
+                await self.x.ask({"op": "forget"})
             if not close_menus or any(self.keeper.dialogs.values()):
                 return
             for _ in range(MAX_ESCAPES):
@@ -1970,7 +1974,8 @@ def xinput_main() -> int:  # pragma: no cover — needs a display; proven in a p
     """The child: XTEST on ``$DISPLAY`` with ``$XAUTHORITY``. Acts, one JSON
     line each: ``move`` x y, ``button`` button down, ``key`` sym down,
     ``wheel`` button n, ``text`` (a piece of text), ``popups`` (open menus
-    and popup windows), ``release`` (every key and button it pressed up). A
+    and popup windows), ``forget`` (clipboard and selections without an
+    owner), ``release`` (every key and button it pressed up). A
     character the keyboard has goes in with its own key (and shift); the
     others get free key codes mapped to them, a batch at a time, with a short
     wait before and after so that Chromium reads the new mapping (measured:
@@ -2003,6 +2008,8 @@ def xinput_main() -> int:  # pragma: no cover — needs a display; proven in a p
     xl.XQueryTree.argtypes = [c_void_p, c_ulong, ctypes.POINTER(c_ulong), ctypes.POINTER(c_ulong),
                               ctypes.POINTER(ctypes.POINTER(c_ulong)), ctypes.POINTER(c_uint)]
     xl.XGetWindowAttributes.argtypes = [c_void_p, c_ulong, ctypes.POINTER(Attributes)]
+    xl.XInternAtom.restype, xl.XInternAtom.argtypes = c_ulong, [c_void_p, ctypes.c_char_p, c_int]
+    xl.XSetSelectionOwner.argtypes = [c_void_p, c_ulong, c_ulong, c_ulong]
     xt.XTestFakeMotionEvent.argtypes = [c_void_p, c_int, c_int, c_int, c_ulong]
     xt.XTestFakeButtonEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
     xt.XTestFakeKeyEvent.argtypes = [c_void_p, c_uint, c_int, c_ulong]
@@ -2138,6 +2145,10 @@ def xinput_main() -> int:  # pragma: no cover — needs a display; proven in a p
                 text(str(req["text"])[:TEXT_PIECE])
             elif op == "popups":
                 out = {"n": popups()}
+            elif op == "forget":
+                for name in (b"PRIMARY", b"SECONDARY", b"CLIPBOARD"):
+                    xl.XSetSelectionOwner(d, xl.XInternAtom(d, name, 0), 0, 0)  # no owner, CurrentTime
+                sync()
             elif op == "release":
                 for b in sorted(buttons):
                     button(b, False)
