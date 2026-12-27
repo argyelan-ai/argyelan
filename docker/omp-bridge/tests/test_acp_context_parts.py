@@ -98,6 +98,15 @@ def test_unreadable_number_returns_none():
     ) is None
 
 
+def test_a_line_that_cannot_be_read_returns_none_without_a_sum_to_compare():
+    assert read_context_parts(RECORDED.replace("120 tokens", "some tokens"), None) is None
+
+
+def test_used_reserve_and_free_must_fill_the_window():
+    assert read_context_parts(RECORDED.replace("883352 tokens", "883353 tokens"), 7938) is not None
+    assert read_context_parts(RECORDED.replace("883352 tokens", "883350 tokens"), 7938) is None
+
+
 def test_empty_text_returns_none():
     assert read_context_parts("", None) is None
 
