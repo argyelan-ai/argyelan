@@ -97,7 +97,7 @@ async def test_with_places_off_the_same_walk_is_the_one_of_before(rig, monkeypat
     monkeypatch.setattr(settings, "places_per_chat", False)
     handed: list[str] = []
 
-    async def hand_over(place, message_id, text, *, before):
+    async def hand_over(place, message_id, text, *, before, steer):
         handed.append(text)
         return chat_messages.Sent({"state": "queued"})
 

@@ -232,6 +232,11 @@ _SAID_FOR_S = 5.0
 _said: dict[uuid.UUID, tuple[float, frozenset[str]]] = {}
 
 
+#: What a chat's program says of itself in its state. ``steers``: it takes a
+#: message while it works.
+_CAN = ("messageIds", "opensNow", "steers")
+
+
 async def confirms_ids(agent: Any) -> bool:
     """Does the program that runs *now* confirm a message by its id? An
     agent's image can be older than what its harness is declared to do.
@@ -252,9 +257,9 @@ async def _says(agent: Any) -> frozenset[str]:
     state = await asyncio.to_thread(acp_chat_transport.read_acp_chat_state, agent)
     if state is None and place_id_of(agent) is not None:
         # Before a place's first start no daemon has written its file. It will
-        # run MC's own image, which can both; the send itself asks it live.
-        return frozenset(("messageIds", "opensNow"))
-    return frozenset(w for w in ("messageIds", "opensNow") if isinstance(state, dict) and state.get(w) is True)
+        # run MC's own image, which can all of it; the send itself asks it live.
+        return frozenset(_CAN)
+    return frozenset(w for w in _CAN if isinstance(state, dict) and state.get(w) is True)
 
 
 async def shows(session: AsyncSession, chat: Chat) -> frozenset[str]:

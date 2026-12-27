@@ -308,6 +308,10 @@ def _buttons(value: Any) -> list[dict[str, Any]]:
 
 # ── The table ────────────────────────────────────────────────────────────
 
+def _only_yes(value: Any) -> bool | None:
+    return True if value is True else None
+
+
 _SAID = {"text": needed(said), "chars": number, "incomplete": flag}
 helper = record(
     ("id", "status"), plain="id", id=name, agent=name, task=said, model=name, effort=name, doing=said,
@@ -320,12 +324,17 @@ _CARD = {"code": code, "data": scalars, **_SAID}
 ENTRY: dict[str, dict[str, Check]] = {
     "message": {
         "role": one_of("user", "assistant", other=None), "message": name,
-        "origin": one_of(*ORIGINS, other=None), **_SAID,
+        "origin": one_of(*ORIGINS, other=None),
+        # Taken in by the turn that ran, and whether that turn ended before
+        # the agent did anything after it.
+        "steered": _only_yes, "unanswered": _only_yes, **_SAID,
     },
     "thinking": {"duration_ms": number, **_SAID},
     "tool": {
         "status": one_of("running", "done", "failed", "stopped", "unfinished", other="unfinished"),
         "kind": one_of(*TOOL_KINDS, other="other"), "name": name, "title": title, "call": name, "input": given,
+        # Its command works on beside the turn.
+        "background": _only_yes,
         "result": said, "result_chars": number, "exit_code": number, "found": record(matches=number, files=number),
         "details": details, "details_cut": flag, "locations": listed(path), "ended_at": when,
         "diffs": listed(record(("path", "oldText", "newText"), plain="path", path=path, oldText=source, newText=source, truncated=flag)),

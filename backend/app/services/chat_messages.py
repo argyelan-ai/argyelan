@@ -71,7 +71,7 @@ DISMISSED = "dismissed"
 #: remembers that: the program has been told to refuse the id and calls it
 #: ``withdrawn`` from then on. A client is told ``accepted``.
 UNPROVEN = "unproven"
-_WORDS = frozenset({"queued", "starting", "handed_over", "ended", "lost", WITHDRAWN})
+_WORDS = frozenset({"queued", "starting", "steering", "handed_over", "ended", "lost", WITHDRAWN})
 #: Ends after which the message is done: asked for once more, it is a
 #: duplicate. Every other end is a turn that broke off.
 _DONE = frozenset({"answered", "cancelled", "empty_turn", "stop_incomplete"})
@@ -168,8 +168,18 @@ def _waits_beside_an_older_entry(session: AsyncSession):
     is: the second attempt waits until one of its own has begun. That means
     something only where turns are written at all, which is the case when an
     earlier attempt has one; else (an agent without a journal) the entry
-    decides, as it always did."""
-    return (ChatSentMessage.attempt > 1) & _turn_of(session, earlier=True) & ~_turn_of(session, earlier=False)
+    decides, as it always did. An attempt that steered has no turn of its own:
+    its entry says so."""
+    return (ChatSentMessage.attempt > 1) & (_turn_of(session, earlier=True) | _steered(session)) \
+        & ~_turn_of(session, earlier=False)
+
+
+def _steered(session: AsyncSession):
+    """The message's entry stands in the turn that took it in."""
+    postgres = session.bind is None or session.bind.dialect.name == "postgresql"
+    return or_(*(exists().where(
+        t.c.chat_id == _rows.c.chat_id, t.c.source_key == "msg:" + _rows.c.message_id,
+        t.c.payload["steered"].as_boolean().is_(True)) for t in (_both_events if postgres else [_events])))
 
 
 def _no_entry_yet(session: AsyncSession):
@@ -223,7 +233,7 @@ async def _write(chat_id: uuid.UUID, message_id: str, values: dict[str, Any], *,
     program is back, and certain."""
     final = (WITHDRAWN,) if values.get("state") == WITHDRAWN else (WITHDRAWN, DISMISSED)
     still: tuple[Any, ...] = () if as_seen is None else (_rows.c.state == as_seen.state, _rows.c.attempt == as_seen.attempt)
-    if values.get("state") in ("queued", "starting"):
+    if values.get("state") in ("queued", "starting", "steering"):
         # Said before a Stop ended it, heard after.
         still += (or_(_rows.c.state.is_distinct_from("lost"), _rows.c.reason.is_distinct_from("cancelled"),
                       _rows.c.attempt < values.get("attempt", 0)),)
@@ -373,9 +383,11 @@ async def _commit_shelved(db: AsyncSession, shelved: _Shelved) -> None:
         raise
 
 
-async def send(place: Place, user: Any, message_id: str, text: str, attachments: list[uuid.UUID]) -> Sent:
+async def send(place: Place, user: Any, message_id: str, text: str, attachments: list[uuid.UUID], *,
+               steer: bool = False) -> Sent:
     """Takes a message and hands it to the chat's agent. :class:`Refused` and
-    the refusals of ``send_text``: nothing was done."""
+    the refusals of ``send_text``: nothing was done. ``steer``: while a turn of
+    a person runs it goes into that one; ``False``: it waits for the end."""
     if not text.strip() and not attachments:
         raise Refused("empty")
     if len(text) > MAX_TEXT:
@@ -385,7 +397,7 @@ async def send(place: Place, user: Any, message_id: str, text: str, attachments:
     if len(attachments) > MAX_ATTACHMENTS:
         raise Refused("bad_request")
     if place.place_id is not None:
-        return await _send_to_place(place, user, message_id, text, attachments)
+        return await _send_to_place(place, user, message_id, text, attachments, steer=steer)
     chat_id, agent = place.chat.id, place.agent
     confirmed = await confirms_ids(agent)
     async with database.async_session_maker() as db:
@@ -414,7 +426,7 @@ async def send(place: Place, user: Any, message_id: str, text: str, attachments:
         await _commit_shelved(db, shelved)
         if opened is not None:
             return opened
-    return await _hand_over(place, message_id, _wire_text(text, files, shelved.shelf), before=None)
+    return await _hand_over(place, message_id, _wire_text(text, files, shelved.shelf), before=None, steer=steer)
 
 
 async def again(place: Place, message_id: str) -> Sent:
@@ -541,8 +553,9 @@ async def who_is_busy(place: Place, answer: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _hand_over(place: Place, message_id: str, text: str, *, before: dict[str, Any] | None,
-                     again: bool | None = None) -> Sent:
-    """``before``: what the row said before this attempt, ``None`` = it is
+                     again: bool | None = None, steer: bool = False) -> Sent:
+    """``steer``: only a message its sender has just sent. One that waited with
+    MC, or is tried again, goes out for itself. ``before``: what the row said before this attempt, ``None`` = it is
     the first one. ``again``: whether it is a new attempt, when that is not
     what ``before`` says (a place hands over what waited, :func:`_deliver`)."""
     from app.services.claude_chat_runner import ClaudeChatRunnerError
@@ -553,6 +566,7 @@ async def _hand_over(place: Place, message_id: str, text: str, *, before: dict[s
             agent, text, origin=ORIGIN_OPERATOR, context=await _run_context(agent),
             **place.chat_kw, **({"message_id": message_id} if headless else {}), stored=True,
             **({"again": True} if headless and (before is not None if again is None else again) else {}),
+            **({"steer": True} if headless and steer else {}),
         )
         if said is None and headless:
             raise Refused("queue_full")  # the one refusal it does not raise
@@ -599,7 +613,8 @@ async def _hand_over(place: Place, message_id: str, text: str, *, before: dict[s
 # leaves a message that is sent once more and answered as a duplicate.
 
 
-async def _send_to_place(place: Place, user: Any, message_id: str, text: str, attachments: list[uuid.UUID]) -> Sent:
+async def _send_to_place(place: Place, user: Any, message_id: str, text: str, attachments: list[uuid.UUID], *,
+                         steer: bool = False) -> Sent:
     chat_id, program = place.chat.id, place.agent
     if not settings.places_per_chat:
         async with database.async_session_maker() as db:
@@ -634,7 +649,7 @@ async def _send_to_place(place: Place, user: Any, message_id: str, text: str, at
         await db.commit()
         if opened is not None:
             return opened
-    return await _deliver_now(place, message_id)
+    return await _deliver_now(place, message_id, steer=steer)
 
 
 async def _take_over_drafts(db: AsyncSession, place: Place, ids: list[uuid.UUID]) -> None:
@@ -728,13 +743,13 @@ async def _again_in_place(place: Place, message_id: str) -> Sent:
     return await _deliver_now(place, message_id, before=before)
 
 
-async def _deliver_now(place: Place, mine: str, *, before: dict[str, Any] | None = None) -> Sent:
+async def _deliver_now(place: Place, mine: str, *, before: dict[str, Any] | None = None, steer: bool = False) -> Sent:
     from app.services.places import Outcome
 
     async with reaching(place, wake=True) as outcome:
         if ready(outcome):
             try:
-                return await _deliver(place, mine, before=before)
+                return await _deliver(place, mine, before=before, steer=steer)
             except _Behind as exc:
                 # An earlier message's hand over has no known end: this one
                 # waits with MC behind it, and goes out after it by itself.
@@ -774,7 +789,7 @@ class _Behind(Exception):
         self.reason = reason
 
 
-async def _deliver(place: Place, mine: str | None, *, before: dict[str, Any] | None = None) -> Sent | None:
+async def _deliver(place: Place, mine: str | None, *, before: dict[str, Any] | None = None, steer: bool = False) -> Sent | None:
     """Under the hold: every message of the chat that MC has and the place
     has not, oldest first. ``mine``: the request's own message, whose "no"
     is the request's; ``None``: the worker, which hands over only to a
@@ -814,7 +829,8 @@ async def _deliver(place: Place, mine: str | None, *, before: dict[str, Any] | N
             continue
         try:
             sent = await _hand_over(
-                place, row.message_id, text, before=before if own else _waited(row), again=row.attempt > 1)
+                place, row.message_id, text, before=before if own else _waited(row), again=row.attempt > 1,
+                steer=steer and own)
         except Exception as exc:
             if own:
                 raise
@@ -1133,7 +1149,7 @@ async def waiting_of(session: AsyncSession, known_by_chat: dict[uuid.UUID, list[
             or_(*named, (
                 _no_entry_yet(session) & ChatSentMessage.new_chat_id.is_(None)
                 & (ChatSentMessage.state.is_(None)
-                   | ChatSentMessage.state.in_(("queued", "starting", "handed_over", "lost", UNPROVEN))))),
+                   | ChatSentMessage.state.in_(("queued", "starting", "steering", "handed_over", "lost", UNPROVEN))))),
         ).order_by(ChatSentMessage.accepted_at).limit(100 * len(known_by_chat))
     )).all()
     out: dict[uuid.UUID, list[dict[str, Any]]] = {}

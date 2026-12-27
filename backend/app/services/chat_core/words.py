@@ -236,7 +236,7 @@ def _message(
         differs = held.get("differs") or other or heard is not None and not _is_with_files(heard, row)
         return {
             "kind": "message", "role": "user", "text": row.text, "origin": row.origin, "message": row.message_id,
-            **{k: payload[k] for k in ("ts", "began", "incomplete") if k in payload}, "record": MC, **back,
+            **{k: payload[k] for k in ("ts", "began", "incomplete", "steered", "unanswered") if k in payload}, "record": MC, **back,
             **({"attachments": row.attachments} if row.attachments else {}), **({"differs": True} if differs else {}),
         }
     if held.get("record") in (MC, BEFORE):

@@ -108,6 +108,12 @@ before the session was open), and more than once. It is **no
 entry yet**: that comes when its turn starts, because that is its place in the
 chat. A message sent without an id gets one that begins with `local-`.
 
+**A message that steers** the turn that runs says `"steering":true` in `accepted` (and `since`, when, in ms). It has no
+`turn_started`: either the entry `msg:<id>` with `steered: true` comes in the turn that runs, which is where it arrived, or it is
+`accepted` once more with `queued` (the turn did not take it), or `lost`. When its turn ends before the agent did anything after
+it, the entry comes again with `unanswered: true`, before the `turn_ended`. Only when the program had not said what became of it
+until then can its entry follow the end of the turn.
+
 **Sent again** (after `lost`, or after its turn broke off) a message keeps its id: `attempt` counts up
 in `accepted` and `turn_started`, and `msg:<id>` comes a second time. It is the same bubble. It
 **stays at its first place**; its `turn` is the new one, and of several native ids the **last**
@@ -173,7 +179,7 @@ harness has no way to tell. `background`: as in `turn_ended`, `null` when nothin
 
 | `kind` | `key` | `data` |
 |---|---|---|
-| `message` | `msg:<message id>` | `role: "user"`, `text`, `origin` (`operator` · `task` · `nudge` · `handoff` · `null` unknown), `message` |
+| `message` | `msg:<message id>` | `role: "user"`, `text`, `origin` (`operator` · `task` · `nudge` · `handoff` · `null` unknown), `message`; of one that steered `steered: true`, and `unanswered: true` when nothing came of it |
 | `message` | `e:<turn>:<k>` | `role: "assistant"`, `text` |
 | `thinking` | `e:<turn>:<k>` | `text`, `duration_ms` (not in a turn of trigger `harness`) |
 | `tool` | `tool:<turn>:<call id>` | see below |
@@ -193,6 +199,7 @@ the harness does not know this text after a restart.
 | Field | Meaning |
 |---|---|
 | `status` | `running` → `done` · `failed` · `stopped` · `unfinished` (its turn ended without an end of the step) |
+| `background` | `true`: its command works on beside the turn. Then `running` stays until the harness says that it ended; at the end of the turn it is `unfinished` and still `background` |
 | `kind` | what sort of step: `read` · `edit` · `delete` · `move` · `search` · `execute` · `think` · `fetch` · `other`. The words of ACP: a surface decides by this, never by `name` |
 | `name`, `title`, `call`, `input` | the harness's own name, one line for a person, the call's id, what the tool was given |
 | `result`, `result_chars` | text, `null` until there is some; the full length when cut (over 64 Ki) |

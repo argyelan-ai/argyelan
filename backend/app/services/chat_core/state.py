@@ -115,7 +115,9 @@ def _message(f: dict[str, Any], line: dict[str, Any]) -> None:
     said = line.get("text") if isinstance(line.get("text"), str) else ""
     origin = line.get("origin")
     f["queue"].append({
-        "messageId": mid, "state": "queued" if line.get("queued") is True else "starting",
+        "messageId": mid,
+        # ``steering``: on its way into the turn that runs.
+        "state": "steering" if line.get("steering") is True else "queued" if line.get("queued") is True else "starting",
         "attempt": _count(line.get("attempt")) or 1,
         "origin": origin if isinstance(origin, str) and origin in values.ORIGINS else None,
         # Accepted once more because the program did not start: it keeps its place.
@@ -167,7 +169,9 @@ def _turn_ended(f: dict[str, Any], line: dict[str, Any]) -> None:
 
 def _entry(f: dict[str, Any], line: dict[str, Any]) -> None:
     _still_open(f, line)
-    data = line.get("data")
+    data, key = line.get("data"), line.get("key")
+    if isinstance(data, dict) and data.get("steered") is True and isinstance(key, str) and key.startswith("msg:"):
+        f["queue"] = [m for m in f["queue"] if m["messageId"] != key[4:]]  # the turn took it in
     if line.get("kind") != "tool" or not isinstance(data, dict):
         return
     for helper in values.listed(values.helper)(data.get("helpers")):

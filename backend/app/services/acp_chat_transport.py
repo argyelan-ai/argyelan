@@ -9,7 +9,8 @@ session:
 ===============  ======================================  ==========================
 ``prompt``       ``{"text": "...", "mode"?: "queue",``   ``{"ok":true,"turn":n}`` ·
                  ``"origin"?: "operator",``              ``{"ok":true,"queued":true,...}`` ·
-                 ``"messageId"?: "…"}``                  ``{"ok":true,"duplicate":true,"delivery":{...}}`` ·
+                 ``"messageId"?: "…",``                  ``{"ok":true,"duplicate":true,"delivery":{...}}`` ·
+                 ``"steer"?: true}``                     ``{"ok":true,"steering":true,"delivery":{...}}`` ·
                                                          ``{"ok":false,"error":"busy"}``
 ``new_session``  ``{"mode"?: "queue",``                 ``{"ok":true,"previousSessionId":...}``
                  ``"requestId"?: "…"}``
@@ -41,6 +42,8 @@ Plan mode needs no op of its own: ``config`` with ``{"id":"mode","value":
 
 ``mode: "queue"`` is the chat's follow-up message: if a turn is running,
 the daemon holds the job back and delivers it as soon as the turn ends.
+``steer: true`` beside it: into the turn that runs, where the agent can take
+it; everywhere else, and with an older daemon, it waits like any other.
 Without ``mode`` it stays a ``busy`` refusal (the machine callers of the
 bridge retry on their next poll themselves).
 
@@ -169,7 +172,7 @@ class ChatTransport(Protocol):
 
     async def prompt(self, text: str, mode: str | None = None,
                      origin: str | None = None, context: str | None = None,
-                     message_id: str | None = None, again: bool = False) -> dict: ...
+                     message_id: str | None = None, again: bool = False, steer: bool = False) -> dict: ...
 
     async def new_session(self, mode: str | None = None,
                           request_id: str | None = None) -> dict: ...
@@ -381,10 +384,12 @@ class DockerCtlTransport:
 
     async def prompt(self, text: str, mode: str | None = None,
                      origin: str | None = None, context: str | None = None,
-                     message_id: str | None = None, again: bool = False) -> dict:
-        """``again``: a new attempt of a message that was lost."""
+                     message_id: str | None = None, again: bool = False, steer: bool = False) -> dict:
+        """``again``: a new attempt of a message that was lost. ``steer``:
+        into the turn that runs, when that can be."""
         return await self._call(
-            "prompt", {**_prompt_payload(text, mode, origin, context, message_id), **({"again": True} if again else {})})
+            "prompt", {**_prompt_payload(text, mode, origin, context, message_id), **({"again": True} if again else {}),
+                       **({"steer": True} if steer else {})})
 
     async def new_session(self, mode: str | None = None,
                           request_id: str | None = None) -> dict:
@@ -471,10 +476,12 @@ class HttpCtlTransport:
 
     async def prompt(self, text: str, mode: str | None = None,
                      origin: str | None = None, context: str | None = None,
-                     message_id: str | None = None, again: bool = False) -> dict:
-        """``again``: a new attempt of a message that was lost."""
+                     message_id: str | None = None, again: bool = False, steer: bool = False) -> dict:
+        """``again``: a new attempt of a message that was lost. ``steer``:
+        into the turn that runs, when that can be."""
         return await self._call(
-            "prompt", {**_prompt_payload(text, mode, origin, context, message_id), **({"again": True} if again else {})})
+            "prompt", {**_prompt_payload(text, mode, origin, context, message_id), **({"again": True} if again else {}),
+                       **({"steer": True} if steer else {})})
 
     async def new_session(self, mode: str | None = None,
                           request_id: str | None = None) -> dict:

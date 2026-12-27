@@ -598,7 +598,7 @@ async def test_the_state_says_what_the_chat_can_do(client, place, monkeypatch):
     async def can():
         return (await client.get(f"{BASE}/{place.own}/entries", headers=auth)).json()["state"]["capabilities"]
 
-    assert await can() == {"cancel": "yes", "queue": "adapter", "messageIds": True, "open": False, "attachments": ["file", "image"],
+    assert await can() == {"cancel": "yes", "queue": "adapter", "steer": "no", "messageIds": True, "open": False, "attachments": ["file", "image"],
                            "attachmentLimits": {"bytes": MAX_BYTES, "count": 20}}
     says["opensNow"] = True
     chat_place._said.clear()
