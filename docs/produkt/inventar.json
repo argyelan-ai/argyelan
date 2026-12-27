@@ -809,6 +809,7 @@
     "messages",
     "model_prices",
     "model_usage_events",
+    "model_usage_events_removed",
     "model_usage_harvest_state",
     "notifications",
     "places",
