@@ -344,6 +344,15 @@ const PLAY = {
     }
     await a.grow(colour === "blue" ? "Done. f1 is red, f2 to f5 are blue, as you asked on the way." : "Done. All five files are red.");
   },
+  /** A command copies a page of the folder (no write step): only the folder knows the copy. */
+  copy: async (a) => {
+    const files = a.chat.placeFiles ?? {};
+    const from = Object.keys(files).find((f) => /\.html?$/i.test(f)) ?? "page.html";
+    const to = from.replace(/(\.html?)$/i, "-copy$1");
+    await a.step("execute", `$ cp /workspace/files/${from} /workspace/files/${to}`, 400);
+    a.chat.placeFiles = { ...files, [to]: { ...(files[from] ?? { body: "<!doctype html><title>Copy</title><h1>Copy</h1>" }), at: Date.now() } };
+    await a.grow(`Copied to ${to}.`, false, 20);
+  },
   many: async (a) => {
     for (let n = 1; n <= 200; n++) await a.step("execute", `$ step ${n}`, 20);
     await a.grow("200 steps.");
@@ -1194,6 +1203,13 @@ const dev = {
     if (files) c.placeFiles = files;
     if (truncated !== undefined) c.placeTruncated = truncated;
     place(c, change);
+  },
+  /** One file of a chat's folder is gone (the agent deleted it). */
+  unfile: ({ chat, path }) => {
+    const c = chats.get(chat);
+    const { [path]: gone, ...rest } = c.placeFiles ?? {};
+    c.placeFiles = rest;
+    return { gone: !!gone };
   },
   /** Whose server this is: `check.mjs` asks before it touches anything. */
   token: () => ({ token: arg("--token", null), real: false }),
