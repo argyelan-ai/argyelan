@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from app.services.places import PLACE_UID
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -12,16 +14,18 @@ DOCKERFILE = REPO_ROOT / "docker/omp-bridge/Dockerfile"
 
 def check_agent_user(text: str, uid: int = PLACE_UID) -> list[str]:
     lines = text.splitlines()
-    agent_lines = [(i, line) for i, line in enumerate(lines)
-                   if re.search(r"\buseradd\b", line) and re.search(r"\bagent\b", line)]
-    if len(agent_lines) != 1:
-        return [f"expected exactly one useradd for agent, found {len(agent_lines)}"]
-    index, line = agent_lines[0]
-    problems: list[str] = []
-    if not re.search(rf"(?<![\w-])-u\s+{uid}(?!\d)", line):
-        problems.append(f"useradd for agent must carry -u {uid}")
-    if not re.search(rf"(?<![\w-])-g\s+{uid}(?!\d)", line):
-        problems.append(f"useradd for agent must carry -g {uid}")
+    # Only the useradd command itself, and only where the line runs (no comment):
+    # the groupadd beside it carries a -g and the name as well.
+    commands = [(i, line.split("useradd", 1)[1].split("&&")[0]) for i, line in enumerate(lines)
+                if "useradd" in line and not line.lstrip().startswith("#")]
+    agents = [(i, cmd.split()) for i, cmd in commands if cmd.split()[-1:] == ["agent"]]
+    if len(agents) != 1:
+        return [f"expected exactly one useradd for agent, found {len(agents)}"]
+    index, words = agents[0]
+    problems = [f"useradd for agent must carry {flag} {uid}" for flag in ("-u", "-g")
+                if (flag, str(uid)) not in zip(words, words[1:])]
+    if not re.search(rf"\bgroupadd\b[^&]*\s-g\s+{uid}\s+agent\b", lines[index]):
+        problems.append(f"groupadd for agent must carry -g {uid}")
     install = next((i for i, l in enumerate(lines) if "apt-get install" in l), None)
     if install is None or index >= install:
         problems.append("agent useradd must stand before the first apt-get install")
@@ -41,6 +45,19 @@ def test_check_agent_user_fails_on_a_changed_number():
     text = DOCKERFILE.read_text(encoding="utf-8")
     assert check_agent_user(_only_agent_line(text, lambda l: re.sub(r"(-u\s+)\d+", r"\g<1>998", l)))
     assert check_agent_user(_only_agent_line(text, lambda l: re.sub(r"(-g\s+)\d+", r"\g<1>998", l)))
+
+
+@pytest.mark.parametrize("old, new", [
+    ("useradd -r -u 999 -g 999", "useradd -r -u 999 -g 998"),
+    ("useradd -r -u 999 -g 999", "useradd -r -u 999"),
+    ("groupadd -r -g 999", "groupadd -r"),
+    ("-m agent", "-m other"),
+    ("RUN groupadd", "# RUN groupadd"),
+])
+def test_check_agent_user_looks_at_each_command_alone(old, new):
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert old in text
+    assert check_agent_user(text.replace(old, new, 1))
 
 
 def test_check_agent_user_fails_without_u():
