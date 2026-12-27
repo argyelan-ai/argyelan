@@ -60,8 +60,7 @@ describe("a message while the agent works", () => {
     type("Blue instead.");
     fireEvent.click(button(C.sendSteer)!);
     await tick();
-    expect(sent.at(-1)).toMatchObject({ text: "Blue instead." });
-    expect(sent.at(-1)!.deliver).not.toBe("queue");
+    expect(sent.at(-1)).toMatchObject({ text: "Blue instead.", deliver: "steer" });
     type("Then sum up.");
     fireEvent.click(button(C.waitFirst)!);
     fireEvent.click(button(C.sendWait)!);
@@ -69,6 +68,21 @@ describe("a message while the agent works", () => {
     expect(sent.at(-1)).toMatchObject({ text: "Then sum up.", deliver: "queue" });
     type("And green.");
     expect(button(C.sendSteer)).not.toBeNull();
+  });
+
+  it("says before it is sent that a command or a file waits for a turn of its own", async () => {
+    await show();
+    for (const text of ["/compact", "  /compact", "Read @notes.txt first"]) {
+      type(text);
+      expect(button(C.sendSteer)).toBeNull();
+      expect(button(C.waitFirst)).toBeNull();
+      fireEvent.click(button(C.sendWait)!);
+      await tick();
+      expect(sent.at(-1)).toMatchObject({ text: text.trim(), deliver: "queue" });
+    }
+    type("Blue instead.");
+    expect(button(C.sendSteer)).not.toBeNull();
+    expect(button(C.waitFirst)).not.toBeNull();
   });
 
   it("offers no choice where the program cannot, or an older server says nothing of it", async () => {

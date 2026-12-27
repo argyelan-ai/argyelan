@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { steersAsWords } from "../steers";
 import { EMPTY, reduce } from "../store";
 import { buildTimeline, type MessageItem, type TurnItem } from "../timeline";
 import type { ChatStateDoc, EntryEvent } from "../types";
@@ -94,5 +96,14 @@ describe("a message the agent took in while it worked", () => {
   it("waits, and says why, where the program cannot take it earlier", () => {
     const tl = steered({ after: false, doc: { queue: [{ messageId: "m3", state: "queued", origin: "operator", text: "Then sum up." }], capabilities: { cancel: "yes", queue: "adapter", steer: "no", messageIds: true } } });
     expect((tl.items.at(-1) as MessageItem).status).toEqual({ kind: "queued", down: false, late: true });
+  });
+});
+
+describe("what a message says decides whether it can steer", () => {
+  it("as the chat's daemon decides it", () => {
+    // Read, not imported: the image is built without the bridge beside it.
+    const WORDS = JSON.parse(readFileSync("../docker/omp-bridge/tests/fixtures/steering/words.json", "utf8")) as Record<"steers" | "waits", string[]>;
+    expect(WORDS.steers.filter((text) => !steersAsWords(text))).toEqual([]);
+    expect(WORDS.waits.filter((text) => steersAsWords(text))).toEqual([]);
   });
 });

@@ -833,7 +833,7 @@ export class ChatSession {
     // Without a network nothing leaves the device: certain, no need to ask.
     if (!this.online()) return this.setItem(id, item.unsure ? { phase: "unconfirmed" } : { phase: "failed", reason: "no_connection", unsent: true });
     try {
-      const { newChat } = await this.transport.send({ messageId: id, text: item.text, attachments: item.attachments, ...(item.wait ? { deliver: "queue" as const } : {}) });
+      const { newChat } = await this.transport.send({ messageId: id, text: item.text, attachments: item.attachments, deliver: item.wait ? "queue" : "steer" });
       this.signedIn();
       this.dismissBusy();
       if (newChat) {

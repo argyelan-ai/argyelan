@@ -27,6 +27,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { steersAsWords } from "../../src/lib/chatCore/steers.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const arg = (name, fallback) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : fallback);
@@ -1280,7 +1281,7 @@ function take(chat, { messageId, text, attachments, deliver }) {
   if (!chat.queue.includes(messageId)) chat.queue.push(messageId);
   // While an operator's turn runs and nothing waits before it, the message goes
   // into that turn, unless the operator asked it to wait for the end.
-  if (deliver !== "queue" && chat.turn?.steers && chat.known.capabilities.steer === "yes" && chat.queue.length === 1 && chat.agentAlive) return steer(chat, messageId);
+  if (deliver === "steer" && steersAsWords(text) && chat.turn?.steers && chat.known.capabilities.steer === "yes" && chat.queue.length === 1 && chat.agentAlive) return steer(chat, messageId);
   if (!chat.known.title) chat.known.title = nameOf(text);
   chat.setState();
   void next(chat);

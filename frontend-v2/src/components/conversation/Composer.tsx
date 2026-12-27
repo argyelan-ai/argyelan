@@ -32,6 +32,7 @@ import { usePhone } from "@/components/foundation/Overlay";
 import { ComposerMenu, PlanPill, WaitPill, type Wait } from "./ComposerMenu";
 import { Model } from "./ModelRow";
 import { usePlan, type Plan } from "./usePlan";
+import { steersAsWords } from "@/lib/chatCore/steers";
 import type { Draft } from "./useDraft";
 import { LocalPicture, isPicture } from "./Picture";
 import { clock, fileReason } from "./format";
@@ -305,8 +306,12 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   const open = items.flatMap((i) => (i.type === "turn" ? i.waiting : []));
   const ask = open.find((w) => isAnswerable(w.request)) ?? null;
   const free = ask && draft.files.length === 0 ? freeField(ask.request) : null;
+  /** What would go out: the quotes in front of the typed words. */
+  const text = draft.message();
+  /** A command and the like begins a turn of its own: there is no choice. */
+  const ownTurn = !steersAsWords(text);
   // While a question is open the line above the field decides what the text is.
-  const wait: Wait | null = runs && can?.steer === "yes" && !ask && !locked ? { on: waitOn, toggle: () => setWaitOn((on) => !on) } : null;
+  const wait: Wait | null = runs && can?.steer === "yes" && !ask && !locked && !ownTurn ? { on: waitOn, toggle: () => setWaitOn((on) => !on) } : null;
   /** The question the text in the field was begun for. */
   const { aim, setAim, clear } = draft;
   const aimed = aim && chat.store.loaded ? [...chat.store.entries.values()].find((e) => e.key === aim.key)?.event : null;
@@ -413,8 +418,6 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   };
   // The answer arrived, only its confirmation did not: the entry shows it.
   const arrived = aim ? chat.answered.get(aim.key) : undefined;
-  /** What would go out: the quotes in front of the typed words. */
-  const text = draft.message();
   useEffect(() => {
     if (arrived && Object.values(arrived).includes(text)) clear();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `clear` is new with every render
@@ -425,8 +428,8 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   /** The agent waits for something the field does not answer: a message is
    *  taken, but goes out later. */
   const later = canSend && !ask && open.length > 0;
-  /** It will wait for the end of what runs: chosen, or the program takes nothing earlier. */
-  const toEnd = canSend && !later && !textFor && runs && (!!wait?.on || can?.steer === "no");
+  /** It will wait for the end of what runs: chosen, or neither the program nor these words can go earlier. */
+  const toEnd = canSend && !later && !textFor && runs && (!!wait?.on || can?.steer === "no" || (can?.steer === "yes" && ownTurn));
   const steers = canSend && !later && !textFor && !!wait && !wait.on;
   /** Nothing was ever said here: the greeting stands above. */
   const begins = chat.store.loaded && !items.length && !chat.outbox.length;
@@ -504,7 +507,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   const send = () => {
     if (!canSend) return;
     if (textFor === "answer") return void answer();
-    session.send(text, draft.ready, { wait: !!wait?.on });
+    session.send(text, draft.ready, { wait: toEnd });
     setWaitOn(false);
     setMention(null);
     setCommand(null);

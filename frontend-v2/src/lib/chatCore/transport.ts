@@ -65,8 +65,8 @@ export interface OutgoingMessage {
   messageId: string;
   text: string;
   attachments: SentAttachment[];
-  /** `queue`: the operator wants it to wait for the end of what runs. Without
-   *  it a message sent while the agent works steers it, where it can. */
+  /** `steer`: sent while the agent works it goes into that work, where it can.
+   *  `queue`, and when nothing is said: it waits for the end of what runs. */
   deliver?: "steer" | "queue";
 }
 
