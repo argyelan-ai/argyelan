@@ -6847,6 +6847,8 @@
       "written": "{count} characters",
       "running": "running · {clock}",
       "runningPlain": "running",
+      "background": "runs in the background",
+      "wasBackground": "ran on in the background",
       "wasRunning": "was running",
       "ok": "ok",
       "failed": "failed",
@@ -6938,7 +6940,12 @@
       "withdrawn": "You took this message back. The agent’s record shows that it ran.",
       "found": "Taken back with the stop",
       "seen": "Seen, remove it",
-      "stoppedBefore": "Stopped before the agent had it"
+      "stoppedBefore": "Stopped before the agent had it",
+      "steering": "On its way to the agent",
+      "steeredNext": "Arrived · counts from the next step",
+      "steered": "Arrived",
+      "unanswered": "Arrived, not answered",
+      "late": "Waits until the end. This program takes nothing earlier."
     },
     "reason": {
       "no_connection": "no connection",
@@ -7065,7 +7072,11 @@
       "escAgain": "Esc again stops the agent",
       "placeholderEmpty": "What is it about?",
       "removeQuote": "Remove quote",
-      "stopOpen": "Stop not confirmed: nobody can say whether it arrived"
+      "stopOpen": "Stop not confirmed: nobody can say whether it arrived",
+      "waitFirst": "Only when it is done",
+      "waitEnd": "Send at once again",
+      "sendWait": "Send, it goes out when the agent is done",
+      "sendSteer": "Send, the agent reads it at its next step"
     },
     "dictation": {
       "mic": "Dictate",

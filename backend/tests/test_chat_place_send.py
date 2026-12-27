@@ -580,6 +580,21 @@ async def test_an_earlier_message_with_no_known_end_is_never_overtaken(rig):
         assert rig.daemon.order[-2:] == [earlier, later], "both, in their order"
 
 
+async def test_behind_one_that_waited_it_does_not_steer(rig):
+    """Both are handed over in one round. The earlier one's turn begins then;
+    the later one was not sent into that."""
+    async def send(mid):
+        return await rig.client.post(f"{rig.url}/messages", headers=rig.auth, json={
+            "messageId": mid, "text": "later", "attachments": [], "deliver": "steer"})
+
+    earlier, later, alone = (str(uuid.uuid4()) for _ in range(3))
+    await _waiting(rig, earlier)
+    assert (await send(later)).status_code == 200 and rig.daemon.order == [earlier, later]
+    assert (await send(alone)).status_code == 200
+    asked = {p["messageId"]: p.get("steer", False) for op, p in rig.daemon.ops if op == "prompt"}
+    assert asked == {earlier: False, later: False, alone: True}
+
+
 async def test_a_certain_no_for_an_earlier_message_lets_the_next_one_go(rig):
     earlier, later = str(uuid.uuid4()), str(uuid.uuid4())
     await _waiting(rig, earlier)

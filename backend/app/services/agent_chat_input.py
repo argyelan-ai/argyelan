@@ -957,11 +957,14 @@ class MessageDelivery:
 async def send_text(agent, text: str, *, origin: str | None = None,
                     context: str | None = None, chat_id: str | None = None,
                     message_id: str | None = None,
-                    stored: bool = False, again: bool = False,
+                    stored: bool = False, again: bool = False, steer: bool = False,
                     written_by: str | None = None) -> ChatReset | MessageDelivery | None:
     """Types ``text`` into the agent's live session.
 
     ``stored``: the caller has the message in ``chat_sent_messages`` already.
+    ``steer`` (headless/ACP agents only): it goes into the turn that runs
+    instead of waiting for its end. The chat daemon decides whether that can
+    be (``_may_steer_locked``); one that cannot lets it wait.
     ``written_by``: who wrote it, for that record only, where ``origin`` (what
     the agent hears) does not say it.
 
@@ -1062,8 +1065,8 @@ async def send_text(agent, text: str, *, origin: str | None = None,
         # follow-up message, as the composer shows it as "queued".
         # Before, it refused ("a turn is already running"), and the message shown as
         # queued was gone (operator finding 09.10.2026).
-        # Steering MID-turn does not exist over ACP: a second
-        # ``session/prompt`` aborts the running turn in omp.
+        # A second ``session/prompt`` would abort the running turn in omp;
+        # ``steer`` asks the daemon for the agent's own way into it.
         # The one-argument call when no further chat is named: the wire and
         # every caller stay as before the chats slice.
         transport = transport_for(agent, chat_id=chat_id) if chat_id else transport_for(agent)
@@ -1108,6 +1111,8 @@ async def send_text(agent, text: str, *, origin: str | None = None,
             extra["message_id"] = message_id or kept.message_id
         if again:
             extra["again"] = True
+        if steer:
+            extra["steer"] = True
         answer = await transport.prompt(text, mode="queue", origin=origin, **extra)
         if kept and answer.get("error") == "not_recorded" and not message_id:
             # Its book of ids cannot be written, so nothing was done, for

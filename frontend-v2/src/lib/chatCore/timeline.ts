@@ -15,7 +15,13 @@ export type SentStatus =
   /** Held back while another turn runs. `down`: nothing runs, the agent's
    *  program is gone and has to start again first. */
   /** `held`: a stop came, nothing works, and it goes out with the next message. */
-  | { kind: "queued"; down?: boolean; held?: /** Since when, by the server's clock. */ { since: string | null } }
+  | { kind: "queued"; down?: boolean; held?: /** Since when, by the server's clock. */ { since: string | null }; /** The chat's program cannot take a message while it works. */ late?: boolean }
+  /** On its way into the work that runs: the program has not said it has it. */
+  | { kind: "steering" }
+  /** The agent has it, inside the work that runs. `read`: it worked on since. */
+  | { kind: "steered"; read: boolean }
+  /** The agent had it, and its turn ended before it did anything after it. */
+  | { kind: "unanswered" }
   /** Argyelan has it; the agent has not been heard of since. */
   | { kind: "accepted" }
   /** Taken, its turn has not begun. */
@@ -70,6 +76,9 @@ export interface TurnItem {
   files: FileChange[];
   /** It runs for the command `/compact`, and the summary is not there yet. */
   compacting?: boolean;
+  /** The part of a turn before a message the agent took in while it worked: it
+   *  stands done above that message, the work goes on below it. */
+  before?: boolean;
 }
 
 export interface NoteItem {
@@ -269,11 +278,14 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
   /** The program does not start: then nothing is "starting", it waits for that. */
   const down = !!s.state?.notOpen;
   const waitsAs = (of: QueuedMessage["state"]) => (down && of !== "lost" && of !== "accepted" ? "queued" : of === "handed_over" || (of === "queued" && begins) ? "starting" : of);
+  /** While something runs a waiting message waits for its end because the program cannot take it earlier. */
+  const late = s.state?.capabilities?.steer === "no" && running.length > 0;
 
   const held = !down && !begins && !running.length && s.state?.working === "no" && !!s.state.lastStop;
   const waitingAs = (q: QueuedMessage): SentStatus => {
     const state = waitsAs(q.state);
-    return state === "lost" ? { kind: "lost", stopped: q.reason === "cancelled" } : state === "queued" ? { kind: "queued", down, ...(held ? { held: { since: [q.at, s.state?.lastStop?.at].filter((at) => !!at).sort().at(-1) ?? null } } : {}) } : { kind: state as "accepted" | "starting" };
+    if (state === "steering") return { kind: "steering" };
+    return state === "lost" ? { kind: "lost", stopped: q.reason === "cancelled" } : state === "queued" ? { kind: "queued", down, ...(held ? { held: { since: [q.at, s.state?.lastStop?.at].filter((at) => !!at).sort().at(-1) ?? null } } : {}), ...(late ? { late } : {}) } : { kind: state as "accepted" | "starting" };
   };
 
   // A message that was sent again stands where it is tried now. An attempt the
@@ -290,6 +302,13 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     if (!gone.length) continue;
     for (const e of gone) over.add(e.turn!);
     movedTo.set(message, tries.find((e) => !over.has(e.turn!)) ?? null);
+  }
+  // The same for one that steered a turn before: it leaves that turn.
+  const steering = new Set((s.state?.queue ?? []).flatMap((q) => (q.state === "steering" ? [q.messageId] : [])));
+  for (const [message, e] of messages) {
+    const first = attempts.get(message)?.[0];
+    if (e.event.kind !== "message" || movedTo.has(message) || steering.has(message)) continue;
+    if (first ? comparePosition(e, first) < 0 && !!e.turn && turns.has(e.turn) : e.event.steered && waits.has(message)) movedTo.set(message, first ?? null);
   }
   const placeOf = (e: ChatEntry, message?: string | null): Position => {
     const to = message ? movedTo.get(message) : undefined;
@@ -316,14 +335,33 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     items.push(item);
     return item;
   };
+  /** Turns a message went into while they ran: where the rest begins. */
+  const steeredInto = new Map<string, { at: string; n: number; message: MessageItem; above?: TurnItem }>();
   const itemOf = (e: ChatEntry): TurnItem => {
     if (!e.turn) return (loose ??= openTurn(e, null));
     let item = turnItems.get(e.turn);
     if (!item) {
       const turn = turns.get(e.turn) ?? null;
-      turnItems.set(e.turn, (item = openTurn(e, turn)));
+      const cut = steeredInto.get(e.turn);
+      // After a message it took in: the work goes on below it, counted from there.
+      item = openTurn(e, cut && turn ? { ...turn, began: cut.at } : turn);
+      if (cut) {
+        item.key = `turn:${e.turn}:${cut.n}`;
+        if (cut.message.status.kind === "steered") cut.message.status = { kind: "steered", read: true };
+      }
+      turnItems.set(e.turn, item);
     }
     return item;
+  };
+  /** A message the agent took in while it worked ends the part of the turn above it. */
+  const steerInto = (e: ChatEntry, message: MessageItem) => {
+    const id = e.turn!;
+    const part = turnItems.get(id);
+    if (part?.turn) {
+      Object.assign(part, { turn: { ...part.turn, status: "ended", reason: "completed", code: null, ended_at: e.ts }, turnId: null, waiting: [], before: true });
+      turnItems.delete(id);
+    }
+    steeredInto.set(id, { at: e.ts ?? "", n: (steeredInto.get(id)?.n ?? 0) + 1, message, above: part ?? steeredInto.get(id)?.above });
   };
   /** A text followed by another step was said on the way: it joins the chain. */
   const addStep = (item: TurnItem, step: Step) => {
@@ -345,8 +383,9 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
       attachments: ev.attachments ?? [],
       differs: ev.differs,
       withdrawn: ev.withdrawn,
-      status: waiting ?? statusOf(ev.message ? turnOfMessage.get(ev.message) : undefined, newestMessage === e.key, stored, worked),
+      status: waiting ?? (ev.steered && e.turn ? (runs(e.turn) ? { kind: "steered", read: false } : { kind: ev.unanswered ? "unanswered" : "sent" }) : statusOf(ev.message ? turnOfMessage.get(ev.message) : undefined, newestMessage === e.key, stored, worked)),
     });
+    if (!waiting && ev.steered && e.turn && turns.has(e.turn)) steerInto(e, items.at(-1) as MessageItem);
   };
 
   const addNote = (e: ChatEntry) => {
@@ -416,6 +455,12 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     else items.push({ type: "note", key: e.key, at: { ts: e.ts, seq: e.seq }, note: ev });
   }
 
+  // Nothing came after the last message a turn took in: how it ended is said above.
+  for (const [id, { above }] of steeredInto) {
+    const turn = turns.get(id);
+    if (above?.turn && turn?.status === "ended" && !turnItems.has(id)) above.turn = { ...above.turn, reason: turn.reason, code: turn.code };
+  }
+
   // A `/compact` turn whose summary has recorded figures says them in one line of
   // its own; the harness's one sentence after it would say the same again. It is
   // not drawn (the record keeps it). Decided by turn, entry and place, never by
@@ -432,7 +477,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     if (q.messageId && messageIds.has(q.messageId)) continue;
     if (q.origin !== "operator") {
       if (q.messageId) messageIds.add(q.messageId);
-      items.push({ type: "note", key: `waiting:${q.messageId ?? n}`, at: { ts: null, seq: items.length }, note: { kind: "message", role: "user", text: q.text, origin: q.origin }, waits: { messageId: q.messageId, cut: (q.chars ?? 0) > q.text.length, state: waitsAs(q.state) } });
+      items.push({ type: "note", key: `waiting:${q.messageId ?? n}`, at: { ts: null, seq: items.length }, note: { kind: "message", role: "user", text: q.text, origin: q.origin }, waits: { messageId: q.messageId, cut: (q.chars ?? 0) > q.text.length, state: ((w) => (w === "steering" ? "queued" : w))(waitsAs(q.state)) } });
       continue;
     }
     if (q.messageId) messageIds.add(q.messageId);
@@ -449,7 +494,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
   const planOpen = plan && plan.event.items.length > 0 && (plan.event.items.some((i) => i.status !== "completed") || runs(planTurn));
   const old = new Map(before?.items.map((i) => [i.key, i]));
   return {
-    items: items.filter((i) => i.type !== "turn" || i.turn !== null || i.steps.length > 0 || i.answers.length > 0).map((i) => {
+    items: items.filter((i) => i.type !== "turn" || (i.turn !== null && !i.before) || i.steps.length > 0 || i.answers.length > 0).map((i) => {
       const was = old.get(i.key);
       return was && sameItem(was, i) ? was : i;
     }),

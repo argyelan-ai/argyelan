@@ -368,9 +368,9 @@ class PinnedChatSession(acp_chat.ChatSession):
         # id (`already_pinned`): a new session would never reach this chat.
         return not (self._pinned and session_id == self._pinned)
 
-    def _connect(self, persisted: dict) -> None:
+    def _connect(self, persisted: dict, opened: Any = None) -> None:
         try:
-            super()._connect(persisted)
+            super()._connect(persisted, opened)
         except acp_chat.SessionLoadRefused as exc:
             self._refuse_unloadable(exc, persisted)
             raise

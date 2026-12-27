@@ -184,7 +184,9 @@ async function open(chat, { on = ctx, wait = true } = {}) {
     btn: (name, scope = page) => scope.getByRole("button", { name, exact: true }),
     say: async (text) => {
       await field.fill(text);
-      await page.getByRole("button", { name: T.composer.send, exact: true }).click();
+      // While the agent works the button says what will become of the message.
+      const names = [T.composer.send, T.composer.sendSteer, T.composer.sendWait];
+      await names.map((name) => page.getByRole("button", { name, exact: true })).reduce((one, other) => one.or(other)).click();
     },
     phase: (text) => page.locator("article", { hasText: text }).last().getAttribute("data-phase"),
     messages: () => page.locator("article").count(),

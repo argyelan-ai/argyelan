@@ -65,6 +65,9 @@ export interface OutgoingMessage {
   messageId: string;
   text: string;
   attachments: SentAttachment[];
+  /** `steer`: sent while the agent works it goes into that work, where it can.
+   *  `queue`, and when nothing is said: it waits for the end of what runs. */
+  deliver?: "steer" | "queue";
 }
 
 export interface Taken {
@@ -271,7 +274,7 @@ export function httpTransport(chatId: string): Transport {
     changes: (rev) => call(`${base}/entries?limit=${PAGE}&after_rev=${rev}`),
     works: async (other) => (cleanState((await call<EntriesPage>(`${chatPath(other)}/entries?limit=1`)).state)?.working ?? "unknown"),
     stream: (afterRev, handlers) => openStream(`${BASE_URL}${base}/events?after_rev=${afterRev}`, handlers),
-    send: ({ messageId, text, attachments }) => post("/messages", { messageId, text, attachments: attachments.map((a) => a.id) }),
+    send: ({ messageId, text, attachments, deliver }) => post("/messages", { messageId, text, attachments: attachments.map((a) => a.id), ...(deliver ? { deliver } : {}) }),
     message: async (id) => {
       try {
         return await call(messagePath(id));

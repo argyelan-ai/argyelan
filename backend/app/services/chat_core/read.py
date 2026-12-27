@@ -127,7 +127,7 @@ async def _can(session: AsyncSession, chat: Chat) -> dict[str, Any] | None:
         return None
     says = await shows(session, chat)
     return {
-        "cancel": can.cancel, "queue": can.queue, "messageIds": can.message_ids and "messageIds" in says, "open": "opensNow" in says,
+        "cancel": can.cancel, "queue": can.queue, "steer": "yes" if "steers" in says else "no", "messageIds": can.message_ids and "messageIds" in says, "open": "opensNow" in says,
         "attachments": list(can.attachments),
         "attachmentLimits": {"bytes": MAX_BYTES, "count": state.MAX_ATTACHMENTS},
     }
@@ -281,7 +281,7 @@ ASK_AGAIN_S = 60.0
 #: seconds asks once a while: ``(chat, message, attempt, given up)`` -> monotonic time.
 _asked: dict[tuple[uuid.UUID, str, int, bool], float] = {}
 _ASKED_KEPT = 2000
-_WAITS = ("accepted", "queued", "starting")
+_WAITS = ("accepted", "queued", "starting", "steering")
 
 
 async def _ask_after(

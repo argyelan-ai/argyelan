@@ -816,9 +816,10 @@ export class ChatSession {
     return () => this.running && this.asking.get(messageId) === token;
   }
 
-  readonly send = (text: string, attachments: SentAttachment[] = []): void => {
+  /** `wait`: it waits for the end of what runs instead of steering the agent. */
+  readonly send = (text: string, attachments: SentAttachment[] = [], { wait = false }: { wait?: boolean } = {}): void => {
     const after = this.end();
-    const item: OutboxItem = { messageId: this.newId(), text, attachments, after, createdAt: this.now(), triedAt: this.now(), phase: "sending" };
+    const item: OutboxItem = { messageId: this.newId(), text, attachments, after, createdAt: this.now(), triedAt: this.now(), phase: "sending", ...(wait ? { wait } : {}) };
     this.outboxStore.save(item);
     this.outboxStore.wrote(item.messageId);
     this.set({ outbox: [...this.snap.outbox, item], went: this.snap.went + 1 });
@@ -832,7 +833,7 @@ export class ChatSession {
     // Without a network nothing leaves the device: certain, no need to ask.
     if (!this.online()) return this.setItem(id, item.unsure ? { phase: "unconfirmed" } : { phase: "failed", reason: "no_connection", unsent: true });
     try {
-      const { newChat } = await this.transport.send({ messageId: id, text: item.text, attachments: item.attachments });
+      const { newChat } = await this.transport.send({ messageId: id, text: item.text, attachments: item.attachments, deliver: item.wait ? "queue" : "steer" });
       this.signedIn();
       this.dismissBusy();
       if (newChat) {

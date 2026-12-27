@@ -53,6 +53,10 @@ class Daemon:
         self.ledger: dict[str, dict] = {}
         self.ran: list[str] = []
         self.seen: list[dict] = []
+        #: Whether each of them was to go into the turn that runs.
+        self.steered: list[bool] = []
+        #: The program takes one while it works.
+        self.steers = False
         self.busy = False
         #: Since when it keeps ids (None = always), as its state file has it.
         self.since: str | None = None
@@ -94,9 +98,10 @@ class Daemon:
         if self.down:
             raise AcpChatUnreachableError("socket unreachable")
 
-    async def prompt(self, text, mode=None, origin=None, context=None, message_id=None, again=False):
+    async def prompt(self, text, mode=None, origin=None, context=None, message_id=None, again=False, steer=False):
         self._up()
         self.seen.append({"text": text, "origin": origin, "id": message_id, **({"again": True} if again else {})})
+        self.steered.append(steer)
         if self.refuses:
             return {"ok": False, "error": self.refuses}
         if self.dies == "before":
@@ -126,6 +131,9 @@ class Daemon:
             raise AcpChatUnreachableError("timeout")
         if not self.busy:
             self.ran.append(text)
+        if self.busy and self.steers and steer:
+            self.ledger[message_id]["state"] = "steering"
+            return {"ok": True, "steering": True, "messageId": message_id, "delivery": self._said(message_id)}
         # Like the real one: the answer is given before the turn begins.
         return {"ok": True, "messageId": message_id, "delivery": self._said(message_id) | {"state": "queued"}}
 
@@ -929,7 +937,7 @@ async def test_a_daemon_that_cannot_write_its_book_still_takes_a_message_by_agen
     monkeypatch.setattr(settings, "chat_core_mode", "shadow")
     prompt = daemon.prompt
 
-    async def no_book(text, mode=None, origin=None, context=None, message_id=None):
+    async def no_book(text, mode=None, origin=None, context=None, message_id=None, steer=False):
         if message_id:
             daemon.seen.append({"id": message_id})
             return {"ok": False, "error": "not_recorded"}
@@ -1537,7 +1545,7 @@ async def test_no_answer_to_a_message_that_went_without_an_id(chat, daemon, monk
     monkeypatch.setattr(settings, "chat_core_mode", "on")
     prompt = daemon.prompt
 
-    async def no_book(text, mode=None, origin=None, context=None, message_id=None):
+    async def no_book(text, mode=None, origin=None, context=None, message_id=None, steer=False):
         if message_id:
             return {"ok": False, "error": "not_recorded"}
         await prompt(text, mode, origin, context, None)

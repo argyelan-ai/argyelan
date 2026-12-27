@@ -55,11 +55,13 @@ class SessionJournal:
     def __init__(self, session_folder: Path, *, chat: Optional[str], harness: str,
                  media: Callable[[str, bytes], bool],
                  lock: chat_session_lock.SessionLock,
+                 steers_in: Optional[Callable[[str, list], list]] = None,
                  harness_alive: Callable[[], bool] = lambda: True):
         self._folder = Path(session_folder)
         self._chat = chat
         self._harness = harness
         self._media = media
+        self._steers_in = steers_in
         self._session_lock = lock
         self._harness_alive = harness_alive
         self._lock = threading.RLock()
@@ -74,7 +76,7 @@ class SessionJournal:
 
     def _mapper(self, session: str) -> acp_journal_mapper.JournalMapper:
         journal = chat_journal.ChatJournal(chat_journal.journal_dir(self._folder), session)
-        return acp_journal_mapper.JournalMapper(journal, media=self._media, chat=self._chat)
+        return acp_journal_mapper.JournalMapper(journal, media=self._media, chat=self._chat, steers_in=self._steers_in)
 
     # -- what the last process left ------------------------------------------
 
@@ -110,7 +112,8 @@ class SessionJournal:
             if current is None or current.journal.session_id != session:
                 if current is not None:
                     previous = previous or current.journal.session_id
-                    moved = dict(current.accepted)
+                    # What steers belongs to the turn it was sent into, and to no other.
+                    moved = {m: f for m, f in current.accepted.items() if not f.get("steering")}
                     for message in moved:
                         current.message_dropped(message, "moved")
                     current.interrupt("adapter", "session_replaced")

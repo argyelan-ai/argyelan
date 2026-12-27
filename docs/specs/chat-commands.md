@@ -34,6 +34,7 @@ today's view. A client has no second rule for them.
 | `accepted` | MC has it; nobody knows more yet | the chat's program decides |
 | `queued` | it waits behind a turn | yes |
 | `starting` | its turn is about to begin | the chat's program decides: completely back, or `already_running` |
+| `steering` | it is on its way into the turn that runs; the program has not said that it has it | `already_running` |
 | `handed_over` | the agent has it | `already_running` |
 | `ended` | its turn is over; `reason` says how | `already_running` |
 | `lost` | the agent never got it | yes |
@@ -52,8 +53,15 @@ program, and what it hears stands in the queue afterwards.
 ### `POST /messages`
 
 ```json
-{"messageId": "<uuid>", "text": "…", "attachments": ["<attachment id>"]}
+{"messageId": "<uuid>", "text": "…", "attachments": ["<attachment id>"], "deliver": "steer"}
 ```
+
+`deliver` counts while a turn of a person runs. `steer`: the message goes into that turn, and the agent
+reads it at its next step. `queue`, also when it is left out: it waits for the end. It also waits with `steer` when another message waits before it, while the
+agent asks something, where `capabilities.steer` is `no`, and when it is more than words to the agent's program: when it begins with `/`
+(blanks before it do not count), or has a word that begins with `/skill:`, `@` (a file) or `^` (a model). Attached files go along. One that came too late for the turn goes out as an ordinary
+message at once. After `…/again`, and when MC hands it over by itself later, it is always a turn of its own.
+An `ended` one with `reason: "cancelled"` was read, and a Stop ended its answer. One with `reason: "not_answered"` arrived, and its turn ended before the agent did anything after it: `…/again` sends it once more.
 
 The client makes the id before anything leaves the device and never uses it for other words: a message with new words
 is a new id. `text` may be empty if there is at least one attachment. An attachment is a file of the chat's agent, also
@@ -102,7 +110,7 @@ message it ran as a duplicate). The same holds for one MC gave up because its fi
 ### `POST /messages/{id}/again`
 
 "Try again", without a body: the server uses the words and files it has. For a message that is `lost`, or whose turn
-broke off (`turn.reason` `error` or `interrupted`, `stop_incomplete` aside). It keeps its place in the chat and gets the next
+broke off (`turn.reason` `error` or `interrupted`, `stop_incomplete` aside), or that steered and was `not_answered`. It keeps its place in the chat and gets the next
 `attempt`. After an answer without a word (`empty_turn`) the turn is done; asking once more is a new message.
 
 - **200** like `POST /messages`; `duplicate: true` when it is on its way or done.

@@ -41,6 +41,11 @@ export interface MessageEvent extends Base, Recorded {
   origin?: Origin | null;
   /** Of a user message: the id the sending device chose. */
   message?: string | null;
+  /** Of a user message: the agent took it in while it worked, inside the
+   *  running turn (`turn` of its entry), instead of after it. */
+  steered?: boolean;
+  /** Steered, and that turn ended before the agent did anything after it. */
+  unanswered?: boolean;
   incomplete?: boolean;
   attachments?: SentAttachment[] | null;
 }
@@ -87,6 +92,8 @@ export interface ToolEvent extends Base {
   diffs?: FileDiff[] | null;
   images?: { sha256: string; missing?: boolean }[] | null;
   helpers?: Helper[] | null;
+  /** Its command works on beside the turn. */
+  background?: boolean;
   /** Only in the live stream: it does not run yet, the model is still writing
    *  what it is to do. So many characters are there. */
   writing?: number;
@@ -281,14 +288,15 @@ export interface ChatStateDoc {
   /** What the harness can do (ADR-117 §9). `messageIds`: does it confirm the
    *  ids of messages? Without that this view is not for the chat. */
   /** `open`: a program that does not start can be asked to try at once. */
-  capabilities?: { open?: boolean; cancel?: "yes" | "turn-boundary" | "no"; queue?: "native" | "adapter" | "no"; messageIds?: boolean; attachments?: string[]; attachmentLimits?: { bytes: number | null; count: number | null } | null } | null;
+  capabilities?: { open?: boolean; cancel?: "yes" | "turn-boundary" | "no"; queue?: "native" | "adapter" | "no"; /** `yes`: a message sent while the agent works reaches it at its next step. */ steer?: "yes" | "no"; messageIds?: boolean; attachments?: string[]; attachmentLimits?: { bytes: number | null; count: number | null } | null } | null;
 }
 
 export interface QueuedMessage {
   /** `null`: sent from the other view, without an id. */
   messageId: string | null;
-  /** `accepted`: Argyelan has it, more is not known. */
-  state: "accepted" | "queued" | "starting" | "handed_over" | "lost";
+  /** `accepted`: Argyelan has it, more is not known. `steering`: handed to the
+   *  working agent, its program has not said that it has it yet. */
+  state: "accepted" | "queued" | "starting" | "handed_over" | "steering" | "lost";
   /** Why it is lost, as a code. `cancelled`: a stop came first. */
   reason?: string | null;
   origin?: MessageEvent["origin"];

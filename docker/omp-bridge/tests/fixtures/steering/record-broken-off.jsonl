@@ -1,0 +1,5 @@
+{"type": "session", "id": "sid-1"}
+{"type": "message", "id": "649dab5b", "parentId": "a4bad749", "timestamp": "2026-12-27T17:15:23.959Z", "message": {"role": "user", "content": [{"type": "text", "text": "Write about pelicans."}], "attribution": "user", "timestamp": 1798391723936}}
+{"type": "message", "id": "8549ff25", "parentId": "88f455fc", "timestamp": "2026-12-27T17:15:35.209Z", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "(thought)"}, {"type": "text", "text": "Done."}], "timestamp": 1798391723961, "stopReason": "stop"}}
+{"type": "message", "id": "8d63d334", "parentId": "8549ff25", "timestamp": "2026-12-27T17:15:35.212Z", "message": {"role": "user", "content": [{"type": "text", "text": "Also say the word ZEBRA."}], "steering": true, "attribution": "user", "timestamp": 1798391724547}}
+{"type": "message", "id": "7e09d314", "parentId": "c38c7908", "timestamp": "2026-12-27T17:15:54.604Z", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "(thought)"}], "timestamp": 1798391735212, "stopReason": "aborted"}}

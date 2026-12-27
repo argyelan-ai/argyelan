@@ -1,0 +1,9 @@
+{"t": 33.73, "dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sid-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Pel"}, "messageId": "0c52ff1d-e974-4479-bebb-8bd54435f6fe"}}}}
+{"t": 33.77, "dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sid-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "icans are"}, "messageId": "0c52ff1d-e974-4479-bebb-8bd54435f6fe"}}}}
+{"t": 33.83, "dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sid-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " striking"}, "messageId": "0c52ff1d-e974-4479-bebb-8bd54435f6fe"}}}}
+{"t": 35.22, "dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sid-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " birds of the water. Quokka END"}, "messageId": "0c52ff1d-e974-4479-bebb-8bd54435f6fe"}}}}
+{"t": 35.22, "dir": "->", "msg": {"jsonrpc": "2.0", "id": 5, "method": "_session/steering", "params": {"sessionId": "sid-1", "prompt": [{"type": "text", "text": "Also say the word ZEBRA in your answer."}]}}}
+{"t": 35.26, "dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sid-1", "update": {"sessionUpdate": "usage_update", "size": 1048576, "used": 7842}}}}
+{"t": 35.26, "dir": "<-", "msg": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sid-1", "update": {"sessionUpdate": "session_info_update", "updatedAt": "2026-12-27T16:48:08.306Z"}}}}
+{"t": 35.26, "dir": "<-", "msg": {"jsonrpc": "2.0", "id": 4, "result": {"stopReason": "end_turn"}}}
+{"t": 35.27, "dir": "<-", "msg": {"jsonrpc": "2.0", "id": 5, "result": {"outcome": "promptRequired", "queue": "steering"}}}

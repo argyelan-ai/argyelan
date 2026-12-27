@@ -1,0 +1,32 @@
+{
+ "about": "What a message says decides whether it can steer. Read by the bridge's tests and by the composer's.",
+ "steers": [
+  "Blue instead.",
+  "Use src/app/main.py, not /etc/hosts.",
+  "  either / or",
+  "Write to me@example.org",
+  "50 % @ noon",
+  "2^8 is enough",
+  "!important",
+  "$HOME stays",
+  "[Attachment: .files/a1/plan.png | name \"plan.png\" | image/png | 12 KB | read it]",
+  "Line one\n/compact is a command"
+ ],
+ "waits": [
+  "/compact",
+  "  /compact",
+  "\n\t/compact now",
+  "\ufeff/compact",
+  "\u00a0/review",
+  "/greetp Bob",
+  "/autoresearch x",
+  "/",
+  "/etc/hosts is wrong",
+  "Then use /skill:deploy please",
+  "one\n/skill:deploy",
+  "Read @notes.txt first",
+  "@notes.txt",
+  "(@\"my notes.txt\")",
+  "Ask ^fast-model about it"
+ ]
+}

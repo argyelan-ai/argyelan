@@ -21,6 +21,11 @@ Rules that are easy to get wrong, each measured on omp 18.14.2:
   reports are the only sign of it: they carry the number of the agent run,
   and a run that began while no prompt of ours was open is a turn of its own,
   written from the reports.
+* A message that steers a turn is not on the wire either. Its line is written
+  when the agent says it has it; the report of it says that the model reads it.
+* A command that a steering message sent into the background says "completed"
+  while it works on. It says so itself (``details.async``), and says
+  "completed" once more when it has ended.
 
 Not thread-safe by itself: ``acp_chat_journal`` calls it under one lock.
 """
@@ -32,7 +37,7 @@ import logging
 import re
 import uuid
 from collections import OrderedDict, deque
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Collection, Optional
 
 import acp_chat_events as wire
 import chat_journal
@@ -122,6 +127,12 @@ def _small(details: dict) -> tuple:
     return (small, True) if len(json.dumps(small, ensure_ascii=False)) <= MAX_DETAILS_CHARS else ({}, True)
 
 
+def _works_on(details: Any) -> bool:
+    """The step has given its call back, and its command works on."""
+    job = details.get("async") if isinstance(details, dict) else None
+    return isinstance(job, dict) and job.get("type") == "bash" and job.get("state") == "running"
+
+
 def _helpers(update: dict) -> Optional[list]:
     """What a sub-agent step says about its helpers, without their output."""
     raw = update.get("rawOutput")
@@ -152,13 +163,15 @@ class _Turn(dict):
     ``answered`` (the prompt has its result, the turn is being finished),
     ``user_seen`` (the harness has our message), ``replied`` (a reply of a
     turn of its own has ended), ``last`` (the last place given in it),
-    ``writing`` (the step whose input the model is still writing)."""
+    ``writing`` (the step whose input the model is still writing), ``steers``
+    (messages it took in while it worked), ``wire`` (the last message id)."""
 
     @classmethod
     def new(cls, turn_id: str, message: Optional[str] = None) -> "_Turn":
         return cls(id=turn_id, message=message, k=0, text=None, thought=None, tools={},
                    said=[], reports=[], reported=False, answered=False,
-                   user_seen=False, replied=False, last=0, usage={}, writing=None)
+                   user_seen=False, replied=False, last=0, usage={}, writing=None,
+                   steers=[], wire=None)
 
 
 # ── A question and the call that asks it ─────────────────────────────────
@@ -233,13 +246,18 @@ class JournalMapper:
     def __init__(self, journal: chat_journal.ChatJournal, *,
                  media: Optional[Callable[[str, bytes], bool]] = None,
                  chat: Optional[str] = None, new_id: Callable[[], str] = _short_id,
-                 open_interval_ms: int = OPEN_STATE_INTERVAL_MS):
+                 open_interval_ms: int = OPEN_STATE_INTERVAL_MS,
+                 steers_in: Optional[Callable[[str, list], list]] = None):
         self.journal = journal
         self._media = media
         self.chat = chat  # MC's chat id; None: the agent's own chat
         #: Messages taken but not begun: id -> what was accepted.
         self.accepted: dict[str, dict] = {}
         self._new_id = new_id
+        #: What the agent's own record of a session says of messages that
+        #: steered it (``acp_chat_delivery.steers_in``). Asked only when the
+        #: process that had the session is gone.
+        self._steers_in = steers_in
         self._interval = open_interval_ms
         self._written_open_at = 0
         self._open_dirty = False
@@ -315,12 +333,100 @@ class JournalMapper:
     # -- messages of the operator (or of MC) -------------------------------
 
     def message_accepted(self, message_id: str, text: str, *, attempt: int = 1,
-                         origin: Optional[str] = None, queued: bool = False) -> None:
-        facts = {"attempt": attempt, "origin": origin, "queued": queued, "text": text}
+                         origin: Optional[str] = None, queued: bool = False, steering: bool = False) -> None:
+        """``steering``: it goes into the turn that runs, and the agent has
+        not said that it has it. It belongs to that turn from here on."""
+        facts = {"attempt": attempt, "origin": origin, "queued": queued, "text": text,
+                 **({"steering": True, "since": self.journal._clock(), "turn": self.prompt["id"] if self.prompt else None}
+                    if steering else {})}
         self.accepted[message_id] = facts
         self.journal.write({"type": "message", "id": message_id, "status": "accepted", **facts},
                            sync=True)
         self._touch(True)
+
+    # -- messages that steer the turn that runs ------------------------------
+
+    def message_steered(self, message_id: str, **more: Any) -> None:
+        """The agent has it: from here on it stands in its turn. Said twice
+        (by its answer and by the report) it is one."""
+        facts = self.accepted.get(message_id)
+        turn = self.prompt or self._ended
+        if facts is None or not facts.get("steering"):
+            return
+        del self.accepted[message_id]
+        if turn is None:  # its turn ended before the last process did
+            turn = _Turn.new(facts.get("turn"))
+        turn["steers"].append({"id": message_id, "text": facts["text"], "origin": facts["origin"], "at": facts["since"],
+                               "place": self.journal.tick(), "wire": turn["wire"], "taken": False, "answered": False})
+        self._write_steer(turn, turn["steers"][-1], **more)
+        self._touch(True)
+
+    def _write_steer(self, turn: _Turn, steer: dict, **more: Any) -> None:
+        self._entry(turn, f"msg:{steer['id']}", "message", {
+            "role": "user", "origin": steer["origin"], "message": steer["id"], **self._text(steer["text"].strip()),
+            "steered": True, **more}, ts=steer["place"])
+
+    def steers_read(self) -> list:
+        """Of the turn's messages those the model was given, as reported."""
+        turn = self.prompt or self._ended
+        return [s["id"] for s in turn["steers"] if s["taken"]] if turn is not None else []
+
+    def steers_ended(self, known: Optional[dict] = None, over: Collection[str] = ()) -> dict:
+        """The turn is at its end: which of its messages the agent has done
+        anything after. The others say so in the chat. ``known``: what the
+        agent's own record says, by id. ``over``: a Stop ended their answer,
+        so there is nothing to say but that."""
+        turn = self.prompt or self._ended
+        out = {}
+        for steer in turn["steers"] if turn is not None else []:
+            if (known or {}).get(steer["id"], steer["answered"]) or steer.get("told"):
+                out[steer["id"]] = not steer.get("told")
+                continue
+            out[steer["id"]] = False
+            if steer["id"] in over:
+                continue
+            steer["told"] = True
+            self._write_steer(turn, steer, unanswered=True)
+        return out
+
+    def _steers_of_the_dead(self) -> None:
+        """The process is gone, so its record is final. What is there arrived;
+        what is not there is lost, and :meth:`interrupt` says so."""
+        turn = self.prompt
+        waiting = [{"id": m, "text": f["text"], "at": f["since"]} for m, f in self.accepted.items() if f.get("steering")]
+        all_ = sorted([*(turn["steers"] if turn is not None else []), *waiting], key=lambda s: s["at"])
+        if not all_:
+            return
+        found = self._steers_in(self.journal.session_id, all_) if self._steers_in else [None] * len(all_)
+        known = {s["id"]: answered for s, answered in zip(all_, found)}
+        for steer in waiting:
+            if known[steer["id"]] is not None:
+                # Its turn has been said to be over: then nobody else says this.
+                self.message_steered(steer["id"], **({"unanswered": True} if turn is None and not known[steer["id"]] else {}))
+        self.steers_ended({m: bool(answered) for m, answered in known.items()})
+
+    def _steer_read(self, turn: _Turn, report: dict) -> None:
+        """The model reads it now: the entry gets its id."""
+        words = _squeeze(report.get("text"))
+        for message_id, facts in list(self.accepted.items()):
+            # The report was faster than the agent's answer.
+            if facts.get("steering") and _squeeze(facts["text"]) == words and not any(
+                    not s["taken"] and _squeeze(s["text"]) == words for s in turn["steers"]):
+                self.message_steered(message_id)
+                break
+        steer = next((s for s in turn["steers"] if not s["taken"] and _squeeze(s["text"]) == words), None)
+        if steer is not None:
+            steer["taken"] = True
+        self._ref(turn["id"], [f"msg:{steer['id']}"] if steer else [], report)
+        self._touch(True)
+
+    def _goes_on(self, turn: _Turn, wire_id: Any, *, reported: bool = False) -> None:
+        """The agent says or does something: that is after every message it had
+        read before it began with it."""
+        for steer in turn["steers"]:
+            if not steer["answered"] and (steer["taken"] or self._state.get("native_ids") != "ok") \
+                    and (reported or wire_id != steer["wire"]):
+                steer["answered"] = True
 
     def message_withdrawn(self, message_id: str) -> None:
         """Taken back, also after it was lost."""
@@ -425,6 +531,7 @@ class JournalMapper:
         """Close whatever is open, because the process that worked on it is
         gone. True when a turn was open."""
         self.flush_loose()
+        self._steers_of_the_dead()
         turns = self._turns()
         self.prompt = self.own = self._own_end = self._own_failed = None
         self._holding_own_end = False
@@ -477,6 +584,7 @@ class JournalMapper:
         elif turn is None:
             return  # a step of a turn that has ended is final
         elif kind == "tool_call":
+            self._goes_on(turn, turn["wire"])
             self._end_segments(turn)
             self._tool_begins(turn, update)
         elif kind == "tool_call_update":
@@ -489,6 +597,8 @@ class JournalMapper:
 
     def _chunk(self, turn: _Turn, thought: bool, wire_id: Any, text: str) -> None:
         turn["writing"] = None  # it says something else: that step has broken off
+        turn["wire"] = wire_id
+        self._goes_on(turn, wire_id)
         mine, other = ("thought", "text") if thought else ("text", "thought")
         self._end_segment(turn, other)
         segment = turn[mine]
@@ -642,6 +752,10 @@ class JournalMapper:
                     helper["status"] = known["status"]  # a late word of the step
                 known["status"] = helper["status"]
         end = _TOOL_ENDS.get(str(update.get("status") or "").lower())
+        if end == "done" and _works_on(raw.get("details") if isinstance(raw, dict) else None):
+            data.update(status="running", background=True)  # it ends with another "completed"
+            self._write_tool(turn, step)
+            return
         if end is None:
             data["status"] = "running"
             data.pop("ended_at", None)
@@ -650,6 +764,7 @@ class JournalMapper:
             else:
                 self._touch(False)
             return
+        data.pop("background", None)
         data.update(status=end, ended_at=chat_journal.iso(self.journal._clock()))
         details = raw.get("details") if isinstance(raw, dict) else None
         self._facts(data, details)
@@ -874,6 +989,9 @@ class JournalMapper:
         if report.get("role") == "custom" and report.get("by") == "user" and not report.get("hidden"):
             report = {**report, "role": "user"}  # `/skill:…`: omp stores the skill where the message would be
         run, began = report.get("run"), len(self._runs)
+        if report.get("steering") is True and report.get("role") == "user" and (of := self.prompt or self._ended) is not None:
+            self._steer_read(of, report)
+            return
         self._notes = [n for n in self._notes if n.get("run") == run]
         if report.get("hidden") and not self._at_work_in(run):
             self._helpers_ended(None, report)
@@ -893,6 +1011,8 @@ class JournalMapper:
         turn["reported"] = True
         if report.get("role") == "assistant":
             turn["writing"] = None  # that message is complete
+            if _has_content(report):
+                self._goes_on(turn, None, reported=True)
         if turn is self.own:
             self._own_message(turn, report)
         elif turn is self.prompt:
@@ -1404,7 +1524,8 @@ class JournalMapper:
                           for key, line in left.requests.items()}
         self._early = state["early"] if isinstance(state.get("early"), dict) else {}
         self._named = {call for line in left.requests.values() if isinstance(call := (line.get("data") or {}).get("call"), str)}
-        self.accepted = {m: {k: line.get(k) for k in ("attempt", "origin", "queued", "text")}
+        self.accepted = {m: {**{k: line.get(k) for k in ("attempt", "origin", "queued", "text")},
+                             **({"steering": True, "since": line["since"], "turn": line.get("turn")} if isinstance(line.get("since"), int) else {})}
                          for m, line in left.messages.items()}
         self._usage_window = state.get("usage_window") or left.last_end.get("context")
         self._cost = state.get("cost") or left.last_end.get("cost")

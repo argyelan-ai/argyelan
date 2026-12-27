@@ -1,6 +1,6 @@
 # ADR-117 — One chat core: entries with an order and `rev`, turns, requests, server-side state, one adapter contract
 
-**Status:** Accepted (2026-12-22, operator go-ahead for the target picture of the chat and for its build) · Amendment 1 of 2026-12-22 worked in (see the section at the end) · amends ADR-103 §2–§3 (several writers → one) · amends ADR-068 and PRINCIPLES §8 rule 10 (print mode: one exception for chats, under a condition, §9) · amends PRINCIPLES §8 rule 7, ADR-106 §1 / §3 / §4 / §4a / §5 and ADR-109 §2.3 / E8 / E11 (§12, §13) · supersedes ADR-073 once the deletion list (§10) is done · amends the sink format of `docs/specs/chat-over-acp.md` · builds on ADR-102, ADR-107, ADR-113
+**Status:** Accepted (2026-12-22, operator go-ahead for the target picture of the chat and for its build) · Amendment 1 of 2026-12-22 worked in (see the section at the end) · amends ADR-103 §2–§3 (several writers → one) · amends ADR-068 and PRINCIPLES §8 rule 10 (print mode: one exception for chats, under a condition, §9) · amends PRINCIPLES §8 rule 7, ADR-106 §1 / §3 / §4 / §4a / §5 and ADR-109 §2.3 / E8 / E11 (§12, §13) · supersedes ADR-073 once the deletion list (§10) is done · amends the sink format of `docs/specs/chat-over-acp.md` · builds on ADR-102, ADR-107, ADR-113 · §9 amended 2026-12-27: a person's message steers the turn that runs
 **Date:** 2026-12-22
 **Scope:** Architecture/Direction · Backend/DB · Backend/Services · Backend/API · Harness bridges · Frontend/Chat · Docs
 
@@ -466,7 +466,7 @@ a harness name (PRINCIPLES §3 rule 4):
 | `tool_gate` | yes / no | `no`: MC cannot ask before a tool runs; the place must then be limited so that no question is needed (§3.4), and the chat settings say so |
 | `tool_list` | yes / no | `no` together with `tool_gate: no`: a profile that limits tools is not offered for this harness (§13.3) |
 | `queue` | native / adapter / no | `adapter`: the adapter holds follow-ups itself; `no`: sending is locked while a turn runs |
-| `steer` | yes / no | no "steer now"; the message is queued |
+| `steer` | yes / no | the message is queued, and the surface says that this program takes nothing earlier. Declared by the program itself when it starts, never by its name |
 | `cancel` | yes / turn-boundary / no | the stop button says what it will do; `yes` includes everything the turn started (§2.4) |
 | `requests` | yes / degraded / no | see §3.7 |
 | `models` | list / fixed | no model choice after the chat started |
@@ -479,6 +479,55 @@ a harness name (PRINCIPLES §3 rule 4):
 | `max_open` | number | the adapter closes the idle chat used least recently; all busy = a clear refusal, nothing dropped |
 | `usage` | per turn / none | no usage line |
 | `plan_window` | yes / no | no line for the subscription window |
+
+**[O] A person's message steers (amended 2026-12-27).** What a person sends
+while a turn of theirs runs goes into that turn. It waits for the end only when
+the person chose that ("only when it is done"), when a message already waits (it
+never passes one), while the agent asks something, where `steer` is `no`, or when
+it is more than words to the harness: a command, a skill, a file or a model named
+in it. A surface asks for steering in so many words; one that says nothing gets
+the queue.
+What MC writes by itself (tasks, nudges, handoffs, a notice in a person's name)
+never steers. Until now `steer` was a word of the contract that no adapter
+offered, and every message during a turn was queued; the queue stays, as the
+choice and as the fallback.
+
+**[T]** What it rests on, measured on the ACP harness (omp 18.14.2, one model,
+64 runs):
+
+| Measured | Consequence |
+|---|---|
+| `_session/steering` answers `injected` within 62 ms; the turn goes on and ends once | "arrived" is said on `injected`, and the message stands in that turn, at the place it arrived |
+| Sent after the last words of the answer: `promptRequired`, 22 of 22 not stored, in 11 of 12 runs although our side had not seen the end yet (7 to 70 ms) | `promptRequired` means "send it as an ordinary message", also while the turn still counts as running here |
+| Two in a row: both taken, in the order they were sent (9 of 9), each in a step of its own | one after the other, no number is needed |
+| A running command is sent into the background, says "completed" at once and once more when it ends (8 of 8) | the first one is "runs in the background"; steering is not a stop |
+| An id of ours is not stored (0 of 12). The harness writes the message down when the model takes it, up to 19 s later; killed before that it is gone (2 of 2) | the adapter keeps words and time of each one; when the harness's process has gone its own record decides: there = arrived, never sent again by itself; not there = `lost`, or "not answered" when the harness had said `injected`, and a person can send it again (§5.2) |
+| It ends an open permission | while a request is open a message waits |
+| A message that was taken and not read stays with the harness when the turn is stopped, and goes to the model behind the next prompt (6 of 6). No word of the protocol takes it back | at the end of the turn the adapter lets the harness drop the session and open it again (`session/close`, `session/resume`, 45 to 70 ms more than a Stop without one; no process ends), and only when something was not read. Without `session/close` its process is ended |
+| `/compact` steered is words to the model, an extension's command is refused (`failed`), a prompt template is replaced by its text, and `@file` is not read along. An attachment goes along: it is a line with its path | what is more than words waits. Every answer but `injected` means "not arrived" |
+
+A message that arrived and whose turn ended before the agent did anything after
+it is shown as arrived and not answered, with "try again".
+
+**[O] One turn, one end.** A message that steers belongs to the one turn it was
+sent into, and its end is written down before that turn's: `answered`;
+`cancelled`, when the model had read it and a person stopped the answer, as for
+the message that began the turn; `not_answered`, when it arrived and nothing came
+of it; `lost`, when the harness ended before it said that it has it. Or the turn
+did not take it: then it is a message like any other and waits. Nothing of it is
+left with the harness, so no later turn takes it over, and "try again" gives it
+to the model once.
+
+**[T] What dropping the session costs** (omp 18.14.2). Opened again, in the same
+process and under the same id, it keeps the conversation, the model and the
+thinking level. It has forgotten its mode, so nothing the adapter remembers as
+set counts beyond one opening: it sets the chosen mode again, and while plan mode
+cannot be set no message goes out. It has also forgotten what was allowed "for
+this session": the agent asks again. That stays so, because a question too many
+is the safe side. Commands that work in the background end with the session
+(1 of 1). A Stop ends them anyway; a turn that ends by itself with something
+unread would end them too, but in 6 of 6 tries with a failing model the harness
+read the message in a step of its own before the turn ended.
 
 **[T] A question to the harness that travels as a prompt is asked only
 when the chat is idle.** Measured on the ACP harness: the context breakdown

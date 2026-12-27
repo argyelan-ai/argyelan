@@ -60,10 +60,16 @@ function textOf(content, type, field) {
 
 // The stored entry of a message: omp keeps a copy, so it is found by what
 // does not change — role and time.
+// Two messages that steer a run can come in the same millisecond: then the words
+// tell, and of the same words the one that was not reported yet.
+const steers = new Set();
+
 function entryOf(session, message) {
   const entries = session.getEntries();
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
+    if (message.steering === true && (steers.has(e.id)
+      || textOf(e.message && e.message.content, "text", "text") !== textOf(message.content, "text", "text"))) continue;
     if (e.type === "message" ? e.message.role === message.role && e.message.timestamp === message.timestamp
       : e.type === "custom_message" && message.role === "custom" && e.customType === message.customType
         && Date.parse(e.timestamp) === message.timestamp) return e;
@@ -87,6 +93,8 @@ function report(session, run, message, entry, cwd) {
     type: "message", session: session.getSessionId(), run, id: entry.id, parent: entry.parentId ?? null,
     at: m.timestamp, role: m.role, text: cut(textOf(c, "text", "text")),
     chars: textOf(c, "text", "text").length,
+    // It went into a run that was at work, and the model reads it now.
+    ...(m.steering === true && { steering: true }),
     ...(m.role === "assistant" && {
       thought: cut(textOf(c, "thinking", "thinking")), stop: m.stopReason, error: m.errorMessage,
       calls: (Array.isArray(c) ? c : []).filter((b) => b && b.type === "toolCall")
@@ -124,6 +132,7 @@ export default function mcChatExtension(api) {
         for (const ms of LOOK_MS) {
           await new Promise((done) => setTimeout(done, ms));
           const entry = entryOf(session, message);
+          if (entry && message.steering === true) steers.add(entry.id);
           if (entry) return report(session, mine, message, entry, ctx.cwd || process.cwd());
         }
       } catch (_e) { /* never the chat's problem */ }

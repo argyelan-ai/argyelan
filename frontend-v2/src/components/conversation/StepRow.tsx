@@ -47,6 +47,7 @@ function Meta({ step, diffs, frozen }: { step: Step; diffs: LineDiff[]; frozen: 
   const t = useTranslations("conversation");
   const locale = useLocale();
   if (step.writing !== undefined) return <>{t("step.written", { count: step.writing.toLocaleString(locale) })}</>;
+  if (step.background && (step.status === "running" || step.status === "unfinished")) return <>{t(step.status === "running" && !frozen ? "step.background" : "step.wasBackground")}</>;
   if (step.status === "running") return <RunningFor since={step.began} frozen={frozen} />;
   if (step.status === "failed") return <span className="text-ui-destructive">{step.exitCode ? t("step.failedCode", { code: step.exitCode }) : t("step.failed")}</span>;
   // The header and the field say it already.

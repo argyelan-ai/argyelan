@@ -17,7 +17,8 @@
  * (`--eleven http://127.0.0.1:8098`), never to ElevenLabs.
  *
  * Chats: `weather-running`, `weather-done`, `result` and `result-long` (pages
- * the agent made), `rec-result` (a recording with a computer), `playground` (a made-up agent
+ * the agent made), `rec-result` (a recording with a computer), `steer-<moment>`
+ * (a message sent while the agent works), `playground` (a made-up agent
  * answers; see `play`), `empty`, `long`, and every recorded conversation as
  * `rec-<name>`. `POST /__dev/<what>` causes trouble on purpose (see `dev`).
  */
@@ -26,6 +27,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { steersAsWords } from "../../src/lib/chatCore/steers.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const arg = (name, fallback) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : fallback);
@@ -54,7 +56,7 @@ const LEVELS = ["off", "low", "medium", "high", "xhigh"];
 class Chat {
   constructor(id, title) {
     Object.assign(this, { id, entries: new Map(), nextRev: 1, resetRev: 0, nextSeq: 1, streams: new Set(), live: new Map(), sent: new Map(), files: new Map(), bytes: new Map(), queue: [], turn: null, helpers: [], agentAlive: true, received: [] });
-    this.known = { title, harness: "claude", model: { confirmed: "Opus 5.5" }, effort: { confirmed: "high" }, options: [{ id: "thinking", category: "thought_level", value: "high", choices: LEVELS.map((value) => ({ value, name: value })) }], context: { used: 46_000, size: 200_000, usedPct: 23, at: stamp() }, lastStop: null, capabilities: { cancel: "yes", queue: "adapter", attachments: ["image", "file"], messageIds: true, attachmentLimits: { bytes: MAX_FILE, count: 20 } } };
+    this.known = { title, harness: "claude", model: { confirmed: "Opus 5.5" }, effort: { confirmed: "high" }, options: [{ id: "thinking", category: "thought_level", value: "high", choices: LEVELS.map((value) => ({ value, name: value })) }], context: { used: 46_000, size: 200_000, usedPct: 23, at: stamp() }, lastStop: null, capabilities: { cancel: "yes", queue: "adapter", steer: "yes", attachments: ["image", "file"], messageIds: true, attachmentLimits: { bytes: MAX_FILE, count: 20 } } };
     this.stateRev = 0;
   }
 
@@ -70,7 +72,7 @@ class Chat {
       canStop: untouched ? "unknown" : working,
       turn: { status: untouched ? "unknown" : turns.length ? "running" : "idle" },
       background: { running: this.helpers.length, steps: this.helpers },
-      queue: this.queue.map((id) => ({ messageId: id, origin: "operator", state: ["lost", "accepted"].includes(this.sent.get(id).state) ? this.sent.get(id).state : this.turn ? "queued" : "starting", ...(this.sent.get(id).state === "lost" ? { reason: this.sent.get(id).reason } : {}), ...preview(this.sent.get(id).text), attachments: this.sent.get(id).attachments })),
+      queue: this.queue.map((id) => ({ messageId: id, origin: "operator", state: ["lost", "accepted", "steering"].includes(this.sent.get(id).state) ? this.sent.get(id).state : this.turn ? "queued" : "starting", ...(this.sent.get(id).state === "lost" ? { reason: this.sent.get(id).reason } : {}), ...preview(this.sent.get(id).text), attachments: this.sent.get(id).attachments })),
       ...this.known,
       rev: this.stateRev,
     };
@@ -133,7 +135,7 @@ const FILES = { "docs/limits.md": "docs/limits.md (3)", "/workspace/outside.md":
 /** One turn: `act` gets the tools to write steps; stop ends it at once. */
 async function runTurn(chat, messageId, act) {
   const id = `t-${randomUUID().slice(0, 12)}`;
-  const turn = { id, stopped: false, answers: new Map(), open: new Set() };
+  const turn = { id, stopped: false, answers: new Map(), open: new Set(), steers: [] };
   chat.turn = turn;
   const at = { turn: id };
   const sent = chat.sent.get(messageId);
@@ -218,6 +220,8 @@ async function runTurn(chat, messageId, act) {
   }
   chat.put(`turn:${id}`, { ...begun, status: "ended", ended_at: stamp(), reason, ...(code ? { code } : {}) });
   if (sent) Object.assign(sent, { state: "ended", reason: code ?? { completed: "answered", cancelled: "cancelled" }[reason] });
+  // What it took in while it worked ended with it.
+  for (const m of turn.steers) Object.assign(chat.sent.get(m.id), { state: "ended", reason: "answered" });
   chat.turn = null;
   chat.setState();
   void next(chat);
@@ -322,6 +326,23 @@ const PLAY = {
   nothing: async () => {
     await sleep(300);
     throw new Empty();
+  },
+  // Five files, one after the other: a message sent meanwhile is read before the next one.
+  files: async (a) => {
+    const turn = a.chat.turn;
+    let colour = "red";
+    let read = 0;
+    await a.grow("Five files, one after the other.", true);
+    for (let n = 1; n <= 5; n++) {
+      if (turn.steers.length > read) {
+        const said = turn.steers.slice(read).map((m) => m.text).join(" ");
+        read = turn.steers.length;
+        if (/blue|blau/i.test(said)) colour = "blue";
+        await a.grow(`New word from the person: "${said}". From f${n} on I follow it.`, true);
+      }
+      await a.step("edit", `write: f${n}.txt`, 2500, { name: "write", locations: [`/workspace/f${n}.txt`], input: { path: `/workspace/f${n}.txt`, content: colour } });
+    }
+    await a.grow(colour === "blue" ? "Done. f1 is red, f2 to f5 are blue, as you asked on the way." : "Done. All five files are red.");
   },
   many: async (a) => {
     for (let n = 1; n <= 200; n++) await a.step("execute", `$ step ${n}`, 20);
@@ -532,6 +553,55 @@ function recordedResult(id, name = "31-what-tools-say-about-themselves") {
   return c;
 }
 
+/** Messages sent while the agent works, at each of their moments (lang-de-ok: German sample chats). */
+function steering(id, moment) {
+  const c = add(id, "Fünf Dateien"); // lang-de-ok
+  const now = Date.now();
+  const start = now - (moment === "done" ? 900_000 : 70_000);
+  const turn = "s1";
+  const ok = (n, colour) => tool("edit", `write: f${n}.txt`, { status: "done", result: "ok", name: "write", locations: [`/workspace/f${n}.txt`], input: { path: `/workspace/f${n}.txt`, content: colour } });
+  const at = (secs) => ({ ts: stamp(start + secs * 1000), turn });
+  const begun = { kind: "turn", status: "running", trigger: "message", message: "s1" };
+  c.put("turn:s1", begun, at(0));
+  c.put("msg:s1", userMessage("s1", "Lege f1 bis f5 an, jede Datei mit der Farbe Rot.", []), { ts: stamp(start + 1), turn }); // lang-de-ok
+  c.put("s1:t1", think("Fünf Dateien, eine nach der anderen. Ich beginne mit f1."), at(3)); // lang-de-ok
+  c.put("s1:f1", ok(1, "rot"), at(9));
+  const said = "Nimm lieber Blau."; // lang-de-ok
+  // A turn of its own that never moves: the state stays as it is for the picture.
+  c.turn = { id: turn, stopped: false, answers: new Map(), open: new Set(), steers: [] };
+  if (moment === "sending") {
+    c.sent.set("s2", { text: said, attachments: [], state: "steering", attempt: 1, reason: null });
+    c.queue.push("s2");
+  } else if (moment === "waits" || moment === "cannot") {
+    c.sent.set("s2", { text: "Wenn du fertig bist, fasse kurz zusammen, was du gemacht hast.", attachments: [], state: "queued", attempt: 1, reason: null }); // lang-de-ok
+    c.queue.push("s2");
+    if (moment === "cannot") c.known.capabilities = { ...c.known.capabilities, steer: "no" };
+  } else if (moment !== "question") {
+    if (moment === "background") c.put("s1:c", { ...tool("execute", "$ npm test", { name: "bash", input: { command: "npm test" }, result: "Backgrounded early to handle an incoming message" }), background: true }, at(10));
+    c.put("msg:s2", { ...userMessage("s2", said, []), steered: true, ...(moment === "unanswered" ? { unanswered: true } : {}) }, at(12));
+    if (moment === "unanswered") {
+      c.put("turn:s1", { ...begun, status: "ended", ended_at: stamp(start + 13_000), reason: "cancelled" });
+      c.turn = null;
+    } else if (moment !== "arrived" && moment !== "background") {
+      c.put("s1:t2", think("Neues Wort von der Person: Blau statt Rot. Ab f2 nehme ich Blau."), at(30)); // lang-de-ok
+      c.put("s1:f2", ok(2, "blau"), at(36));
+      c.put("s1:f3", tool("edit", "write: f3.txt", { name: "write", locations: ["/workspace/f3.txt"], input: { path: "/workspace/f3.txt", content: "blau" } }), at(40));
+    }
+    if (moment === "done") {
+      c.patch("s1:f3", { status: "done", result: "ok" });
+      c.put("s1:f4", ok(4, "blau"), at(44));
+      c.put("s1:f5", ok(5, "blau"), at(48));
+      c.put("s1:a", say("Fertig. f1 ist rot, f2 bis f5 sind blau, wie du unterwegs gesagt hast."), at(52)); // lang-de-ok
+      c.put("turn:s1", { ...begun, status: "ended", ended_at: stamp(start + 53_000), reason: "completed" });
+      c.turn = null;
+    }
+  }
+  if (moment === "question") {
+    c.put("s1:q", { kind: "request", type: "question", status: "open", message: "Soll f2 auch rot werden?", schema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"] }, plan_approval: false }, at(12)); // lang-de-ok
+  }
+  return c;
+}
+
 function reset() {
   for (const set of screenSockets.values()) for (const conn of [...set]) closeScreen(conn, 1000);
   screenSockets.clear();
@@ -546,6 +616,7 @@ function reset() {
   result("result");
   resultLong("result-long");
   recordedResult("rec-result");
+  for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question", "background", "unanswered"]) steering(`steer-${moment}`, moment);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
@@ -1202,12 +1273,15 @@ function page(chat, query) {
 /** Takes a message once per id; a lost or broken one is delivered again. */
 /** As the server does it: a chat without a name is called like its first words. */
 const nameOf = (text) => { const line = text.trim().split("\n")[0]; return line.length > 60 ? `${line.slice(0, 59)}…` : line; };
-function take(chat, { messageId, text, attachments }) {
+function take(chat, { messageId, text, attachments, deliver }) {
   const known = chat.sent.get(messageId);
   const fine = known && known.state !== "lost" && (["queued", "handed_over"].includes(known.state) || ["answered", "cancelled", "withdrawn", "empty_turn", "stop_incomplete"].includes(known.reason));
   if (fine) return { messageId, duplicate: true, delivery: known };
   chat.sent.set(messageId, { text, attachments: attachments.map((id) => chat.files.get(id)), state: "queued", attempt: (known?.attempt ?? 0) + 1, reason: null });
   if (!chat.queue.includes(messageId)) chat.queue.push(messageId);
+  // While an operator's turn runs and nothing waits before it, the message goes
+  // into that turn, unless the operator asked it to wait for the end.
+  if (deliver === "steer" && steersAsWords(text) && chat.turn?.steers && chat.known.capabilities.steer === "yes" && chat.queue.length === 1 && chat.agentAlive) return steer(chat, messageId);
   if (!chat.known.title) chat.known.title = nameOf(text);
   chat.setState();
   void next(chat);
@@ -1219,6 +1293,30 @@ function take(chat, { messageId, text, attachments }) {
   }
   // `trouble.opening`: a chat that is just being opened knows no more yet.
   return { messageId, duplicate: false, delivery: trouble.opening ? null : { state: "queued", attempt: chat.sent.get(messageId).attempt } };
+}
+
+/** As the program does it: it says at once that it has the message; the agent
+ *  reads it at its next step. Was the turn over meanwhile, it starts a new one. */
+function steer(chat, messageId) {
+  const sent = chat.sent.get(messageId);
+  const turn = chat.turn;
+  sent.state = "steering";
+  chat.setState();
+  setTimeout(() => {
+    if (sent.state !== "steering") return;
+    if (chat.turn !== turn || turn.stopped) {
+      sent.state = "queued";
+      chat.setState();
+      return void next(chat);
+    }
+    sent.state = "handed_over";
+    chat.queue = chat.queue.filter((q) => q !== messageId);
+    turn.steers.push({ id: messageId, text: sent.text });
+    chat.received.push(messageId);
+    chat.put(`msg:${messageId}`, { ...userMessage(messageId, sent.text, sent.attachments), steered: true }, { turn: turn.id });
+    chat.setState();
+  }, trouble.steerMs ?? 700);
+  return { messageId, duplicate: false, delivery: { state: "steering", attempt: sent.attempt } };
 }
 
 /** What became of a message. While the agent is away nobody can say; that it

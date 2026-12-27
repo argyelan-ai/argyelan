@@ -195,6 +195,10 @@ class ACPError(RuntimeError):
     """Server returned a JSON-RPC error, or the transport broke."""
 
 
+class ACPRefused(ACPError):
+    """The agent answered, with a "no": nothing was done, for certain."""
+
+
 class ACPTimeout(ACPError):
     """No reply within the deadline."""
 
@@ -494,6 +498,10 @@ class ACPClient:
         # What `initialize` answered: who runs, and what it can do.
         self.agent_info: dict = {}
         self.can_resume = False
+        self.can_close = False
+        #: It takes a message while it works (`steer`). It says so itself.
+        self.can_steer = False
+        self._withdrawn_cb: Optional[Callable[[Any], None]] = None
         self._cwd = cwd
         self._fs_jail: Optional[str] = None  # realpath(cwd) — fs/* restricted here (Review #464 Major)
         # Served too once a session exists: the deliverables root(s) and,
@@ -672,6 +680,11 @@ class ACPClient:
         # 3. Notification
         if method == "session/update":
             self._fire_event_cbs(msg.get("params") or {})
+        elif method == "$/cancel_request" and self._withdrawn_cb is not None:
+            try:
+                self._withdrawn_cb((msg.get("params") or {}).get("requestId"))
+            except Exception:  # noqa: BLE001 — callback isolation
+                logger.exception("on_request_withdrawn callback failed")
         elif method == "elicitation/complete" and self._elicitation_complete_cb is not None:
             try:
                 self._elicitation_complete_cb(msg.get("params") or {})
@@ -883,8 +896,8 @@ class ACPClient:
         resp = pend.response
         if "error" in resp:
             err = resp["error"]
-            raise ACPError(f"{method} failed: {err.get('message')} "
-                           f"({err.get('data', {}).get('details', '') if isinstance(err.get('data'), dict) else err.get('data', '')})")
+            raise ACPRefused(f"{method} failed: {err.get('message')} "
+                             f"({err.get('data', {}).get('details', '') if isinstance(err.get('data'), dict) else err.get('data', '')})")
         return resp.get("result") or {}
 
     def _fire_event_cbs(self, params: dict) -> None:
@@ -921,6 +934,10 @@ class ACPClient:
         self.agent_info = dict(info) if isinstance(info, dict) else {}
         offered = (result.get("agentCapabilities") or {}).get("sessionCapabilities")
         self.can_resume = isinstance(offered, dict) and "resume" in offered
+        self.can_close = isinstance(offered, dict) and "close" in offered
+        meta = result.get("_meta")
+        steering = meta.get("steering") if isinstance(meta, dict) else None
+        self.can_steer = isinstance(steering, dict) and steering.get("supported") is True
         return result
 
     @staticmethod
@@ -1042,6 +1059,23 @@ class ACPClient:
         return PromptResult(stopReason=result.get("stopReason", ""),
                             usage=result.get("usage"))
 
+    def steer(self, session_id: str, text: str, timeout: float = 30.0) -> bool:
+        """A message into the turn that runs (`_session/steering`). True: the
+        agent has it. False: no turn of its runs (any more), and it has kept
+        nothing (measured, omp 18.14.2: also while its last answer is still on
+        the way here): it goes out as an ordinary prompt. `ACPRefused`: any
+        other answer; it has not arrived, and asking once more is no use. No
+        answer at all raises too, and then only the agent's own record can say
+        whether it arrived."""
+        outcome = self._request("_session/steering", {
+            "sessionId": session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }, timeout=timeout)
+        said = outcome.get("outcome")
+        if said not in ("injected", "promptRequired"):
+            raise ACPRefused(f"_session/steering answered {said!r}: {str(outcome.get('reason') or '')[:200]}")
+        return said == "injected"
+
     def cancel(self, session_id: Optional[str] = None) -> None:
         """Send `session/cancel` NOTIFICATION (no id, no reply).
 
@@ -1063,6 +1097,11 @@ class ACPClient:
         config_option_update, session_info_update.
         """
         self._event_cbs.append(cb)
+
+    def on_request_withdrawn(self, cb: Callable[[Any], None]) -> None:
+        """The agent does not wait for the answer to one of its requests any
+        more (a message that steers it ends an open permission)."""
+        self._withdrawn_cb = cb
 
     def on_report(self, cb: Callable[[dict], None]) -> None:
         """Register the callback of the message reports (``report_hook``).

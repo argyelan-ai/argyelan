@@ -178,6 +178,11 @@ class MessageBody(BaseModel):
     messageId: uuid.UUID
     text: str = ""
     attachments: list[uuid.UUID] = Field(default_factory=list, max_length=200)
+    #: While the agent works: ``steer`` = it reads the message at its next
+    #: step, where its program can take one; ``queue`` = it waits for the end.
+    #: Not said, it waits: a surface from before this shows nothing of a
+    #: message that steers.
+    deliver: Literal["steer", "queue"] = "queue"
 
 
 @router.post("/messages")
@@ -191,7 +196,8 @@ async def send_message(
     message_id = str(body.messageId)
     async with _said_as_a_code(place):
         try:
-            sent = await chat_messages.send(place, current_user, message_id, body.text, body.attachments)
+            sent = await chat_messages.send(place, current_user, message_id, body.text, body.attachments,
+                                            steer=body.deliver == "steer")
         except SQLAlchemyError as exc:
             # The commit may have gone through; nothing was sent.
             logger.exception("message %s not stored", message_id)

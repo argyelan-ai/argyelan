@@ -2,11 +2,12 @@
 
 /**
  * The phone's [+] beside the message field: a small menu with what can be added
- * to a message, and plan mode. The desktop has room for these in the row.
+ * to a message, plan mode, and, while the agent works, whether the next message
+ * waits for its end. The desktop has room for these in the row.
  */
 import { useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { IconChevronRight, IconListCheck, IconPaperclip, IconPlus, IconSlash, IconX } from "@tabler/icons-react";
+import { IconChevronRight, IconClockUp, IconListCheck, IconPaperclip, IconPlus, IconSlash, IconX } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { Switch } from "@/components/foundation/Choice";
 import { Spinner } from "@/components/foundation/Indicators";
@@ -27,9 +28,17 @@ export interface ComposerMenuProps {
   /** Puts the caret into the message field and opens the list of commands. */
   onCommands: () => void;
   plan: Plan | null;
+  /** Only while the agent works and could take the message at once. */
+  wait?: Wait | null;
 }
 
-export function ComposerMenu({ onAttach, onCommands, plan }: ComposerMenuProps) {
+/** The next message waits for the end of what runs, instead of steering the agent. */
+export interface Wait {
+  on: boolean;
+  toggle: () => void;
+}
+
+export function ComposerMenu({ onAttach, onCommands, plan, wait }: ComposerMenuProps) {
   const t = useTranslations("conversation");
   const [open, setOpen] = useState(false);
   return (
@@ -64,6 +73,16 @@ export function ComposerMenu({ onAttach, onCommands, plan }: ComposerMenuProps) 
           </div>
         </>
       ) : null}
+      {wait ? (
+        <>
+          {plan ? null : <div aria-hidden className="mx-3 my-1.5 hairline-b" />}
+          <div className={ROW}>
+            <IconClockUp aria-hidden className={ICON} stroke={STROKE} />
+            <span className="flex-1">{t("composer.waitFirst")}</span>
+            <Switch label={t("composer.waitFirst")} checked={wait.on} onCheckedChange={wait.toggle} />
+          </div>
+        </>
+      ) : null}
     </Popover>
   );
 }
@@ -76,6 +95,17 @@ export function PlanPill({ plan }: { plan: Plan }) {
     <Button variant="secondary" size="sm" className="rounded-full" aria-label={t("planEnd")} disabled={plan.disabled} onClick={plan.toggle}>
       {modes("plan")}
       {plan.asking ? <Spinner className="size-3" /> : <IconX aria-hidden className="size-3.5" stroke={STROKE} />}
+    </Button>
+  );
+}
+
+/** Beside [+] while the next message waits for the end: what is on is never hidden in a menu. */
+export function WaitPill({ wait }: { wait: Wait }) {
+  const t = useTranslations("conversation.composer");
+  return (
+    <Button variant="secondary" size="sm" className="rounded-full" aria-label={t("waitEnd")} onClick={wait.toggle}>
+      {t("waitFirst")}
+      <IconX aria-hidden className="size-3.5" stroke={STROKE} />
     </Button>
   );
 }
