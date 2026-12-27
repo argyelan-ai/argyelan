@@ -291,6 +291,19 @@ async def test_a_line_that_drops_keeps_the_agent_out_and_the_same_person_gets_co
     assert world.keeper.person and world.said == {}
 
 
+async def test_a_line_that_drops_lets_go_of_every_key_at_once(world, control):
+    """A held mouse button or ctrl must not stay pressed while the person is
+    away; their control stays."""
+    await control.take(world.place, world.chat, ME)
+    await control.left(world.place, YOU)
+    assert "release" not in world.keeper.asked, "not the holder: nothing to let go"
+    await control.left(world.place, ME)
+    assert world.keeper.asked[-1] == "release" and world.keeper.person
+    world.keeper.fails.add("release")
+    await control.left(world.place, ME)  # Docker away: no error for the route
+    assert control.view(world.place, ME, "person") == "you"
+
+
 async def test_five_minutes_without_a_line_give_back(world, control):
     await control.take(world.place, world.chat, ME)
     world.now += place_control.LINE_GONE_S + 1

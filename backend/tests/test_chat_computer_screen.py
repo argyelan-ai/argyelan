@@ -521,6 +521,11 @@ async def test_the_holder_who_comes_back_has_control_again(rig):
     await _take(rig, ws, helper)
     await ws.leave()
     assert rig.keeper.person, "the line dropped: the agent stays out"
+    for _ in range(100):
+        if "release" in rig.keeper.asked:
+            break
+        await asyncio.sleep(0.01)
+    assert rig.keeper.asked[-1] == "release", "but nothing stays pressed while they are away"
     back = await _watch(rig)
     helper = await rig.spawner.nth(1)
     helper.state(control="person")

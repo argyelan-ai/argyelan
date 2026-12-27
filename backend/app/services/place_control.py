@@ -306,6 +306,17 @@ class Control:
                 rec.seen = self._clock()
                 await self._put(rec)
 
+    async def left(self, place_id: uuid.UUID, user_id: str) -> None:
+        """A screen of the holder closed: the keeper lets go of every key and
+        button now (control stays theirs). Best effort: never an error for
+        the route."""
+        if not self.holds(place_id, user_id):
+            return
+        try:
+            await self._ask(place_id, "release")
+        except Exception as exc:  # noqa: BLE001 — Docker away; done or the reaper lets go later
+            logger.warning("control_release_failed place=%s error=%s", place_id, type(exc).__name__)
+
     def input(self, place_id: uuid.UUID, user_id: str, event: dict) -> str | None:
         """One checked event to the place, or why not. Never logged."""
         rec = self._known.get(place_id)

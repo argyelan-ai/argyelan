@@ -12,6 +12,7 @@ a link at any part, and every refusal carries a code of
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import mimetypes
@@ -548,6 +549,8 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            with contextlib.suppress(Exception):
+                await control.left(place_id, me)  # nothing stays pressed while they are away
         if tasks[1] in done or (tasks[0] in done and tasks[0].exception() is not None):
             return  # the person left, or the socket broke
         ended = tasks[0] if tasks[0] in done else tasks[2]
