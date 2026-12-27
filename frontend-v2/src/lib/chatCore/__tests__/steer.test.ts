@@ -41,6 +41,51 @@ describe("a message the agent took in while it worked", () => {
     expect((steered({ status: "ended" }).items[2] as MessageItem).status).toEqual({ kind: "sent" });
   });
 
+  it("says that nothing came of it, once its turn is over", () => {
+    const server = new FakeServer();
+    server.write("turn:t", { ...turn("ended", { message: "m1" }), reason: "cancelled" } as EntryEvent, { turn: "t" });
+    server.write("msg:m1", said("m1", "Five files, red."), { turn: "t" });
+    server.write("f1", wrote("f1"), { turn: "t" });
+    server.write("msg:m2", said("m2", "Blue instead.", { steered: true, unanswered: true }), { turn: "t" });
+    const [, above, message] = buildTimeline(reduce(EMPTY, { type: "newest", page: server.page() })).items as [MessageItem, TurnItem, MessageItem];
+    expect(message.status).toEqual({ kind: "unanswered" });
+    // Nothing stands below it, so what is above says how the turn ended.
+    expect(above.turn?.reason).toBe("cancelled");
+  });
+
+  it("goes to the turn it began when it was sent again, and waits below everything until then", () => {
+    const server = new FakeServer();
+    server.write("turn:t", turn("ended", { message: "m1" }), { turn: "t" });
+    server.write("msg:m1", said("m1", "Five files, red."), { turn: "t" });
+    server.write("f1", wrote("f1"), { turn: "t" });
+    server.write("msg:m2", said("m2", "Blue instead.", { steered: true, unanswered: true }), { turn: "t" });
+    server.write("turn:u", turn("running", { message: "m3" }), { turn: "u" });
+    server.write("msg:m3", said("m3", "And a sixth."), { turn: "u" });
+    server.write("f6", wrote("f6"), { turn: "u" });
+    server.say(state(server.nextRev, { queue: [{ messageId: "m2", state: "queued", origin: "operator", text: "Blue instead." }] }));
+    let items = buildTimeline(reduce(EMPTY, { type: "newest", page: server.page() })).items;
+    expect(items.map((i) => (i.type === "message" ? i.messageId : i.type))).toEqual(["m1", "turn", "m3", "turn", "m2"]);
+    expect((items.at(-1) as MessageItem).status.kind).toBe("queued");
+
+    server.write("turn:v", turn("running", { message: "m2", attempt: 2 }), { turn: "v" });
+    server.write("msg:m2", said("m2", "Blue instead."), { turn: "v" });
+    server.write("a", { kind: "message", role: "assistant", text: "Blue it is." } as EntryEvent, { turn: "v" });
+    server.say(state(server.nextRev, { queue: [] }));
+    items = buildTimeline(reduce(EMPTY, { type: "newest", page: server.page() })).items;
+    expect(items.map((i) => (i.type === "message" ? i.messageId : i.type))).toEqual(["m1", "turn", "m3", "turn", "m2", "turn"]);
+  });
+
+  it("shows a command it sent into the background as one that works on, also after its turn", () => {
+    for (const status of ["running", "ended"] as const) {
+      const server = new FakeServer();
+      server.write("turn:t", turn(status, { message: "m1" }), { turn: "t" });
+      server.write("msg:m1", said("m1", "Run the tests."), { turn: "t" });
+      server.write("c", { kind: "tool", name: "bash", tool_kind: "execute", status: status === "running" ? "running" : "unfinished", background: true, title: "$ tests" } as EntryEvent, { turn: "t" });
+      const step = (buildTimeline(reduce(EMPTY, { type: "newest", page: server.page() })).items[1] as TurnItem).steps[0];
+      expect(step).toMatchObject({ background: true, status: status === "running" ? "running" : "unfinished" });
+    }
+  });
+
   it("is on its way while the program has not said that it has it", () => {
     const tl = steered({ after: false, doc: { queue: [{ messageId: "m3", state: "steering", origin: "operator", text: "And green." }] } });
     expect((tl.items.at(-1) as MessageItem).status).toEqual({ kind: "steering" });

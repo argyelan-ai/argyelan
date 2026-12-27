@@ -6847,6 +6847,8 @@
       "written": "{count} characters",
       "running": "running · {clock}",
       "runningPlain": "running",
+      "background": "runs in the background",
+      "wasBackground": "ran on in the background",
       "wasRunning": "was running",
       "ok": "ok",
       "failed": "failed",
@@ -6942,6 +6944,7 @@
       "steering": "On its way to the agent",
       "steeredNext": "Arrived · counts from the next step",
       "steered": "Arrived",
+      "unanswered": "Arrived, not answered",
       "late": "Waits until the end. This program takes nothing earlier."
     },
     "reason": {

@@ -20,6 +20,8 @@ export type SentStatus =
   | { kind: "steering" }
   /** The agent has it, inside the work that runs. `read`: it worked on since. */
   | { kind: "steered"; read: boolean }
+  /** The agent had it, and its turn ended before it did anything after it. */
+  | { kind: "unanswered" }
   /** Argyelan has it; the agent has not been heard of since. */
   | { kind: "accepted" }
   /** Taken, its turn has not begun. */
@@ -301,6 +303,13 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     for (const e of gone) over.add(e.turn!);
     movedTo.set(message, tries.find((e) => !over.has(e.turn!)) ?? null);
   }
+  // The same for one that steered a turn before: it leaves that turn.
+  const steering = new Set((s.state?.queue ?? []).flatMap((q) => (q.state === "steering" ? [q.messageId] : [])));
+  for (const [message, e] of messages) {
+    const first = attempts.get(message)?.[0];
+    if (e.event.kind !== "message" || movedTo.has(message) || steering.has(message)) continue;
+    if (first ? comparePosition(e, first) < 0 && !!e.turn && turns.has(e.turn) : e.event.steered && waits.has(message)) movedTo.set(message, first ?? null);
+  }
   const placeOf = (e: ChatEntry, message?: string | null): Position => {
     const to = message ? movedTo.get(message) : undefined;
     return to === undefined ? e : to ?? { ts: null, seq: Number.MAX_SAFE_INTEGER };
@@ -327,7 +336,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     return item;
   };
   /** Turns a message went into while they ran: where the rest begins. */
-  const steeredInto = new Map<string, { at: string; n: number; message: MessageItem }>();
+  const steeredInto = new Map<string, { at: string; n: number; message: MessageItem; above?: TurnItem }>();
   const itemOf = (e: ChatEntry): TurnItem => {
     if (!e.turn) return (loose ??= openTurn(e, null));
     let item = turnItems.get(e.turn);
@@ -352,7 +361,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
       Object.assign(part, { turn: { ...part.turn, status: "ended", reason: "completed", code: null, ended_at: e.ts }, turnId: null, waiting: [], before: true });
       turnItems.delete(id);
     }
-    steeredInto.set(id, { at: e.ts ?? "", n: (steeredInto.get(id)?.n ?? 0) + 1, message });
+    steeredInto.set(id, { at: e.ts ?? "", n: (steeredInto.get(id)?.n ?? 0) + 1, message, above: part ?? steeredInto.get(id)?.above });
   };
   /** A text followed by another step was said on the way: it joins the chain. */
   const addStep = (item: TurnItem, step: Step) => {
@@ -374,7 +383,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
       attachments: ev.attachments ?? [],
       differs: ev.differs,
       withdrawn: ev.withdrawn,
-      status: waiting ?? (ev.steered && e.turn ? (runs(e.turn) ? { kind: "steered", read: false } : { kind: "sent" }) : statusOf(ev.message ? turnOfMessage.get(ev.message) : undefined, newestMessage === e.key, stored, worked)),
+      status: waiting ?? (ev.steered && e.turn ? (runs(e.turn) ? { kind: "steered", read: false } : { kind: ev.unanswered ? "unanswered" : "sent" }) : statusOf(ev.message ? turnOfMessage.get(ev.message) : undefined, newestMessage === e.key, stored, worked)),
     });
     if (!waiting && ev.steered && e.turn && turns.has(e.turn)) steerInto(e, items.at(-1) as MessageItem);
   };
@@ -444,6 +453,12 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     // Inside a turn it is part of what happened there, in its place.
     if (e.turn) addStep(itemOf(e), { key: e.key, kind: "note", status: "done", began: null, note: ev });
     else items.push({ type: "note", key: e.key, at: { ts: e.ts, seq: e.seq }, note: ev });
+  }
+
+  // Nothing came after the last message a turn took in: how it ended is said above.
+  for (const [id, { above }] of steeredInto) {
+    const turn = turns.get(id);
+    if (above?.turn && turn?.status === "ended" && !turnItems.has(id)) above.turn = { ...above.turn, reason: turn.reason, code: turn.code };
   }
 
   // A `/compact` turn whose summary has recorded figures says them in one line of

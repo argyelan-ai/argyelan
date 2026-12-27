@@ -576,8 +576,12 @@ function steering(id, moment) {
     c.queue.push("s2");
     if (moment === "cannot") c.known.capabilities = { ...c.known.capabilities, steer: "no" };
   } else if (moment !== "question") {
-    c.put("msg:s2", { ...userMessage("s2", said, []), steered: true }, at(12));
-    if (moment !== "arrived") {
+    if (moment === "background") c.put("s1:c", { ...tool("execute", "$ npm test", { name: "bash", input: { command: "npm test" }, result: "Backgrounded early to handle an incoming message" }), background: true }, at(10));
+    c.put("msg:s2", { ...userMessage("s2", said, []), steered: true, ...(moment === "unanswered" ? { unanswered: true } : {}) }, at(12));
+    if (moment === "unanswered") {
+      c.put("turn:s1", { ...begun, status: "ended", ended_at: stamp(start + 13_000), reason: "cancelled" });
+      c.turn = null;
+    } else if (moment !== "arrived" && moment !== "background") {
       c.put("s1:t2", think("Neues Wort von der Person: Blau statt Rot. Ab f2 nehme ich Blau."), at(30)); // lang-de-ok
       c.put("s1:f2", ok(2, "blau"), at(36));
       c.put("s1:f3", tool("edit", "write: f3.txt", { name: "write", locations: ["/workspace/f3.txt"], input: { path: "/workspace/f3.txt", content: "blau" } }), at(40));
@@ -611,7 +615,7 @@ function reset() {
   result("result");
   resultLong("result-long");
   recordedResult("rec-result");
-  for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question"]) steering(`steer-${moment}`, moment);
+  for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question", "background", "unanswered"]) steering(`steer-${moment}`, moment);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });

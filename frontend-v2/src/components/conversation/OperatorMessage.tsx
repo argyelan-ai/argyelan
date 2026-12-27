@@ -266,6 +266,13 @@ export const SentMessage = memo(function SentMessage({ item, kept, resent, retry
         </Actions> : null}
       </>
     );
+  else if (status.kind === "unanswered")
+    line = (
+      <>
+        <span>{t("message.unanswered")}</span>
+        {may && named && !resent ? <Retry onClick={() => onRetry(item)} /> : null}
+      </>
+    );
   else if (status.kind === "empty")
     line = (
       <>
@@ -292,7 +299,7 @@ export const SentMessage = memo(function SentMessage({ item, kept, resent, retry
       </>
     );
   }
-  const agentHas = !retrying && (status.kind === "sent" || status.kind === "steered" || status.kind === "empty" || (status.kind === "broken" && status.code !== "mode_not_set"));
+  const agentHas = !retrying && (status.kind === "sent" || status.kind === "steered" || status.kind === "unanswered" || status.kind === "empty" || (status.kind === "broken" && status.code !== "mode_not_set"));
   const toggleActions = (e: MouseEvent<HTMLDivElement>) => {
     if (agentHas && !ignoresTap(e)) setActionsOpen((wasOpen) => !wasOpen);
   };
@@ -309,7 +316,7 @@ export const SentMessage = memo(function SentMessage({ item, kept, resent, retry
         {agentHas ? <MessageActions text={item.text} at={item.at.ts} side="right" shown={actionsOpen} copy={!item.cut} /> : null}
       </div>
       <div className="max-w-[85%] text-right text-balance"><RecordHints differs={item.differs} withdrawn={item.withdrawn} /></div>
-      {line && !arrived ? <Line stacked={status.kind === "lost" || status.kind === "broken" || status.kind === "empty" || (status.kind === "queued" && !!status.late)}>{line}</Line> : null}
+      {line && !arrived ? <Line stacked={status.kind === "lost" || status.kind === "broken" || status.kind === "empty" || status.kind === "unanswered" || (status.kind === "queued" && !!status.late)}>{line}</Line> : null}
     </article>
   );
 });

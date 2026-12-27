@@ -6847,6 +6847,8 @@
       "written": "{count} Zeichen",
       "running": "läuft · {clock}",
       "runningPlain": "läuft",
+      "background": "läuft im Hintergrund",
+      "wasBackground": "lief im Hintergrund weiter",
       "wasRunning": "lief zuletzt",
       "ok": "ok",
       "failed": "fehlgeschlagen",
@@ -6942,6 +6944,7 @@
       "steering": "Unterwegs zum Agenten",
       "steeredNext": "Angekommen · wirkt ab dem nächsten Schritt",
       "steered": "Angekommen",
+      "unanswered": "Angekommen, nicht beantwortet",
       "late": "Wartet bis zum Ende. Früher nimmt dieses Programm nichts an."
     },
     "reason": {

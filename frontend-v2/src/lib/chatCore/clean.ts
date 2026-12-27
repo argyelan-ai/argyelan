@@ -54,6 +54,7 @@ function tool(ev: Raw): Omit<ToolEvent, "kind"> {
     found,
     locations: strings(ev.locations),
     ended_at: str(ev.ended_at),
+    ...(ev.background === true ? { background: true } : {}),
     diffs: Array.isArray(ev.diffs) ? objects(ev.diffs).map(diff) : null,
     images: objects(ev.images) as unknown as ToolEvent["images"],
     helpers: Array.isArray(ev.helpers) ? objects(ev.helpers).map((h) => ({ id: str(h.id), agent: str(h.agent), task: str(h.task), status: oneOf(h.status, HELPER_STATUS, "interrupted"), duration_ms: num(h.duration_ms) })) : null,
@@ -96,7 +97,7 @@ function cleaned(raw: unknown): EntryEvent {
     case "message":
       if (text === null || (raw.role !== "user" && raw.role !== "assistant")) break;
       // Said to come from somebody nobody knows: then it was not the operator.
-      return { ...base, ...recorded(raw), kind, role: raw.role, text, ...(raw.role === "user" ? { origin: whoOf(raw) } : {}), message: str(raw.message), ...(raw.role === "user" && raw.steered === true ? { steered: true } : {}), incomplete: raw.incomplete === true, attachments: attachments(raw.attachments) };
+      return { ...base, ...recorded(raw), kind, role: raw.role, text, ...(raw.role === "user" ? { origin: whoOf(raw) } : {}), message: str(raw.message), ...(raw.role === "user" && raw.steered === true ? { steered: true, ...(raw.unanswered === true ? { unanswered: true } : {}) } : {}), incomplete: raw.incomplete === true, attachments: attachments(raw.attachments) };
     case "thinking":
       if (text === null) break;
       return { ...base, kind, text };
