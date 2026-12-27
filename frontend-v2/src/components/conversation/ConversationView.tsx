@@ -27,6 +27,7 @@ import { useIsAdmin } from "@/hooks/useIsAdmin";
 import { LineButton } from "./LineButton";
 import { Composer } from "./Composer";
 import { ComputerScreenStrip, ComputerWindow } from "./ComputerWindow";
+import { ResultView } from "./ResultView";
 import { ScreenCard } from "./ScreenCard";
 import { Context, hasContext } from "./ModelRow";
 import { usePhone } from "@/components/foundation/Overlay";
@@ -281,7 +282,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
     </section>
-    <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} />
+    <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} result={(r) => <ResultView chatId={chatId} path={r.path} />} />
     </div>
   );
 }

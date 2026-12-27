@@ -13,10 +13,10 @@ describe("the open computer of a chat", () => {
 
   it("keeps the result's path while other tabs are chosen in the same chat", () => {
     const { result } = renderHook(() => useComputerWindow("c"));
-    act(() => openResult("c", "/workspace/files/site/index.html"));
-    expect(result.current).toEqual({ tab: "result", result: { path: "/workspace/files/site/index.html" } });
+    act(() => openResult("c", "site/index.html"));
+    expect(result.current).toEqual({ tab: "result", result: { path: "site/index.html" } });
     act(() => openComputer("c", "files"));
-    expect(result.current).toEqual({ tab: "files", result: { path: "/workspace/files/site/index.html" } });
+    expect(result.current).toEqual({ tab: "files", result: { path: "site/index.html" } });
     act(() => openComputer("c", "result"));
     expect(result.current?.tab).toBe("result");
   });
@@ -24,7 +24,7 @@ describe("the open computer of a chat", () => {
   it("another chat starts without the result; closing forgets it", () => {
     const one = renderHook(() => useComputerWindow("c"));
     const two = renderHook(() => useComputerWindow("d"));
-    act(() => openResult("c", "/workspace/files/a.html"));
+    act(() => openResult("c", "a.html"));
     act(() => openComputer("d", "screen"));
     expect(one.result.current).toBeNull();
     expect(two.result.current).toEqual({ tab: "screen", result: null });

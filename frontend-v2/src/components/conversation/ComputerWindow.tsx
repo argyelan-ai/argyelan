@@ -153,16 +153,24 @@ export function ComputerWindow(props: ComputerWindowProps) {
 function useTabs(win: ComputerView) {
   const t = useTranslations("conversation");
   return [
-    ...(win.result ? [{ value: "result", label: t("computer.result") }] : []),
+    // "Result" as in the approved picture; which file it is, on hover and in the line above it.
+    ...(win.result ? [{ value: "result", label: <span title={baseName(win.result.path)}>{t("computer.result")}</span> }] : []),
     { value: "screen", label: t("screen.tab") },
     { value: "files", label: t("computerFiles.title") },
     { value: "console", label: t("screen.console") },
   ];
 }
 
+/** The file's name on one line, then what shows it, filling the rest. */
 function ResultSlot({ result, render }: { result: ComputerResult; render?: (result: ComputerResult) => ReactNode }) {
-  if (render) return <>{render(result)}</>;
-  return <p className="px-4 py-3 font-mono text-sm break-all text-ui-muted-foreground">{baseName(result.path)}</p>;
+  return (
+    <>
+      <p data-testid="result-name" title={result.path} className="shrink-0 truncate text-sm text-ui-muted-foreground">
+        {baseName(result.path)}
+      </p>
+      {render ? <div className="flex min-h-0 flex-1 flex-col [&>*]:min-h-0 [&>*]:flex-1">{render(result)}</div> : null}
+    </>
+  );
 }
 
 /** Phone: Files and Console (and a result) as today, a sheet. */
@@ -181,7 +189,7 @@ function ComputerSheet({ chatId, place, win, turnEnd, items = [], more = false, 
     >
       <Tabs items={tabs} value={win.tab} onValueChange={(value) => openComputer(chatId, asTab(value))} label={t("computer.title")} variant="segment" className="flex flex-col gap-4">
         {win.result ? (
-          <TabPanel value="result" className="flex flex-col gap-4">
+          <TabPanel value="result" className="flex h-[calc(100dvh-13rem)] min-h-0 flex-col gap-2">
             <ResultSlot result={win.result} render={result} />
           </TabPanel>
         ) : null}
@@ -318,7 +326,7 @@ function ComputerPanel({ chatId, place, win, turnEnd, running, isAdmin, items = 
         className="flex min-h-0 flex-1 flex-col"
       >
         {win.result ? (
-          <TabPanel value="result" className="min-h-0 flex-1 overflow-y-auto">
+          <TabPanel value="result" className="flex min-h-0 flex-1 flex-col gap-2 p-3">
             <ResultSlot result={win.result} render={result} />
           </TabPanel>
         ) : null}

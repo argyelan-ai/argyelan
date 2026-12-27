@@ -453,10 +453,13 @@ const RESULT_FILES = {
   "wetter/notizen.md": { body: "# Quellen\n\nMeteoSchweiz, Prognose vom Morgen. Die Werte sind gerundet.\n\n- Höchstwerte am Nachmittag\n- Tiefstwerte in der Nacht", age: 1 }, // lang-de-ok: German sample chat
 };
 
+/** A one-page PDF for the result view's PDF case. */
+const RESULT_PDF = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length 45 >>\nstream\nBT /F1 18 Tf 30 120 Td (Weather report) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000336 00000 n \ntrailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n406\n%EOF\n", "latin1");
+
 function result(id) {
   const c = add(id, "Wetter der Woche");
   c.setState({ place: { ...PLACE, state: "paused" } });
-  c.placeFiles = { ...RESULT_FILES, "wetter/karte.png": { mime: "image/png", body: PICTURE, age: 1 } };
+  c.placeFiles = { ...RESULT_FILES, "wetter/karte.png": { mime: "image/png", body: PICTURE, age: 1 }, "wetter/bericht.pdf": { mime: "application/pdf", body: RESULT_PDF, age: 1 } };
   const now = Date.now();
   const ok = (more) => ({ status: "done", result: "ok", ...more });
   const write = (path, newText) => tool("edit", `write: ${path.split("/").pop()}`, ok({ locations: [path], diffs: [{ path, oldText: null, newText }] }));
@@ -476,6 +479,7 @@ function result(id) {
     write("/workspace/files/wetter/app.js", RESULT_JS),
     write("/workspace/files/wetter/notizen.md", RESULT_FILES["wetter/notizen.md"].body),
     write("/workspace/files/wetter/karte.png", "(picture)"),
+    write("/workspace/files/wetter/bericht.pdf", "(pdf)"),
     write("/workspace/src/build.sh", "npm run build"),
   ], "Die Seite zeigt jetzt alle sieben Tage. Tippe auf einen Tag, dann zeigt sie ihn oben an."); // lang-de-ok: German sample chat
   return c;

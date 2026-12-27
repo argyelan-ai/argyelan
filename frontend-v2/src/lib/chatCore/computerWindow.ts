@@ -8,7 +8,7 @@ export type ComputerTab = "result" | "screen" | "files" | "console";
 
 /** A file the agent made, shown in the Result tab. */
 export interface ComputerResult {
-  /** Path inside the chat's computer (under `/workspace/files`). */
+  /** Below the chat's files folder (`/workspace/files`), as `ResultView` takes it. */
   path: string;
 }
 
