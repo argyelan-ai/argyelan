@@ -10,6 +10,7 @@ import logging
 import uuid
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import func, select
 
 from app.config import settings
@@ -18,6 +19,7 @@ from app.models.chat_record import Chat
 from app.services import chat_record  # noqa: F401 — before chat_core.read, which cannot be the first of the two
 from app.services.chat_core import read
 from app.services.secrets_helper import upsert_secret_by_key
+from tests.conftest import test_engine
 from tests.place_fakes import row
 from tests.project_kit import KEY, hub, make_repo, with_hub
 from tests.test_chat_core_read import _user
@@ -221,6 +223,100 @@ async def test_a_chat_without_a_project_says_and_shows_nothing_new(rig, monkeypa
     assert (await rig.send()).status_code == 200
     folder = rig.manager.folder(rig.place)
     assert not (folder / "work" / "project").exists() and rig.hub.looks == rig.hub.fetches == 0
+
+
+async def test_the_list_and_single_view_show_only_the_project_name(rig):
+    chat_id, _place = await rig.on()
+    r = await rig.client.get(CHATS, headers=rig.auth)
+    assert r.status_code == 200, r.text
+    row = next(c for c in r.json()["chats"] if c["id"] == chat_id)
+    assert row["project"] == {"name": "website"}
+    assert set(row["project"]) == {"name"}
+    async with _db() as s:
+        view = await chat_record.chat_view(s, await s.get(Chat, uuid.UUID(chat_id)))
+    assert view["project"] == {"name": "website"} and set(view["project"]) == {"name"}
+    assert "acme/website" not in r.text
+
+
+async def test_without_a_project_or_with_projects_off_there_is_no_project_field(rig, monkeypatch):
+    project_id, _place = await rig.on()
+    plain = await rig.new()
+    plain_id = plain.json()["id"]
+
+    async def rows() -> dict[str, dict]:
+        r = await rig.client.get(CHATS, headers=rig.auth)
+        assert r.status_code == 200, r.text
+        return {c["id"]: c for c in r.json()["chats"]}
+
+    got = await rows()
+    assert got[project_id]["project"] == {"name": "website"} and "project" not in got[plain_id]
+    async with _db() as s:
+        assert "project" in await chat_record.chat_view(s, await s.get(Chat, uuid.UUID(project_id)))
+        assert "project" not in await chat_record.chat_view(s, await s.get(Chat, uuid.UUID(plain_id)))
+    for name, off in (("chat_projects", False), ("places_per_chat", False), ("chat_core_mode", "off")):
+        with monkeypatch.context() as m:
+            m.setattr(settings, name, off)
+            got = await rows()
+            assert "project" not in got[project_id] and "project" not in got[plain_id], name
+            async with _db() as s:
+                view = await chat_record.chat_view(s, await s.get(Chat, uuid.UUID(project_id)))
+            assert "project" not in view, name
+
+
+async def test_the_list_hides_another_users_chat_and_project(rig):
+    chat_id, _place = await rig.on()
+    _viewer, auth = await _user("viewer")
+    r = await rig.client.get(CHATS, headers=auth)
+    assert r.status_code == 200, r.text
+    got = {c["id"]: c for c in r.json()["chats"]}
+    assert chat_id not in got and all("project" not in c for c in got.values())
+    assert "website" not in r.text
+
+
+async def test_a_deleted_place_leaves_no_project_in_the_list_or_view(rig):
+    chat_id, place = await rig.on()
+    await rig.settled()
+    async with _db() as s:
+        await s.delete(await s.get(ChatPlace, place))
+        await s.commit()
+    r = await rig.client.get(CHATS, headers=rig.auth)
+    row = next(c for c in r.json()["chats"] if c["id"] == chat_id)
+    assert "project" not in row
+    async with _db() as s:
+        view = await chat_record.chat_view(s, await s.get(Chat, uuid.UUID(chat_id)))
+    assert "project" not in view
+
+
+async def test_the_list_needs_only_one_project_query_for_one_or_many_chats(rig):
+    await rig.on()
+    await rig.settled()
+
+    async def count() -> int:
+        n = 0
+
+        def seen(*_a, **_k):
+            nonlocal n
+            n += 1
+
+        event.listen(test_engine.sync_engine, "before_cursor_execute", seen)
+        try:
+            async with _db() as s:
+                rows = await chat_record.list_chats(s, rig.user, limit=100)
+                assert any(r.get("project") == {"name": "website"} for r in rows)
+        finally:
+            event.remove(test_engine.sync_engine, "before_cursor_execute", seen)
+        return n
+
+    one = await count()
+    async with _db() as s:
+        for i in range(3):
+            place = ChatPlace(project_name="acme/website", project_branch="main")
+            s.add(place)
+            await s.flush()
+            s.add(Chat(title=f"P{i}", harness="omp", runtime_id=rig.runtime.id, legacy_agent_id=rig.agent.id,
+                       place_id=place.id, next_seq=1))
+        await s.commit()
+    assert await count() == one
 
 
 async def test_the_key_is_in_no_answer_no_log_and_no_folder_of_the_chat(rig, caplog):

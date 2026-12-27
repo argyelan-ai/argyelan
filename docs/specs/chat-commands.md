@@ -573,7 +573,7 @@ address or title goes into a log.
 
 A chat can be started on one branch of a connected GitHub repository; it then works in a copy of its own
 (`/workspace/project`). All of it needs an admin, and `CHAT_PROJECTS`: off, every route below answers **404**
-`projects_off`. What a chat has stands in its state document (`project`, `chat-entries.md`), never in an answer here.
+`projects_off`. What a chat has stands in its state document (`project`, `chat-entries.md`), never in an answer here; its row in `GET /api/v1/chat-record/chats` and a single chat as the record routes answer it carry only `"project": {"name"}` (the shown name) when it works on one, and no such field without a project or with `CHAT_PROJECTS` off.
 
 ### `GET /api/v1/chat-projects`
 

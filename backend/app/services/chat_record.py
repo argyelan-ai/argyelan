@@ -1512,10 +1512,44 @@ async def follow_models(session: AsyncSession, chats: list[Chat]) -> dict[uuid.U
     return out
 
 
+async def _project_names(session: AsyncSession, chats: Iterable[Chat]) -> dict[uuid.UUID, str]:
+    """Each chat's GitHub project name, from its place: one query for the
+    whole list. With ``CHAT_PROJECTS`` off, or no chat with a place, none."""
+    from app.services import project_copy
+
+    if not project_copy.switched_on():
+        return {}
+    chats = list(chats)
+    place_ids = {c.place_id for c in chats if c.place_id is not None}
+    if not place_ids:
+        return {}
+    from app.models.chat_place import ChatPlace
+    from app.services import project_base
+
+    names = {
+        place_id: project_base.shown_name(name or "")
+        for place_id, name in (
+            await session.exec(
+                select(ChatPlace.id, ChatPlace.project_name).where(
+                    ChatPlace.id.in_(place_ids), ChatPlace.project_branch.is_not(None)
+                )
+            )
+        ).all()
+    }
+    return {c.id: names[c.place_id] for c in chats if c.place_id in names}
+
+
 async def chat_view(session: AsyncSession, chat: Chat) -> dict[str, Any]:
-    """:func:`chat_out` with the model the chat runs now (:func:`follow_models`)
-    and the title the chat is called by (:func:`shown_titles`)."""
-    return chat_out(chat, model=(await follow_models(session, [chat])).get(chat.id), title=(await shown_titles(session, [chat]))[chat.id])
+    """:func:`chat_out` with the model the chat runs now (:func:`follow_models`),
+    the title the chat is called by (:func:`shown_titles`) and its GitHub
+    project, if it has one."""
+    project = (await _project_names(session, [chat])).get(chat.id)
+    return chat_out(
+        chat,
+        model=(await follow_models(session, [chat])).get(chat.id),
+        title=(await shown_titles(session, [chat]))[chat.id],
+        project=project,
+    )
 
 
 async def box_names(session: AsyncSession, chats: Iterable[Chat]) -> dict[uuid.UUID, str | None]:
@@ -1568,12 +1602,14 @@ def _paused(chat: Chat) -> bool:
     return home.paused(chat)
 
 
-def chat_out(chat: Chat, *, model: str | None = None, title: str | None = None) -> dict[str, Any]:
+def chat_out(chat: Chat, *, model: str | None = None, title: str | None = None,
+             project: str | None = None) -> dict[str, Any]:
     """``model``: what :func:`follow_models` says — callers that have no
     session at hand get the pick only (None for a following chat). ``title``:
-    what :func:`shown_titles` says; without it the row's own."""
+    what :func:`shown_titles` says; without it the row's own. ``project``:
+    the GitHub project's name (:func:`_project_names`), omitted when none."""
     pinned = model_pinned(chat)
-    return {
+    out = {
         "id": str(chat.id),
         "title": title or chat.title,
         "harness": chat.harness,
@@ -1595,6 +1631,9 @@ def chat_out(chat: Chat, *, model: str | None = None, title: str | None = None) 
         # the list itself is sorted by activity).
         "createdAt": chat.created_at.isoformat() if chat.created_at else None,
     }
+    if project is not None:
+        out["project"] = {"name": project}
+    return out
 
 
 # ── Read side ────────────────────────────────────────────────────────────
@@ -1662,6 +1701,7 @@ async def list_chats(
     models = await follow_models(session, [r[0] for r in rows])
     titles = await shown_titles(session, [r[0] for r in rows])
     boxes = await box_names(session, [r[0] for r in rows])
+    projects = await _project_names(session, [r[0] for r in rows])
     # The catalogue's own names for the models (no probe, nothing made up).
     from app.services import model_catalog
 
@@ -1670,7 +1710,7 @@ async def list_chats(
 
     out = []
     for chat, events, n_sessions, failed in rows:
-        base = chat_out(chat, model=models.get(chat.id), title=titles[chat.id])
+        base = chat_out(chat, model=models.get(chat.id), title=titles[chat.id], project=projects.get(chat.id))
         out.append(
             {
                 **chat_turn_state.with_state(base, states.get(chat.id)),
