@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLocale } from "next-intl";
 import { fetchStreamTicket } from "@/lib/streamTicket";
 import {
   parseFrame,
@@ -44,6 +45,7 @@ type MoveMessage = Extract<ScreenInputMessage, { type: "mouse"; kind: "move" }>;
 type WheelMessage = Extract<ScreenInputMessage, { type: "mouse"; kind: "wheel" }>;
 
 export function useScreen(chatId: string, active: boolean): ScreenHook {
+  const lang = useLocale() === "de" ? "de" : "en";
   const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState === "visible");
   const [frame, setFrame] = useState<string | null>(null);
   const [state, setState] = useState<ScreenState | null>(null);
@@ -200,12 +202,13 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
         flushMove();
         flushWheel();
       }
-      if (!sendJson({ type: kind })) return;
+      const payload = kind === "take" ? { type: kind, lang } : { type: kind };
+      if (!sendJson(payload)) return;
       askingRef.current = kind;
       setAsking(kind);
       setRefused(null);
     },
-    [flushMove, flushWheel, sendJson, socketOpen],
+    [flushMove, flushWheel, lang, sendJson, socketOpen],
   );
 
   useEffect(() => {

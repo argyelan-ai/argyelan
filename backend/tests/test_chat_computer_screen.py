@@ -514,6 +514,72 @@ async def test_take_type_and_give_back_through_the_socket(rig):
     await two.leave()
 
 
+@pytest.fixture(params=[
+    ("de", "Ich bin fertig im Browser."),  # lang-de-ok
+    ("en", "I'm done in the browser."),
+], ids=["de", "en"])
+def spoken(request):
+    """A language of the device and what the give-back says in it."""
+    return request.param
+
+
+async def test_take_carries_the_ui_language_to_the_message(rig, spoken):
+    lang, expected = spoken
+    await _on(rig)
+    ws = await _watch(rig)
+    helper = await _live(rig, ws)
+    ws.send(json.dumps({"type": "take", "lang": lang}))
+    for _ in range(100):
+        if rig.keeper.person:
+            break
+        await asyncio.sleep(0.01)
+    helper.state(control="person")
+    assert (await _control(ws, "you"))["control"] == "you"
+    ws.send('{"type":"done"}')
+    for _ in range(200):
+        if not rig.keeper.person and await rig.redis_get() is None:
+            break
+        await asyncio.sleep(0.01)
+    helper.state(control="agent")
+    assert (await _control(ws, "agent"))["control"] == "agent"
+    async with _db() as s:
+        from sqlmodel import select
+
+        from app.models.chat_record import ChatSentMessage
+
+        said = (await s.exec(select(ChatSentMessage).where(ChatSentMessage.chat_id == rig.chat.id))).all()
+    assert [m.text for m in said if m.text == expected] == [expected]
+    await ws.leave()
+
+
+async def test_an_unknown_take_language_uses_the_account_setting_and_keeps_the_line(rig):
+    await _on(rig)
+    ws = await _watch(rig)
+    helper = await _live(rig, ws)
+    ws.send('{"type":"take","lang":["de"],"extra":1}')
+    for _ in range(100):
+        if rig.keeper.person:
+            break
+        await asyncio.sleep(0.01)
+    helper.state(control="person")
+    assert (await _control(ws, "you"))["control"] == "you"
+    ws.send('{"type":"done"}')
+    for _ in range(200):
+        if not rig.keeper.person and await rig.redis_get() is None:
+            break
+        await asyncio.sleep(0.01)
+    helper.state(control="agent")
+    assert (await _control(ws, "agent"))["control"] == "agent"
+    async with _db() as s:
+        from sqlmodel import select
+
+        from app.models.chat_record import ChatSentMessage
+
+        said = (await s.exec(select(ChatSentMessage).where(ChatSentMessage.chat_id == rig.chat.id))).all()
+    assert [m.text for m in said if m.text == "I'm done in the browser."] == ["I'm done in the browser."]
+    await ws.leave()
+
+
 async def test_the_holder_who_comes_back_has_control_again(rig):
     await _on(rig)
     ws = await _watch(rig)

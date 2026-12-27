@@ -421,8 +421,13 @@ def _client_message(text: str) -> dict | None:
         n = doc.get("n")
         ok = isinstance(n, int) and not isinstance(n, bool) and 0 <= n <= 0xFFFFFFFF
         return {"type": "seen", "n": n} if ok else None
-    if kind in ("take", "done"):
-        return {"type": kind}
+    if kind == "take":
+        out = {"type": "take"}
+        if doc.get("lang") in ("de", "en"):
+            out["lang"] = doc["lang"]
+        return out
+    if kind == "done":
+        return {"type": "done"}
     if kind == "mouse":
         what, x, y = doc.get("kind"), _num(doc.get("x"), 0, 1), _num(doc.get("y"), 0, 1)
         if not isinstance(what, str) or what not in ("move", "down", "up", "wheel") or x is None or y is None:
@@ -539,17 +544,18 @@ async def watch_computer_screen(websocket: WebSocket, chat_id: str, ticket: str 
                     if acts.full():
                         await refuse(doc["type"], "too_fast")
                     else:
-                        acts.put_nowait(doc["type"])
+                        acts.put_nowait(doc)
                 elif (reason := control.input(place_id, me, doc)) is not None:
                     await refuse("input", reason)
 
         async def act() -> None:
             """Take and done, one after the other, beside the pictures."""
             while True:
-                op = await acts.get()
+                doc = await acts.get()
+                op = doc["type"]
                 try:
                     if op == "take":
-                        await control.take(place_id, uuid.UUID(chat_id), me)
+                        await control.take(place_id, uuid.UUID(chat_id), me, doc.get("lang"))
                     else:
                         await control.done(place_id, me)
                 except place_control.NotTaken as exc:
