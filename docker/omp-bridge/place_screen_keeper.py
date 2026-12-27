@@ -161,8 +161,6 @@ REFUSE_S = 30.0
 #: Picture pixels per wheel notch on the display, and the most notches of one event.
 WHEEL_STEP = 50.0
 MAX_NOTCHES = 40
-#: How long the keeper asks a tab whether it has the focus (a page that
-#: waits for its dialog does not answer at all).
 TEXT_PIECE = 64  # characters per act of the X child: a give-back stops the rest
 SPARE_CODES = 16  # free key codes the X child maps at once for characters the keyboard lacks
 #: Open menus closed with Escape at the give-back, at most this many.
@@ -1757,9 +1755,9 @@ class Hand:
     The picture is the whole display, so input goes to the display (X's test
     input, :class:`XInput`): a share of the picture is a display pixel, and a
     click reaches tabs, the address bar, a dialog's buttons and menus like
-    the page. Text goes into the page whole over CDP when the page has the
-    focus, else key by key through the display (the address bar, a dialog's
-    field, a menu). Nothing typed ever goes into the log."""
+    the page. Text goes the same way, as key events where the person sees the
+    focus (a page field, the address bar, a dialog's field). Nothing typed
+    ever goes into the log."""
 
     def __init__(self, keeper: Keeper, screen: Any, door: "Door", *, hold_s: float = HOLD_S,
                  x: Any = None) -> None:
