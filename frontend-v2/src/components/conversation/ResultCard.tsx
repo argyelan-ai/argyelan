@@ -164,7 +164,7 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
         type="button"
         data-card-open
         onClick={() => openResult(chatId, main)}
-        aria-label={t("openName", { name: title })}
+        aria-label={t("openName", { name: title === nameOf(main) ? title : `${title}, ${nameOf(main)}` })}
         aria-current={shownNow || undefined}
         className="ui-focus-none absolute inset-0 z-0 cursor-pointer rounded-lg"
       />

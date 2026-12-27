@@ -21,7 +21,7 @@ vi.mock("@/lib/chatCore/computer", async (real) => ({
     listing.calls += 1;
     return { files: listing.files, truncated: listing.truncated };
   },
-  readPlaceFile: async () => new Blob(["text"]),
+  readPlaceFile: async (_chat: string, path: string) => new Blob([path.endsWith(".html") ? "<!doctype html><title>Weather</title><h1>13°</h1>" : "text"]),
   resultViewUrl: async () => "/api/v1/chat-view/cv1.a.b/x",
 }));
 vi.mock("../useScreen", () => ({
@@ -96,6 +96,22 @@ describe("results from the folder listing", () => {
     const card = open.closest('[data-region="result-card"]')!;
     expect(card).toHaveTextContent("chart.txt");
     expect(within(card as HTMLElement).queryByRole("button", { name: /Changes/ })).toBeNull();
+  });
+
+  it("a copy with the same page title still has a name of its own", async () => {
+    listing.files = [file("w.html", stamp(10)), file("w-copy.html", stamp(30))];
+    endedChat();
+    server.write("m2", said("copy it", "x2"), { turn: "T2", ts: stamp(25) });
+    server.write("t2", turn("ended", { message: "x2", ended_at: stamp(40) }), { turn: "T2", ts: stamp(25) });
+    server.write("c2", command("cp w.html w-copy.html", "done"), { turn: "T2", ts: stamp(26) });
+    server.write("a2", answer("Copied."), { turn: "T2", ts: stamp(27) });
+    render(wrap(<ConversationView chatId="c" />));
+    for (let i = 0; i < 6; i++) await tick();
+    const cards = document.querySelectorAll('[data-region="result-card"]');
+    expect(cards).toHaveLength(2);
+    const names = [...cards].map((c) => c.querySelector("[data-card-open]")!.getAttribute("aria-label"));
+    expect(cards[0]).toHaveTextContent("Weather");
+    expect(new Set(names).size).toBe(2);
   });
 
   it("reads once, then reads again about 2 s after the turn ended", async () => {

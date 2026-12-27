@@ -127,7 +127,7 @@ describe("card B under the answer", () => {
       expect(cards[0].querySelector("[data-card-open]")!.className).not.toMatch(/outline-none/);
       expect(cards[0].className).toContain("has-[[data-card-open]:focus-visible]:outline-2");
       expect(cards[0].textContent!.match(/Weather/g)).toHaveLength(1);
-      fireEvent.click(screen.getByRole("button", { name: words.result.openName.replace("{name}", "Weather") }));
+      fireEvent.click(screen.getByRole("button", { name: words.result.openName.replace("{name}", "Weather, index.html") }));
       await tick();
       await tick();
       const frame = document.querySelector<HTMLIFrameElement>('[data-region="result-view"] iframe');
