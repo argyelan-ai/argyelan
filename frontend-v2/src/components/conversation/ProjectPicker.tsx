@@ -64,6 +64,10 @@ const fits = (name: string, search: string) => name.toLowerCase().includes(searc
 const standOf = (t: ReturnType<typeof useTranslations>, project: Project, branch: string, day: string | null): string =>
   branch !== project.main ? (day ? t("branchAt", { branch, day }) : branch) : day ? t("asOf", { day }) : t("mainBranch");
 
+/** What the chip says: the branch's name; on the main branch only the day. */
+const chipOf = (t: ReturnType<typeof useTranslations>, project: Project, branch: string, day: string | null): string =>
+  branch !== project.main ? branch : (day ?? t("mainBranch"));
+
 /** The list of projects, opened by `trigger`. */
 export function ProjectPicker({ list, again, chosen, onPick, trigger }: { list: List; again: () => void; /** The id; `null` = without a project. */ chosen: string | null; onPick: (project: Project | null) => void; trigger: ReactElement }) {
   const t = useTranslations("conversation.project");
@@ -108,7 +112,7 @@ function BranchPicker({ project, branch, onPick }: { project: Project; branch: s
   const [search, setSearch] = useState("");
   const main = project.branches.filter((b) => b.name === project.main);
   const all = [...main, ...project.branches.filter((b) => b.name !== project.main)];
-  const words = standOf(t, project, branch, day(project.branches.find((b) => b.name === branch)?.at ?? null));
+  const words = chipOf(t, project, branch, day(project.branches.find((b) => b.name === branch)?.at ?? null));
   const titleOf = (name: string) => (name === project.main ? t("mainBranch") : name);
   return (
     <Popover
@@ -116,7 +120,7 @@ function BranchPicker({ project, branch, onPick }: { project: Project; branch: s
       open={open}
       onOpenChange={(next) => { setOpen(next); setSearch(""); }}
       trigger={
-        <Button variant="outline" data-testid="branch-choice" aria-label={t("branchChange", { branch: words })} className="max-w-full min-w-0 shrink rounded-full text-ui-muted-foreground">
+        <Button variant="outline" data-testid="branch-choice" aria-label={t("branchChange", { branch: words })} className="max-w-full min-w-0 shrink rounded-full">
           <IconGitBranch aria-hidden stroke={STROKE} />
           <span className="truncate">{words}</span>
           <IconChevronDown aria-hidden className="size-3.5" stroke={STROKE} />
@@ -128,7 +132,7 @@ function BranchPicker({ project, branch, onPick }: { project: Project; branch: s
         <Rows>
           {all.filter((b) => fits(b.name, search) || fits(titleOf(b.name), search)).map((b) => {
             const when = day(b.at);
-            return <Row key={b.name} mono={b.name !== project.main} icon={<IconGitBranch aria-hidden stroke={STROKE} />} title={titleOf(b.name)} sub={when ? t("asOf", { day: when }) : null} chosen={b.name === branch} onClick={() => { setOpen(false); onPick(b.name); }} />;
+            return <Row key={b.name} icon={<IconGitBranch aria-hidden stroke={STROKE} />} title={titleOf(b.name)} sub={when ? t("asOf", { day: when }) : null} chosen={b.name === branch} onClick={() => { setOpen(false); onPick(b.name); }} />;
           })}
         </Rows>
       </div>
@@ -164,7 +168,7 @@ export function ProjectChoice() {
           <LineButton className="max-md:-ml-2.5 max-md:touch:-ml-3" onClick={() => take(project!, newer.name)}>{t("takeNewer")}</LineButton>
         </p>
       ) : null}
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2">
         <ProjectPicker
           list={list}
           again={again}

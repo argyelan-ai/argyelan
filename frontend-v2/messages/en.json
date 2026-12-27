@@ -6781,7 +6781,9 @@
       "tooBig_depth": "Folders nested deeper than {most}.",
       "tooBig_path": "A path longer than {most} characters.",
       "tooBig_other": "It is over the limit.",
-      "fresh": "The computer starts anew. Programs you installed are gone."
+      "fresh": "Installed programs are gone.",
+      "freshYes": "Start anew",
+      "freshTitle": "Start the computer anew?"
     },
     "untitled": "Chat",
     "loadFailed": "The chat could not be loaded. Trying again by itself.",

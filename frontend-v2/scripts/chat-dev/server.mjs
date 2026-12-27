@@ -612,6 +612,7 @@ const PROJECTS = () => [
   { id: "p1", name: "website", public: false, main: "main", branches: [{ name: "redesign", at: daysAgo(15) }, { name: "new-prices", at: daysAgo(40) }, { name: "main", at: daysAgo(177) }] },
   { id: "p2", name: "newsletter", public: false, main: "main", branches: [{ name: "main", at: daysAgo(1) }] },
   { id: "p3", name: "handbook", public: true, main: "main", branches: [{ name: "main", at: daysAgo(0) }, { name: "typos", at: daysAgo(6) }] },
+  ...(trouble.github === "long" ? [{ id: "p4", name: "customer-portal-relaunch-with-a-very-long-name", public: false, main: "main", branches: [{ name: "feature/new-landing-page-with-a-very-long-branch-name", at: daysAgo(2) }, { name: "main", at: daysAgo(30) }] }] : []),
 ];
 const PROJECT = { name: "website", public: false, branch: "main", main: "main", at: null, copy: "ready" };
 const projectOf = ({ id, branch }) => {

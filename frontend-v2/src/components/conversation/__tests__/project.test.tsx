@@ -90,11 +90,28 @@ describe("new chat", () => {
     expect(region("project-choice")).toHaveTextContent("Newer: redesign, 12 December.");
     // The main branch is never named, only its day.
     expect(region("project-choice")).not.toHaveTextContent("main");
-    expect(screen.getByRole("button", { name: "As of 3 July, change" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "3 July, change" })).toBeInTheDocument();
     await press(w.takeNewer);
     expect(projectChoice()?.branch).toBe("redesign");
-    expect(screen.getByRole("button", { name: "redesign, as of 12 December, change" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "redesign, change" })).toBeInTheDocument();
     expect(screen.queryByText(w.takeNewer)).toBeNull();
+  });
+
+  it("the chips say little: the state's name, on the main branch only the day; the day otherwise only in the list", async () => {
+    await draft();
+    await press(w.choose);
+    await userEvent.click(within(region("project-list")!).getByRole("button", { name: /^website/ }));
+    await settle();
+    const chip = screen.getByTestId("branch-choice");
+    expect(chip).toHaveTextContent(/^3 July$/);
+    expect(chip.className).not.toMatch(/font-mono/);
+    await press("3 July, change");
+    await userEvent.click(within(region("branch-list")!).getAllByRole("button")[1]);
+    await settle();
+    expect(screen.getByTestId("branch-choice")).toHaveTextContent(/^redesign$/);
+    await press("redesign, change");
+    expect(region("branch-list")).toHaveTextContent("As of 12 December");
+    expect(within(region("branch-list")!).getAllByRole("button")[1].querySelector(".font-mono")).toBeNull();
   });
 
   it("a branch can be chosen from the list of states, the main one first", async () => {
@@ -102,7 +119,7 @@ describe("new chat", () => {
     await press(w.choose);
     await userEvent.click(within(region("project-list")!).getByRole("button", { name: /^website/ }));
     await settle();
-    await press("As of 3 July, change");
+    await press("3 July, change");
     const rows = within(region("branch-list")!).getAllByRole("button");
     expect(rows[0]).toHaveTextContent(w.mainBranch);
     expect(rows[1]).toHaveTextContent("redesign");
@@ -249,6 +266,7 @@ describe("the copy", () => {
     await press(w.other);
     await userEvent.click(within(region("project-list")!).getByRole("button", { name: /^newsletter/ }));
     await settle();
+    await press(w.freshYes);
     expect(seen.at(-1)).toMatchObject({ path: "/api/v1/chat-record/chats/c/project", method: "PUT", body: JSON.stringify({ project: { id: "p2", branch: "main" } }) });
   });
 
@@ -272,27 +290,54 @@ describe("the copy", () => {
     await show();
     expect(region("project-unreachable")).toHaveTextContent("website is too bigOver 500 MB in total.");
     expect(screen.queryByRole("button", { name: w.again })).toBeNull();
-    expect(region("project-unreachable")).not.toHaveTextContent(w.fresh);
     await press(w.without);
+    expect(screen.queryByText(w.fresh)).toBeNull();
     expect(seen.at(-1)).toMatchObject({ method: "PUT", body: JSON.stringify({ project: null }) });
   });
 
-  it("too big after the computer worked: says that none means a new computer", async () => {
+  it("too big after the computer worked: 'no project' asks first, and the card never says it on its own", async () => {
     server.state = state(1, { project: own({ copy: "unreachable", why: "project_too_big", tooBig: { what: "files", most: 100000 } }) });
     await show();
     expect(region("project-unreachable")).toHaveTextContent("More than 100000 files and folders.");
-    expect(region("project-unreachable")).toHaveTextContent(w.fresh);
-    expect(screen.getByRole("button", { name: w.other })).toBeInTheDocument();
+    expect(screen.queryByText(w.fresh)).toBeNull();
+    await press(w.without);
+    expect(screen.getByText(w.fresh)).toBeInTheDocument();
+    expect(seen.some((c) => c.method === "PUT")).toBe(false);
+    // Esc and the cancel button leave it as it was.
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    expect(screen.queryByText(w.fresh)).toBeNull();
+    expect(seen.some((c) => c.method === "PUT")).toBe(false);
+    await press(w.without);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    expect(screen.queryByText(w.fresh)).toBeNull();
+    await press(w.without);
+    await press(w.freshYes);
+    expect(seen.at(-1)).toMatchObject({ method: "PUT", body: JSON.stringify({ project: null }) });
   });
 
-  it("disconnected: may try again, take another or none", async () => {
+  it("another project, chosen after the computer worked, asks first; before that it does not", async () => {
+    server.state = state(1, { project: own({ copy: "unreachable", why: "project_too_big", tooBig: { what: "size", most: 524288000 } }) });
+    await show();
+    await press(w.other);
+    await userEvent.click(within(region("project-list")!).getByRole("button", { name: /^newsletter/ }));
+    await settle();
+    expect(screen.getByText(w.fresh)).toBeInTheDocument();
+    expect(seen.some((c) => c.method === "PUT")).toBe(false);
+    await press(w.freshYes);
+    expect(seen.at(-1)).toMatchObject({ method: "PUT", body: JSON.stringify({ project: { id: "p2", branch: "main" } }) });
+  });
+
+  it("disconnected: only 'try again' and 'another project'", async () => {
     server.state = state(1, { project: own({ copy: "unreachable", why: "project_disconnected" }) });
     await show();
-    for (const name of [w.again, w.other, w.without]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    for (const name of [w.again, w.other]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: w.without })).toBeNull();
   });
 
   it("another project can also be none after all", async () => {
-    server.state = state(1, { project: own({ copy: "unreachable" }) });
+    server.state = state(1, { project: own({ copy: "unreachable", at: null }) });
     await show();
     await press(w.other);
     await userEvent.click(within(region("project-list")!).getByRole("button", { name: /^No project/ }));

@@ -6781,7 +6781,9 @@
       "tooBig_depth": "Ordner tiefer als {most} verschachtelt.",
       "tooBig_path": "Ein Pfad ist länger als {most} Zeichen.",
       "tooBig_other": "Es ist über der Grenze.",
-      "fresh": "Der Computer wird neu aufgesetzt. Installierte Programme sind dann weg."
+      "fresh": "Installierte Programme sind dann weg.",
+      "freshYes": "Neu aufsetzen",
+      "freshTitle": "Computer neu aufsetzen?"
     },
     "untitled": "Chat",
     "loadFailed": "Der Chat konnte nicht geladen werden. Es wird von selbst weiter versucht.",

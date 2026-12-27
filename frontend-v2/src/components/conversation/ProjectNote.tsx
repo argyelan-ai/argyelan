@@ -9,6 +9,7 @@ import { useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { IconCopy } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
+import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Spinner } from "@/components/foundation/Indicators";
 import { changeProject, fetchCopy, type ProjectChoice } from "@/lib/chatCore/project";
 import type { ChatProject } from "@/lib/chatCore/types";
@@ -42,6 +43,8 @@ export function ProjectNote({ chatId, project, waiting, mayWrite }: { chatId: st
   const t = useTranslations("conversation.project");
   const day = useDay();
   const { asking, failed, ask } = useAsk();
+  // Another project, or none, once there was a copy: the computer is made anew, so it is asked first.
+  const [sure, setSure] = useState<{ to: ProjectChoice | null } | null>(null);
   const { name, branch, copy } = project;
   // The main branch is what one expects: only another one is named.
   const named = branch !== project.main;
@@ -69,11 +72,11 @@ export function ProjectNote({ chatId, project, waiting, mayWrite }: { chatId: st
           <div className="flex flex-wrap gap-2">
             {/* Trying again cannot make a project smaller. */}
             {tooBig ? null : <Button variant="primary" disabled={asking} onClick={() => ask(() => fetchCopy(chatId))}>{asking ? <Spinner className="text-ui-primary-foreground" /> : null}{t("again")}</Button>}
-            <OtherProject current={name} onPick={(to: ProjectChoice | null) => ask(() => changeProject(chatId, to))} trigger={<Button variant={tooBig ? "primary" : "ghost"} disabled={asking}>{t("other")}</Button>} />
-            {tooBig || gone ? <Button variant="ghost" disabled={asking} onClick={() => ask(() => changeProject(chatId, null))}>{t("without")}</Button> : null}
+            <OtherProject current={name} onPick={(to: ProjectChoice | null) => (worked ? setSure({ to }) : ask(() => changeProject(chatId, to)))} trigger={<Button variant={tooBig ? "primary" : "ghost"} disabled={asking}>{t("other")}</Button>} />
+            {tooBig ? <Button variant="ghost" disabled={asking} onClick={() => (worked ? setSure({ to: null }) : ask(() => changeProject(chatId, null)))}>{t("without")}</Button> : null}
           </div>
         ) : null}
-        {mayWrite && worked && (tooBig || gone) ? <p className="text-xs text-ui-muted-foreground">{t("fresh")}</p> : null}
+        <ConfirmDialog open={!!sure} danger={false} title={t("freshTitle")} body={t("fresh")} confirmLabel={t("freshYes")} onCancel={() => setSure(null)} onConfirm={() => { const to = sure?.to ?? null; setSure(null); ask(() => changeProject(chatId, to)); }} />
       </section>
     );
   }
