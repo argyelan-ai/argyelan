@@ -437,7 +437,7 @@ _TEMPLATES = [
 ]
 #: Every JSON type, and the values that broke a check: an integer too big
 #: for a float, unhashable ones, a lone surrogate.
-_ODD = [None, True, False, 0, -1, 10 ** 400, -(10 ** 400), 1.5, float("nan"), float("inf"), "", "x",
+_ODD = [None, True, False, 0, -1, 10 ** 400, -(10 ** 400), 1.5, float("nan"), float("inf"), "", "x", "\ud800",
         [], ["ctrl"], [["ctrl"]], [{"a": 1}], {}, {"a": 1}]
 
 
@@ -465,6 +465,15 @@ def test_any_value_in_any_field_is_dropped_or_refused_never_a_crash(odd_field):
             keeper_mod.checked_input(event)
         except keeper_mod.CdpError as exc:
             assert str(exc) == "bad_input"
+
+
+def test_text_that_is_no_unicode_is_dropped_not_sent():
+    """A lone surrogate cannot be written as UTF-8: it was refused later as
+    no_browser; now MC drops it and the keeper refuses it."""
+    event = {"type": "text", "text": "a\ud800b"}
+    assert chat_computer._client_message(json.dumps(event)) is None
+    with pytest.raises(keeper_mod.CdpError):
+        keeper_mod.checked_input(event)
 
 
 async def test_input_outside_the_interface_is_refused_and_never_sent(rig, wrong_input):

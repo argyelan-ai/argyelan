@@ -1728,6 +1728,10 @@ def checked_input(event: Any) -> dict:
         text = event.get("text")
         if not isinstance(text, str) or not 1 <= len(text) <= MAX_TEXT:
             raise CdpError("bad_input")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:  # a lone surrogate
+            raise CdpError("bad_input") from None
         return {"type": "text", "text": text}
     if kind == "key":
         key, mods = event.get("key"), event.get("mods", [])

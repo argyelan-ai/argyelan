@@ -395,6 +395,14 @@ def _num(value: Any, low: float, high: float) -> float | None:
     return value if low <= value <= high else None  # NaN is never inside
 
 
+def _utf8(text: str) -> bool:
+    """False for a lone surrogate: it cannot be written to the place."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
 
 def _client_message(text: str) -> dict | None:
     """A message of interface A, rebuilt from its known fields: ``seen``,
@@ -435,7 +443,7 @@ def _client_message(text: str) -> dict | None:
         return out
     if kind == "text":
         typed = doc.get("text")
-        if not isinstance(typed, str) or not 1 <= len(typed) <= SCREEN_TEXT_CHARS:
+        if not isinstance(typed, str) or not 1 <= len(typed) <= SCREEN_TEXT_CHARS or not _utf8(typed):
             return None
         return {"type": "text", "text": typed}
     if kind == "key":
