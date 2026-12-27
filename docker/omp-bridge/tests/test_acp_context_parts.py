@@ -99,7 +99,8 @@ def test_unreadable_number_returns_none():
 
 
 def test_a_line_that_cannot_be_read_returns_none_without_a_sum_to_compare():
-    assert read_context_parts(RECORDED.replace("120 tokens", "some tokens"), None) is None
+    text = "\n".join(["Context window: 1000 tokens (15% used)", _row("System prompt", 100), _row("Messages", "some")])
+    assert read_context_parts(text, None) is None
 
 
 def test_used_reserve_and_free_must_fill_the_window():
