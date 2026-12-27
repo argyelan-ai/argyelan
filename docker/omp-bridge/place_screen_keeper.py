@@ -1263,7 +1263,7 @@ class Screen:
             "-nolisten", "tcp", "-nolisten", "local", "-auth", self.xauth, "-nocursor",
             # No shared memory: ffmpeg's x11grab took a segment of mode 0777,
             # and the agent shares the IPC namespace (it could read and write
-            # every picture). Without MIT-SHM it reads the picture over the socket.
+            # every picture). The helper reads the framebuffer file instead.
             "-extension", "MIT-SHM", "-fbdir", self.fb_dir,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             env=self.env(), start_new_session=True, preexec_fn=child_limits)
