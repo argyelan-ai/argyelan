@@ -59,6 +59,15 @@ const keyEvent = (key: string, extra: Partial<Parameters<typeof keyOf>[0]> = {})
 });
 
 describe("keyOf", () => {
+  it("never sends a shortcut that opens the browser's own tools", () => {
+    const both = { ctrlKey: true, shiftKey: true };
+    for (const key of ["A", "C", "X"]) expect(keyOf(keyEvent(key, both))).toBeNull();
+    expect(keyOf(keyEvent("Escape", { shiftKey: true }))).toEqual({ type: "key", key: "Escape", mods: [] });
+    expect(keyOf(keyEvent("Delete", both))).toEqual({ type: "key", key: "Delete", mods: ["ctrl"] });
+    expect(keyOf(keyEvent("Backspace", { shiftKey: true }))).toEqual({ type: "key", key: "Backspace", mods: [] });
+    expect(keyOf(keyEvent("Enter", { shiftKey: true }))).toEqual({ type: "key", key: "Enter", mods: ["shift"] });
+  });
+
   it("sends special keys with ctrl and shift mods", () => {
     expect(keyOf(keyEvent("Enter"))).toEqual({ type: "key", key: "Enter", mods: [] });
     expect(keyOf(keyEvent("ArrowLeft", { shiftKey: true }))).toEqual({
@@ -76,11 +85,7 @@ describe("keyOf", () => {
   it("sends control letters with ctrl or meta", () => {
     expect(keyOf(keyEvent("a", { ctrlKey: true }))).toEqual({ type: "key", key: "a", mods: ["ctrl"] });
     expect(keyOf(keyEvent("c", { metaKey: true }))).toEqual({ type: "key", key: "c", mods: ["ctrl"] });
-    expect(keyOf(keyEvent("X", { ctrlKey: true, shiftKey: true }))).toEqual({
-      type: "key",
-      key: "x",
-      mods: ["ctrl", "shift"],
-    });
+    expect(keyOf(keyEvent("Z", { ctrlKey: true, shiftKey: true }))).toEqual({ type: "key", key: "z", mods: ["ctrl", "shift"] });
     expect(keyOf(keyEvent("z", { ctrlKey: true }))).toEqual({ type: "key", key: "z", mods: ["ctrl"] });
   });
 

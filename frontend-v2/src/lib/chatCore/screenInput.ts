@@ -106,6 +106,17 @@ export function edgeAt(clientX: number, clientY: number, box: ScreenBox): Screen
   };
 }
 
+const SHIFT_WITH_CTRL: ReadonlySet<string> = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "Tab",
+]);
+const SHIFT_ALONE: ReadonlySet<string> = new Set([...SHIFT_WITH_CTRL, "Enter", "PageUp", "PageDown"]);
+
 export function keyOf(event: KeyEventLike): ScreenKeyMessage | ScreenTextMessage | null {
   if (event.isComposing) return null;
   const key = event.key;
@@ -114,7 +125,10 @@ export function keyOf(event: KeyEventLike): ScreenKeyMessage | ScreenTextMessage
   if ((SPECIAL_KEYS as readonly string[]).includes(key)) {
     const mods: ScreenMod[] = [];
     if (event.ctrlKey) mods.push("ctrl");
-    if (event.shiftKey) mods.push("shift");
+    // Shift only where it selects, steps back or breaks a line: with Escape or
+    // Delete it opens the browser's own tools, which the server refuses.
+    const shifted = event.ctrlKey ? SHIFT_WITH_CTRL : SHIFT_ALONE;
+    if (event.shiftKey && shifted.has(key)) mods.push("shift");
     return { type: "key", key: key as ScreenKeyName, mods };
   }
 
@@ -128,6 +142,7 @@ export function keyOf(event: KeyEventLike): ScreenKeyMessage | ScreenTextMessage
     const lower = key.toLowerCase();
     if (lower === "v") return null;
     if (!(CONTROL_KEYS as readonly string[]).includes(lower)) return null;
+    if (event.shiftKey && lower !== "z") return null; // ctrl+shift+c would open the inspector
     const mods: ScreenMod[] = ["ctrl"];
     if (event.shiftKey) mods.push("shift");
     return { type: "key", key: lower as ScreenKeyName, mods };
