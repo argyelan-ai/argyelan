@@ -28,7 +28,7 @@ const ALL = [
 const view = (all: typeof ALL, path = "b.md", truncated = false, locale: "en" | "de" = "de") =>
   render(
     <NextIntlClientProvider locale={locale} messages={locale === "de" ? de : en}>
-      <ChatResultsContext.Provider value={{ perTurn: new Map(), all, truncated }}>
+      <ChatResultsContext.Provider value={{ perTurn: new Map(), all, truncated, names: new Map() }}>
         <ResultView chatId="c1" path={path} />
       </ChatResultsContext.Provider>
     </NextIntlClientProvider>,

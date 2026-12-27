@@ -7430,7 +7430,8 @@
       "pickTitleTruncated": "Newest results",
       "pickName": "{name}. {count, plural, one {# result} other {# results}}. Switch",
       "pickNameTruncated": "{name}. Switch result",
-      "pickPosition": "{at} of {count}"
+      "pickPosition": "{at} of {count}",
+      "andMore": "and {count} more"
     }
   },
   "errorPage": {

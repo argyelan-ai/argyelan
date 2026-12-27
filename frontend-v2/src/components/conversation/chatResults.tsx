@@ -7,8 +7,8 @@
  * listing it does not wake the computer. One reading serves the cards in the
  * conversation, the head's button and the choice in the Result tab.
  */
-import { createContext, useContext, useEffect, useMemo } from "react";
-import { allFolderResults, newestResults, withListed, type TurnSpan } from "@/lib/chatCore/result";
+import { createContext, useContext, useEffect, useMemo, useRef } from "react";
+import { allFolderResults, newestResults, shortNames, turnSpans, withListed, type TurnSpan } from "@/lib/chatCore/result";
 import type { TimelineItem } from "@/lib/chatCore/timeline";
 import { usePlaceFiles } from "./usePlaceFiles";
 
@@ -21,10 +21,36 @@ export interface ChatResults {
   all: { path: string; at: string | null }[];
   /** The folder list was cut short: it does not claim to hold everything. */
   truncated: boolean;
+  /** What tells each result apart: its name, or a path when names repeat. */
+  names: Map<string, string>;
 }
+
+/** The turns as the matching sees them: what changes while an answer grows is left out. */
+const signature = (spans: readonly TurnSpan[]) => spans.map((s) => `${s.key}|${s.start}|${s.end}|${s.running ? 1 : 0}|${s.files.map((f) => f.path).join(",")}`).join("\n");
 
 export const ChatResultsContext = createContext<ChatResults | null>(null);
 export const useChatResults = () => useContext(ChatResultsContext);
+
+// "and 496 more" on a card: the choice in the Result tab opens as soon as it is there.
+const asked = new Set<string>();
+const askers = new Set<() => void>();
+export function askChoice(chatId: string): void {
+  asked.add(chatId);
+  for (const f of askers) f();
+}
+/** Calls `open` once for each time the choice of this chat was asked for. */
+export function useChoiceAsked(chatId: string, open: () => void): void {
+  const opener = useRef(open);
+  opener.current = open;
+  useEffect(() => {
+    const look = () => {
+      if (asked.delete(chatId)) opener.current();
+    };
+    look();
+    askers.add(look);
+    return () => void askers.delete(look);
+  }, [chatId]);
+}
 
 export function useChatResultsState(chatId: string, items: readonly TimelineItem[], hasPlace: boolean, turned: number): ChatResults | null {
   const { list, last, reload } = usePlaceFiles(chatId, hasPlace, turned);
@@ -38,13 +64,18 @@ export function useChatResultsState(chatId: string, items: readonly TimelineItem
     const timer = setTimeout(reload, AFTER_END_READ_MS);
     return () => clearTimeout(timer);
   }, [chatId, hasPlace, lastEnd, reload]);
+  // Matching hundreds of files to turns is not free: only again when the turns or the list really change.
+  const spans = useRef<TurnSpan[]>([]);
+  const now = turnSpans(items);
+  const sig = signature(now);
+  if (sig !== signature(spans.current)) spans.current = now;
   return useMemo(() => {
     if (!hasPlace) return null;
-    const spans: TurnSpan[] = items.flatMap((i) =>
-      i.type === "turn"
-        ? [{ key: i.key, start: i.turn?.began ?? i.turn?.ts ?? i.at.ts ?? null, end: i.turn?.status === "running" ? null : i.turn?.ended_at ?? null, files: i.files, running: i.turn?.status === "running" }]
-        : [],
-    );
-    return { perTurn: newestResults(withListed(spans, files)), all: allFolderResults(files), truncated };
-  }, [hasPlace, items, files, truncated]);
+    const all = allFolderResults(files);
+    const perTurn = newestResults(withListed(spans.current, files));
+    const shown = new Set([...all.map((r) => r.path), ...[...perTurn.values()].flatMap((v) => v.split("\n"))]);
+    return { perTurn, all, truncated, names: shortNames([...shown]) };
+    // `sig` stands for the turns: a new array of the same turns changes nothing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasPlace, sig, files, truncated]);
 }

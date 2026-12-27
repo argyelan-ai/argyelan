@@ -5,6 +5,7 @@
  * kind, and a still of a page that is read without being run.
  */
 import type { FileChange } from "./steps";
+import type { TimelineItem } from "./timeline";
 
 /** The files folder as the agent sees it inside its computer. */
 export const FILES_ROOT = "/workspace/files/";
@@ -132,6 +133,32 @@ export function allFolderResults(listing: readonly ListedFile[] | null): { path:
     found.push({ path: file.path, at: file.modified, time });
   }
   return found.sort((a, b) => b.time - a.time || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map(({ path, at }) => ({ path, at }));
+}
+
+/** The turns of a chat as spans of time, for `withListed`. A part above a
+ *  steering message after which nothing came holds until its turn's end. */
+export function turnSpans(items: readonly TimelineItem[]): TurnSpan[] {
+  return items.flatMap((i) =>
+    i.type === "turn"
+      ? [{ key: i.key, start: i.turn?.began ?? i.turn?.ts ?? i.at.ts ?? null, end: i.turn?.status === "running" ? null : (i.filesUntil ?? i.turn?.ended_at ?? null), files: i.files, running: i.turn?.status === "running" }]
+      : [],
+  );
+}
+
+/**
+ * What tells each path apart from the others: its name, or as many folders
+ * before it as it takes when another path has the same name ("a/index.html").
+ */
+export function shortNames(paths: readonly string[]): Map<string, string> {
+  const parts = paths.map((p) => p.split("/"));
+  const out = new Map<string, string>();
+  parts.forEach((mine, i) => {
+    let depth = 1;
+    const tail = (p: string[], d: number) => p.slice(-d).join("/");
+    while (depth < mine.length && parts.some((other, j) => j !== i && tail(other, depth) === tail(mine, depth))) depth += 1;
+    out.set(paths[i], tail(mine, depth));
+  });
+  return out;
 }
 
 /** How long after a turn's end a file may still be its own (a slow disk). */

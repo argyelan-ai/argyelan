@@ -15,6 +15,7 @@ import { openResult } from "@/lib/chatCore/computerWindow";
 import { nameOf } from "@/lib/chatCore/result";
 import { cn } from "@/lib/utils";
 import { KindIcon } from "./ResultCard";
+import { useChatResults, useChoiceAsked } from "./chatResults";
 
 type Results = { path: string; at: string | null }[];
 
@@ -22,7 +23,10 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
   const t = useTranslations("conversation.result");
   const locale = useLocale();
   const [open, setOpen] = useState(false);
-  const name = nameOf(path);
+  useChoiceAsked(chatId, () => setOpen(true));
+  const names = useChatResults()?.names;
+  const nameFor = (p: string) => names?.get(p) ?? nameOf(p);
+  const name = nameFor(path);
   const at = all.findIndex((r) => r.path === path);
   return (
     <Popover
@@ -44,7 +48,8 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
         </Button>
       }
     >
-      <ul className="-mx-2 flex flex-col">
+      {/* Hundreds of results: the list scrolls in a bounded height, the heading stays. */}
+      <ul data-testid="result-pick-list" className="-mx-2 flex max-h-[min(22rem,55dvh)] flex-col overflow-y-auto overscroll-contain">
         {all.map((r) => {
           const here = r.path === path;
           return (
@@ -59,7 +64,7 @@ export function PickByName({ chatId, path, all, truncated }: { chatId: string; p
                 className="ui-ring-inset flex min-h-10 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-ui-muted touch:min-h-11"
               >
                 <KindIcon path={r.path} className="size-4 shrink-0 text-ui-muted-foreground" />
-                <span className={cn("min-w-0 flex-1 truncate font-mono text-xs", !here && "text-ui-muted-foreground")} title={r.path}>{nameOf(r.path)}</span>
+                <span className={cn("min-w-0 flex-1 truncate font-mono text-xs", !here && "text-ui-muted-foreground")} title={r.path}>{nameFor(r.path)}</span>
                 <span className="shrink-0 text-xs text-ui-muted-foreground tabular-nums">{formatClockTime(r.at, locale)}</span>
                 <IconCheck aria-hidden className={cn("size-4 shrink-0", !here && "invisible")} stroke={1.75} />
               </button>

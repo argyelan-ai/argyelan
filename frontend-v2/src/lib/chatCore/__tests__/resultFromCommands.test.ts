@@ -65,3 +65,39 @@ describe("results a command made", () => {
     expect(allFolderResults(null)).toEqual([]);
   });
 });
+
+describe("names that tell results apart", () => {
+  it("a name that occurs once stays the name; twice, the shortest path that tells them apart", async () => {
+    const { shortNames } = await import("../result");
+    const names = shortNames(["a/index.html", "b/index.html", "x/a/page.html", "y/a/page.html", "chart.png"]);
+    expect(names.get("a/index.html")).toBe("a/index.html");
+    expect(names.get("b/index.html")).toBe("b/index.html");
+    expect(names.get("x/a/page.html")).toBe("x/a/page.html");
+    expect(names.get("y/a/page.html")).toBe("y/a/page.html");
+    expect(names.get("chart.png")).toBe("chart.png");
+  });
+
+  it("only as deep as needed", async () => {
+    const { shortNames } = await import("../result");
+    const names = shortNames(["site/a/index.html", "site/b/index.html", "index.html"]);
+    expect([...names.values()]).toEqual(["a/index.html", "b/index.html", "index.html"]);
+  });
+});
+
+describe("a steered turn that ended without a further step", () => {
+  it("a file made after the steering message still belongs to the turn", async () => {
+    const { buildTimeline } = await import("../timeline");
+    const { EMPTY, reduce } = await import("../store");
+    const { FakeServer, state, turn: turnEv, stamp } = await import("./fakeServer");
+    const { turnSpans } = await import("../result");
+    const server = new FakeServer();
+    server.write("turn:t", turnEv("ended", { message: "m1", ended_at: stamp(40) }), { turn: "t", ts: stamp(1) });
+    server.write("msg:m1", { kind: "message", role: "user", origin: "operator", record: "mc", text: "Run it", message: "m1" } as never, { turn: "t", ts: stamp(1) });
+    server.write("c1", { kind: "tool", name: "bash", tool_kind: "execute", status: "done", title: "$ python make.py" } as never, { turn: "t", ts: stamp(2) });
+    server.write("msg:m2", { kind: "message", role: "user", origin: "operator", record: "mc", text: "Also a chart", message: "m2", steered: true } as never, { turn: "t", ts: stamp(10) });
+    server.say(state(server.nextRev));
+    const items = buildTimeline(reduce(EMPTY, { type: "newest", page: server.page() })).items;
+    const owned = newestResults(withListed(turnSpans(items), [{ path: "chart.png", modified: stamp(30) }]));
+    expect([...owned.values()]).toEqual(["chart.png"]);
+  });
+});
