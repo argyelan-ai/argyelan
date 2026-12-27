@@ -183,20 +183,30 @@ async def test_a_take_that_fails_says_why_and_gives_nothing(world, control, refu
     assert control.input(world.place, ME, {"type": "text", "text": "x"}) == "not_allowed" and world.sent == []
 
 
-@pytest.mark.parametrize("lang,expected", [
+@pytest.fixture(params=[
     ("de", "Ich bin fertig im Browser."),  # lang-de-ok
     ("en", "I'm done in the browser."),
-])
-async def test_a_take_can_set_the_message_language(world, control, lang, expected):
+], ids=["de", "en"])
+def spoken(request):
+    """A language of the device and what the give-back says in it."""
+    return request.param
+
+
+async def test_a_take_can_set_the_message_language(world, control, spoken):
+    lang, expected = spoken
     world.langs[ME] = "de" if lang == "en" else "en"
     await control.take(world.place, world.chat, ME, lang)
     await control.done(world.place, ME)
     assert list(world.said.values()) == [expected]
 
 
-@pytest.mark.parametrize("lang", [None, "fr", "DE", "", 3, ["de"], {"de": 1}, True])
-async def test_an_unknown_take_language_uses_the_account_setting_and_never_breaks_take(world, control, lang):
-    await control.take(world.place, world.chat, ME, lang)
+@pytest.fixture(params=[None, "fr", "DE", "", 3, ["de"], {"de": 1}, True], ids=repr)
+def no_language(request):
+    return request.param
+
+
+async def test_an_unknown_take_language_uses_the_account_setting_and_never_breaks_take(world, control, no_language):
+    await control.take(world.place, world.chat, ME, no_language)
     await control.done(world.place, ME)
     assert list(world.said.values()) == ["Ich bin fertig im Browser."]  # lang-de-ok
     assert await _record(world) is None

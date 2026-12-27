@@ -514,11 +514,17 @@ async def test_take_type_and_give_back_through_the_socket(rig):
     await two.leave()
 
 
-@pytest.mark.parametrize("lang,expected", [
+@pytest.fixture(params=[
     ("de", "Ich bin fertig im Browser."),  # lang-de-ok
     ("en", "I'm done in the browser."),
-])
-async def test_take_carries_the_ui_language_to_the_message(rig, lang, expected):
+], ids=["de", "en"])
+def spoken(request):
+    """A language of the device and what the give-back says in it."""
+    return request.param
+
+
+async def test_take_carries_the_ui_language_to_the_message(rig, spoken):
+    lang, expected = spoken
     await _on(rig)
     ws = await _watch(rig)
     helper = await _live(rig, ws)
