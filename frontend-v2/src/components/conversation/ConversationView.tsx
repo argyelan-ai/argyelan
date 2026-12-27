@@ -281,13 +281,13 @@ const REST_MS = 10 * 60_000;
 
 function useJustEnded(at: string | null): boolean {
   const left = at ? Date.parse(at) + REST_MS - serverNow() : 0;
-  const [, again] = useState(0);
+  const [rang, again] = useState(0);
   useEffect(() => {
     if (!(left > 0)) return;
     const timer = setTimeout(() => again((n) => n + 1), left);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each end, not for each look at the clock
-  }, [at]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each end, and again if it rang early; not for each look at the clock
+  }, [at, rang]);
   return left > 0;
 }
 

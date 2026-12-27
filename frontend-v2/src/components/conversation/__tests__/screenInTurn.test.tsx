@@ -135,6 +135,19 @@ describe("the screen card in the running turn", () => {
     });
   }
 
+  it("goes also when the clock was set back a little meanwhile", async () => {
+    server.state = state(1, { place: place({ state: "on" }) });
+    server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
+    server.write("t", turn("ended", { message: "x", ended_at: stamp(59) }), { turn: "T" });
+    show();
+    await tick();
+    clock.off = -5_000; // the timer rings five seconds early by the server's clock
+    await tick(10 * 60_000);
+    expect(screen.getByTestId("screen-rest")).toBeInTheDocument();
+    await tick(6_000);
+    expect(screen.queryByTestId("screen-rest")).toBeNull();
+  });
+
   it("offers a viewer to watch, not to take over", async () => {
     who.admin = false;
     server.state = state(1, { place: place({ state: "on" }) });
