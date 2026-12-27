@@ -439,3 +439,11 @@ async def test_nothing_typed_goes_into_the_record(world, control, caplog):
     control.input(world.place, ME, {"type": "text", "text": MARKER})
     control.input(world.place, YOU, {"type": "text", "text": MARKER})
     assert MARKER not in json.dumps(await _record(world)) and MARKER not in caplog.text
+
+
+def test_many_mouse_ups_do_not_shut_the_person_out_afterwards():
+    bucket = place_control._Bucket()
+    for _ in range(10_000):
+        assert bucket.take(0, always=True)
+    bucket.at -= 0.1  # a tenth of a second later
+    assert bucket.take(0)

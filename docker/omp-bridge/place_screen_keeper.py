@@ -1795,7 +1795,8 @@ class Hand:
         self._timer: asyncio.TimerHandle | None = None
         #: Takes so far; each input line carries the number of its take, so a
         #: line of an earlier one (still on its way) never types into the next.
-        self.takes = 0
+        #: It starts anywhere: a keeper that started again does not repeat one.
+        self.takes = secrets.randbelow(1 << 40)
 
     # -- take, hold, done -------------------------------------------------
 

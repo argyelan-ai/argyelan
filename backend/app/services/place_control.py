@@ -122,7 +122,7 @@ class _Bucket:
         self.chars = min(CHARS_BURST, self.chars + gone * CHARS_S)
         if not always and (self.events < 1 or self.chars < chars):
             return False
-        self.events -= 1
+        self.events = max(0.0, self.events - 1)  # many of them must not shut the person out for minutes
         self.chars -= chars
         return True
 

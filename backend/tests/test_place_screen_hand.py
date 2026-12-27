@@ -1069,3 +1069,9 @@ async def test_a_question_without_a_keeper_says_so(helper_on_keeper):
     _, env, folder = helper_on_keeper
     env = {**env, "PLACE_SCREEN_RUN": os.path.join(folder, "nothing")}
     assert await _ask(env, "done") == (3, {"type": "error", "reason": "no_keeper"})
+
+
+def test_two_keepers_do_not_count_their_takes_alike():
+    """A line of the keeper before must not pass in the first take of the next."""
+    first, second = (keeper_mod.Hand(None, None, None, x=object()).takes for _ in range(2))
+    assert first != second
