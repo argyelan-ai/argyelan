@@ -81,6 +81,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [touch, setTouch] = useState(false);
+  const [handheld, setHandheld] = useState(false);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const [viewport, setViewport] = useState(() => ({
     width: typeof window === "undefined" ? 0 : window.innerWidth,
@@ -156,7 +157,11 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
 
   useEffect(() => {
     if (!fullscreen) return;
-    const update = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    const update = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+      // The main pointer is a finger: a PC with a touch screen is no phone.
+      setHandheld(window.matchMedia?.("(pointer: coarse)").matches === true);
+    };
     update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
@@ -183,6 +188,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
         Math.max(1, viewport.height - FULLSCREEN_BARS),
         picture.width,
         picture.height,
+        handheld,
       )
     : null;
 

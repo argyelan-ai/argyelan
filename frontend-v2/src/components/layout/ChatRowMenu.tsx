@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { IconArchive, IconChevronLeft, IconChevronRight, IconDeviceDesktop, IconEraser, IconFolder, IconPencil, IconPin, IconPinnedOff, IconTrash, IconX, type Icon } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { OVERLAY_SHEET, OVERLAY_WINDOW } from "@/components/foundation/Overlay";
+import { useBottomDock } from "@/hooks/useBottomDock";
 import { cn } from "@/lib/utils";
 
 /**
@@ -527,6 +528,8 @@ export function ChatUndoToast() {
   const t = useTranslations("cockpit");
   const toast = useUndoToastState();
   const reduce = useReducedMotion();
+  // Right above the message field (or the overview's fixed rows), over its column.
+  const dock = useBottomDock(toast !== null);
 
   useEffect(() => {
     if (!toast) return;
@@ -536,7 +539,7 @@ export function ChatUndoToast() {
 
   if (typeof document === "undefined") return null;
   return createPortal(
-    <div role="status" aria-live="polite" className="fixed inset-x-0 bottom-4 z-[110] flex justify-center px-4 pointer-events-none pb-safe-bottom">
+    <div role="status" aria-live="polite" className={cn("fixed inset-x-0 bottom-4 z-[110] flex justify-center px-4 pointer-events-none", !dock && "pb-safe-bottom")} style={dock ? { bottom: dock.bottom, left: dock.left, width: dock.width } : undefined}>
       <AnimatePresence>
         {toast && (
           <motion.div

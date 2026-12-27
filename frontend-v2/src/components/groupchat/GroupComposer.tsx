@@ -218,7 +218,7 @@ export function GroupComposer({
   }
 
   return (
-    <div className="relative px-3 pt-2 pb-3 md:px-4 md:pb-4">
+    <div data-bottom-dock className="relative px-3 pt-2 pb-3 md:px-4 md:pb-4">
       {paletteVisible && (
         <div
           role="listbox"

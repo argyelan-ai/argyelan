@@ -7,6 +7,7 @@ import { CheckCircle, AlertTriangle, Info, X } from "lucide-react";
 import { useNotificationStore, type AppNotification, type NotificationType } from "@/lib/store";
 import { C, alpha } from "@/lib/colors";
 import { useApiErrorText } from "@/lib/apiErrorText";
+import { useBottomDock } from "@/hooks/useBottomDock";
 
 // Errors stay up longer — they're the ones the operator actually needs to read.
 const AUTO_DISMISS_MS: Record<NotificationType, number> = {
@@ -31,6 +32,8 @@ const TYPE_COLOR: Record<NotificationType, string> = {
 };
 
 const MAX_VISIBLE = 4;
+/** The corner the toasts take from the right edge: their width and 1rem. */
+const CORNER_PX = 376;
 
 function ToastItem({ notification }: { notification: AppNotification }) {
   const t = useTranslations("common");
@@ -86,6 +89,9 @@ function ToastItem({ notification }: { notification: AppNotification }) {
 export default function ToastRenderer() {
   const notifications = useNotificationStore((s) => s.notifications);
   const visible = notifications.filter((n) => !n.dismissed).slice(-MAX_VISIBLE);
+  // Only a message field that reaches into the corner lifts them.
+  const dock = useBottomDock(visible.length > 0);
+  const lifted = dock && dock.left + dock.width > window.innerWidth - CORNER_PX;
 
   return (
     // Above every window (z-110 over the overlays' z-100) and usable there: a
@@ -95,6 +101,7 @@ export default function ToastRenderer() {
       role="status"
       aria-live="polite"
       className="fixed toast-corner z-[110] flex flex-col gap-2 w-[360px] max-w-[calc(100vw-2rem)]"
+      style={lifted ? { bottom: dock.bottom } : undefined}
     >
       <AnimatePresence initial={false}>
         {visible.map((n) => (

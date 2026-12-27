@@ -151,7 +151,7 @@ export function DictationLine({ dict, row }: { dict: Dictation; row: string }) {
   const warn = kept !== null || (dict.line !== null && WARN.has(dict.line));
   const button = !kept && dict.canToggle && (dict.line === "smoothed" || dict.line === "original") ? (dict.line === "smoothed" ? "showOriginal" : "useSmoothed") : null;
   return (
-    <div className={row}>
+    <div data-bottom-dock className={row}>
       <div role="status" className={cn("flex min-h-8 flex-wrap items-center gap-x-2 px-2 pt-0.5 pb-2 text-xs md:px-1", warn ? "text-ui-warn" : "text-ui-muted-foreground")}>
         {warn ? <IconAlertCircle aria-hidden className="size-3.5 shrink-0" stroke={STROKE} /> : null}
         <span className="min-w-0 flex-1 basis-40">{t(key, { minutes: dict.limitMinutes ?? 10, seconds: PAUSE_LIMIT_MS / 1000, name: recogniserName })}</span>
