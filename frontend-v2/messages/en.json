@@ -6780,10 +6780,7 @@
       "tooBig_files": "More than {most} files and folders.",
       "tooBig_depth": "Folders nested deeper than {most}.",
       "tooBig_path": "A path longer than {most} characters.",
-      "tooBig_other": "It is over the limit.",
-      "fresh": "Installed programs are gone.",
-      "freshYes": "Start anew",
-      "freshTitle": "Start the computer anew?"
+      "tooBig_other": "It is over the limit."
     },
     "untitled": "Chat",
     "loadFailed": "The chat could not be loaded. Trying again by itself.",

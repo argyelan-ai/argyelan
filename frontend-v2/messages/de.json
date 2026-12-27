@@ -6780,10 +6780,7 @@
       "tooBig_files": "Mehr als {most} Dateien und Ordner.",
       "tooBig_depth": "Ordner tiefer als {most} verschachtelt.",
       "tooBig_path": "Ein Pfad ist länger als {most} Zeichen.",
-      "tooBig_other": "Es ist über der Grenze.",
-      "fresh": "Installierte Programme sind dann weg.",
-      "freshYes": "Neu aufsetzen",
-      "freshTitle": "Computer neu aufsetzen?"
+      "tooBig_other": "Es ist über der Grenze."
     },
     "untitled": "Chat",
     "loadFailed": "Der Chat konnte nicht geladen werden. Es wird von selbst weiter versucht.",

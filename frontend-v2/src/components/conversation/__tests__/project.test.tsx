@@ -266,7 +266,6 @@ describe("the copy", () => {
     await press(w.other);
     await userEvent.click(within(region("project-list")!).getByRole("button", { name: /^newsletter/ }));
     await settle();
-    await press(w.freshYes);
     expect(seen.at(-1)).toMatchObject({ path: "/api/v1/chat-record/chats/c/project", method: "PUT", body: JSON.stringify({ project: { id: "p2", branch: "main" } }) });
   });
 
@@ -285,48 +284,47 @@ describe("the copy", () => {
     }
   });
 
-  it("too big: says which limit, offers no 'try again', and no warning before the first run", async () => {
+  it("too big: says which limit, offers no 'try again', and 'no project' acts at once", async () => {
     server.state = state(1, { project: own({ copy: "unreachable", why: "project_too_big", tooBig: { what: "size", most: 524288000 }, at: null }) });
     await show();
     expect(region("project-unreachable")).toHaveTextContent("website is too bigOver 500 MB in total.");
     expect(screen.queryByRole("button", { name: w.again })).toBeNull();
     await press(w.without);
-    expect(screen.queryByText(w.fresh)).toBeNull();
     expect(seen.at(-1)).toMatchObject({ method: "PUT", body: JSON.stringify({ project: null }) });
   });
 
-  it("too big after the computer worked: 'no project' asks first, and the card never says it on its own", async () => {
+  it("'no project' acts at once, whenever the copy was made, and nothing is asked first", async () => {
     server.state = state(1, { project: own({ copy: "unreachable", why: "project_too_big", tooBig: { what: "files", most: 100000 } }) });
     await show();
     expect(region("project-unreachable")).toHaveTextContent("More than 100000 files and folders.");
-    expect(screen.queryByText(w.fresh)).toBeNull();
     await press(w.without);
-    expect(screen.getByText(w.fresh)).toBeInTheDocument();
-    expect(seen.some((c) => c.method === "PUT")).toBe(false);
-    // Esc and the cancel button leave it as it was.
-    await userEvent.keyboard("{Escape}");
-    await settle();
-    expect(screen.queryByText(w.fresh)).toBeNull();
-    expect(seen.some((c) => c.method === "PUT")).toBe(false);
-    await press(w.without);
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    await settle();
-    expect(screen.queryByText(w.fresh)).toBeNull();
-    await press(w.without);
-    await press(w.freshYes);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(seen.at(-1)).toMatchObject({ method: "PUT", body: JSON.stringify({ project: null }) });
   });
 
-  it("another project, chosen after the computer worked, asks first; before that it does not", async () => {
+  it("another project acts at once too: the computer is not made anew", async () => {
     server.state = state(1, { project: own({ copy: "unreachable", why: "project_too_big", tooBig: { what: "size", most: 524288000 } }) });
     await show();
     await press(w.other);
     await userEvent.click(within(region("project-list")!).getByRole("button", { name: /^newsletter/ }));
     await settle();
-    expect(screen.getByText(w.fresh)).toBeInTheDocument();
-    expect(seen.some((c) => c.method === "PUT")).toBe(false);
-    await press(w.freshYes);
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(seen.at(-1)).toMatchObject({ method: "PUT", body: JSON.stringify({ project: { id: "p2", branch: "main" } }) });
+  });
+
+  it("after 'no project': the waiting message goes on, the card, the name in the head and the copy line are gone", async () => {
+    server.state = state(1, { project: own({ copy: "unreachable", why: "project_too_big", tooBig: { what: "size", most: 524288000 } }), queue: [waiting] });
+    await show();
+    expect(region("project-name")).toHaveTextContent("website");
+    expect(screen.getByText(en.conversation.message.forProject)).toBeInTheDocument();
+    await press(w.without);
+    // The server takes the project away and hands the message on; the state says so.
+    act(() => server.say(state(2, { project: undefined, queue: [] })));
+    await settle();
+    expect(region("project-unreachable")).toBeNull();
+    expect(region("project-name")).toBeNull();
+    expect(region("project-note")).toBeNull();
+    expect(screen.queryByText(en.conversation.message.forProject)).toBeNull();
   });
 
   it("disconnected: only 'try again' and 'another project'", async () => {
