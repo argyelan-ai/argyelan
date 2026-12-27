@@ -175,7 +175,7 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
         <div aria-hidden className="min-w-0 flex-1 @max-[15rem]:basis-full">
           <p className="truncate text-sm font-medium" dir="auto" title={title}>{title}</p>
           <p className="truncate text-xs text-ui-muted-foreground">
-            {t(`kind.${kind}`)}
+            {title === nameOf(main) ? t(`kind.${kind}`) : nameOf(main)}
             {shownNow ? ` · ${t(phone ? "shownOpen" : "shownBeside")}` : ""}
           </p>
         </div>

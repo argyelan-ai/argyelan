@@ -7426,11 +7426,11 @@
       "passwordHint": "The agent built this page. Don't enter passwords here.",
       "shownBeside": "open on the right",
       "shownOpen": "open",
-      "pickTitle": "{count} results in this chat",
+      "pickTitle": "{count, plural, one {# result in this chat} other {# results in this chat}}",
+      "pickTitleTruncated": "Newest results",
       "pickName": "{name}, one of {count} results. Switch",
-      "pickOf": "Result {at} of {count}",
-      "older": "Older result",
-      "newer": "Newer result"
+      "pickNameTruncated": "{name}. Switch result",
+      "pickPosition": "{at} of {count}"
     }
   },
   "errorPage": {

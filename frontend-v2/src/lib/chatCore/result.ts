@@ -116,6 +116,22 @@ export interface TurnSpan {
   start: string | null;
   end: string | null;
   files: readonly FileChange[];
+  running?: boolean;
+}
+
+const showable = (path: string): boolean => resultKind(path) !== null && !path.split("/").some((part) => part.startsWith("."));
+
+/** Every showable, not hidden file of the folder, newest first, path as tie-break. */
+export function allFolderResults(listing: readonly ListedFile[] | null): { path: string; at: string }[] {
+  if (!listing?.length) return [];
+  const found: { path: string; at: string; time: number }[] = [];
+  for (const file of listing) {
+    if (!showable(file.path)) continue;
+    const time = Date.parse(file.modified);
+    if (Number.isNaN(time)) continue;
+    found.push({ path: file.path, at: file.modified, time });
+  }
+  return found.sort((a, b) => b.time - a.time || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map(({ path, at }) => ({ path, at }));
 }
 
 /** How long after a turn's end a file may still be its own (a slow disk). */
@@ -130,30 +146,20 @@ const AFTER_END_MS = 2000;
  * outside any turn belongs to none.
  */
 export function withListed(turns: readonly TurnSpan[], listing: readonly ListedFile[] | null): { key: string; files: FileChange[] }[] {
-  const out = turns.map((t) => ({ key: t.key, files: [...t.files] }));
+  const out = turns.filter((t) => !t.running).map((t) => ({ key: t.key, files: [...t.files] }));
   if (!listing?.length) return out;
   const spans = turns.map((t) => ({ start: t.start ? Date.parse(t.start) : NaN, end: t.end ? Date.parse(t.end) : NaN }));
   for (const file of listing) {
-    if (resultKind(file.path) === null || file.path.split("/").some((part) => part.startsWith("."))) continue;
+    if (!showable(file.path)) continue;
     const at = Date.parse(file.modified);
     if (Number.isNaN(at)) continue;
     let owner = spans.findIndex((s) => s.start <= at && at <= s.end);
     if (owner < 0) owner = spans.findIndex((s, i) => s.end < at && at <= s.end + AFTER_END_MS && !(spans[i + 1]?.start <= at));
     if (owner < 0) continue;
+    const target = out.find((o) => o.key === turns[owner].key);
+    if (!target) continue;
     const full = FILES_ROOT + file.path;
-    if (!out[owner].files.some((f) => filesPath(f.path) === file.path)) out[owner].files.push({ path: full, edits: [] });
-  }
-  return out;
-}
-
-/** Every result of the chat, newest first, with the end of the turn that made it. */
-export function allResults(turns: readonly TurnSpan[], listing: readonly ListedFile[] | null): { path: string; at: string | null }[] {
-  const joined = withListed(turns, listing);
-  const owners = newestResults(joined);
-  const out: { path: string; at: string | null }[] = [];
-  for (let i = joined.length - 1; i >= 0; i--) {
-    const mine = owners.get(joined[i].key);
-    if (mine) for (const path of mine.split("\n")) out.push({ path, at: turns[i].end });
+    if (!target.files.some((f) => filesPath(f.path) === file.path)) target.files.push({ path: full, edits: [] });
   }
   return out;
 }

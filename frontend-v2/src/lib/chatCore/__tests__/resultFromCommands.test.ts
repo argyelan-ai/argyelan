@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allResults, newestResults, withListed, type TurnSpan } from "../result";
+import { allFolderResults, newestResults, withListed, type TurnSpan } from "../result";
 
 const at = (s: number) => new Date(Date.UTC(2026, 11, 27, 19, 0, s)).toISOString();
 const write = (path: string) => ({ path: `/workspace/files/${path}`, edits: [{ old: "", new: "x" }] as never });
@@ -41,13 +41,27 @@ describe("results a command made", () => {
     expect(newestResults(withListed(turns, listing)).size).toBe(0);
   });
 
-  it("every result of the chat, newest first, with its turn's end", () => {
-    const turns = [turn("t1", 0, 30, [write("a.html")]), turn("t2", 40, 50)];
-    const listing = [{ path: "b.png", modified: at(45) }];
-    expect(allResults(turns, listing)).toEqual([{ path: "b.png", at: at(50) }, { path: "a.html", at: at(30) }]);
+  it("a running next turn is the boundary: a file changed after it began does not fall to the turn before", () => {
+    const ms = (s: number) => new Date(Date.parse(at(0)) + s * 1000).toISOString();
+    const turns: TurnSpan[] = [{ key: "t1", start: ms(0), end: ms(30), files: [] }, { key: "t2", start: ms(30.014), end: null, files: [], running: true }];
+    expect(newestResults(withListed(turns, [{ path: "x.png", modified: ms(30.5) }])).size).toBe(0);
+    expect(newestResults(withListed(turns, [{ path: "late.png", modified: ms(30.005) }]))).toEqual(new Map([["t1", "late.png"]]));
   });
 
-  it("without a listing, only what the turns wrote", () => {
-    expect(allResults([turn("t1", 0, 30, [write("a.html")])], null)).toEqual([{ path: "a.html", at: at(30) }]);
+  it("every showable, not hidden file of the folder, newest first, with its own time", () => {
+    const listing = [
+      { path: "old.html", modified: at(10) },
+      { path: "same-b.html", modified: at(20) },
+      { path: "same-a.html", modified: at(20) },
+      { path: ".cache/seen.html", modified: at(30) },
+      { path: "run.py", modified: at(40) },
+      { path: "bad.html", modified: "never" },
+    ];
+    expect(allFolderResults(listing)).toEqual([
+      { path: "same-a.html", at: at(20) },
+      { path: "same-b.html", at: at(20) },
+      { path: "old.html", at: at(10) },
+    ]);
+    expect(allFolderResults(null)).toEqual([]);
   });
 });

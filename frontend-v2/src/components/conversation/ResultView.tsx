@@ -36,7 +36,7 @@ import { PICTURE_TYPES, extensionOf, nameOf, pageMayAsk, resultKind, type Result
 import { cn } from "@/lib/utils";
 import { Prose } from "./Prose";
 import { useChatResults } from "./chatResults";
-import { PickByName, PickRow, pickPlace } from "./ResultPick";
+import { PickByName } from "./ResultPick";
 
 const STROKE = 1.75;
 
@@ -167,10 +167,11 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
     setRunning(started);
   }
   const name = nameOf(path);
-  // More than one result in this chat: a way between them (one: as before).
-  const all = useChatResults()?.all ?? [];
-  const many = all.length > 1 && all.some((r) => r.path === path);
-  const [place] = useState(pickPlace);
+  // Another result in this chat: a way to it (only the open one: as before).
+  const results = useChatResults();
+  const all = results?.all ?? [];
+  const truncated = results?.truncated ?? false;
+  const many = all.some((r) => r.path !== path);
   const doc = useMemo(() => (kind === "html" && loaded.status === "text" ? buildPreviewDocument(loaded.text) : ""), [kind, loaded]);
 
   let body: React.ReactNode;
@@ -187,7 +188,7 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
       <Centered>
         <p className="max-w-80">{t(`trouble.${loaded.trouble}`)}</p>
         {/* Named once: where the bar below stands, it holds the name. */}
-        {loaded.trouble === "tooLarge" || loaded.trouble === "failed" ? null : (
+        {loaded.trouble === "tooLarge" || loaded.trouble === "failed" || many ? null : (
           <p data-testid="result-trouble-name" title={path} className="max-w-full truncate font-mono text-xs">
             {name}
           </p>
@@ -247,17 +248,17 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
   const shown = loaded.status === "text" || loaded.status === "blob" || kind === null;
   const page = kind === "html" && view === "preview" && loaded.status === "text" && running;
   const asks = useMemo(() => page && loaded.status === "text" && pageMayAsk(loaded.text), [page, loaded]);
-  // Nothing to switch or save when the file cannot be read: only the sentence that says why.
-  const bar = shown || (loaded.status === "trouble" && loaded.trouble !== "gone" && loaded.trouble !== "noAccess");
+  // Nothing to save when the file cannot be read: only the sentence that says why, and the way to the chat's other results.
+  const savable = shown || (loaded.status === "trouble" && loaded.trouble !== "gone" && loaded.trouble !== "noAccess");
+  const bar = savable || (many && loaded.status === "trouble");
   return (
     <div data-region="result-view" className="flex h-full min-h-0 flex-col">
-      {many && place === "top" ? <PickRow chatId={chatId} path={path} all={all} /> : null}
       <div className="relative min-h-0 flex-1 overflow-hidden">{body}</div>
       {asks ? <PasswordLine /> : null}
       {bar ? (
         <div data-testid="result-bar" className={cn("flex min-h-12 shrink-0 items-center gap-1 py-1 pr-2 pl-4", !asks && "hairline-t")}>
-          {many && place === "bar" ? (
-            <div className="flex min-w-0 flex-1"><PickByName chatId={chatId} path={path} all={all} /></div>
+          {many ? (
+            <div className="flex min-w-0 flex-1"><PickByName chatId={chatId} path={path} all={all} truncated={truncated} /></div>
           ) : (
             <span data-testid="result-name" title={path} className="min-w-0 flex-1 truncate font-mono text-xs text-ui-muted-foreground">
               {name}
@@ -276,7 +277,7 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
               {tp("code")}
             </Button>
           ) : null}
-          <DownloadButton chatId={chatId} path={path} />
+          {savable ? <DownloadButton chatId={chatId} path={path} /> : null}
         </div>
       ) : null}
     </div>

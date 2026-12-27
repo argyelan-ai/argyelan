@@ -7426,11 +7426,11 @@
       "passwordHint": "Diese Seite hat der Agent gebaut. Gib hier keine Passwörter ein.",
       "shownBeside": "rechts offen",
       "shownOpen": "offen",
-      "pickTitle": "{count} Ergebnisse in diesem Chat",
+      "pickTitle": "{count, plural, one {# Ergebnis in diesem Chat} other {# Ergebnisse in diesem Chat}}",
+      "pickTitleTruncated": "Neueste Ergebnisse",
       "pickName": "{name}, eines von {count} Ergebnissen. Wechseln",
-      "pickOf": "Ergebnis {at} von {count}",
-      "older": "Älteres Ergebnis",
-      "newer": "Neueres Ergebnis"
+      "pickNameTruncated": "{name}. Ergebnis wechseln",
+      "pickPosition": "{at} von {count}"
     }
   },
   "errorPage": {
