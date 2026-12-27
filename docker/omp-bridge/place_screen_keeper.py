@@ -948,7 +948,7 @@ class Keeper:
     async def _strays(self) -> list[str] | None:
         """The pages outside the tab strip now; None: the browser did not say,
         or it said no tab with a place in the strip (a browser that does not
-        mark the strip: everything would look like a stray, and closing all of
+        show the strip: everything would look like a stray, and closing all of
         it is no cut either)."""
         try:
             got = await self.call("Target.getTargets", {"filter": [{}]}, timeout=min(DETACH_WAIT_S, STRAY_WAIT_S))
