@@ -114,12 +114,13 @@ class _Bucket:
     chars: float = CHARS_BURST
     at: float = field(default_factory=time.monotonic)
 
-    def take(self, chars: int) -> bool:
+    def take(self, chars: int, *, always: bool = False) -> bool:
+        """``always``: counted, never refused (a mouse button let go)."""
         now = time.monotonic()
         gone, self.at = now - self.at, now
         self.events = min(EVENTS_BURST, self.events + gone * EVENTS_S)
         self.chars = min(CHARS_BURST, self.chars + gone * CHARS_S)
-        if self.events < 1 or self.chars < chars:
+        if not always and (self.events < 1 or self.chars < chars):
             return False
         self.events -= 1
         self.chars -= chars
@@ -335,7 +336,8 @@ class Control:
         if rec.user != user_id:
             return "other_has_control"
         bucket = self._buckets.setdefault((place_id, user_id), _Bucket())
-        if not bucket.take(len(event.get("text", "")) if event["type"] == "text" else 0):
+        up = event["type"] == "mouse" and event.get("kind") == "up"  # refused, a button would stay down
+        if not bucket.take(len(event.get("text", "")) if event["type"] == "text" else 0, always=up):
             return "too_fast"
         return None if self._send(place_id, event, rec.take) else "no_browser"
 

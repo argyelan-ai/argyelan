@@ -238,6 +238,18 @@ async def test_input_too_fast_is_refused(world, control):
     assert "too_fast" in text
 
 
+async def test_a_mouse_up_is_counted_but_never_refused(world, control):
+    """A button let go must reach the place even when too fast: else it
+    stays down for whoever comes next."""
+    await control.take(world.place, world.chat, ME)
+    up = {"type": "mouse", "kind": "up", "x": 0.1, "y": 0.1, "button": "left", "clicks": 1}
+    move = {"type": "mouse", "kind": "move", "x": 0.1, "y": 0.1}
+    while control.input(world.place, ME, move) is None:
+        pass
+    assert all(control.input(world.place, ME, up) is None for _ in range(50))
+    assert control.input(world.place, ME, move) == "too_fast", "the ups were counted"
+
+
 # ── done ────────────────────────────────────────────────────────────────
 
 
