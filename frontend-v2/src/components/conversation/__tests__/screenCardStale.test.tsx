@@ -8,6 +8,8 @@ const dict: Record<string, string> = {
   "conversation.screen.lost": "Connection lost.",
   "conversation.screen.rest": "Its browser is open",
   "conversation.screen.restHint": "Watch or take over",
+  "conversation.screen.restWatch": "Watch",
+  "conversation.screen.other": "Somebody else is in control.",
   "conversation.screen.restYou": "You are still in control",
   "conversation.screen.restYouHint": "The agent waits for you",
   "conversation.screen.watch": "Watch the computer",
@@ -49,6 +51,14 @@ describe("ScreenCard", () => {
     current = { ...base, state: { screen: "live", control: "you" } };
     render(<ScreenCard chatId="c" on rest />);
     expect(screen.getByTestId("screen-rest")).toHaveTextContent("You are still in controlThe agent waits for you");
+    cleanup();
+    current = { ...base, state: { screen: "live", control: "other" } };
+    render(<ScreenCard chatId="c" on rest />);
+    expect(screen.getByTestId("screen-rest")).toHaveTextContent("Its browser is openSomebody else is in control.");
+    cleanup();
+    current = { ...base, state: { screen: "live", control: "agent" } };
+    render(<ScreenCard chatId="c" on rest mayTake={false} />);
+    expect(screen.getByTestId("screen-rest").textContent).toBe("Its browser is openWatch");
     cleanup();
     current = { ...base, state: { screen: "off" } };
     render(<ScreenCard chatId="c" on rest />);

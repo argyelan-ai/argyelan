@@ -14,7 +14,7 @@ import { copyText } from "@/lib/clipboard";
 import type { ChatSession, ChatSnapshot } from "@/lib/chatCore/session";
 import { plain } from "@/lib/chatCore/steps";
 import { useChat } from "@/lib/chatCore/useChat";
-import type { Transport } from "@/lib/chatCore/transport";
+import { serverNow, type Transport } from "@/lib/chatCore/transport";
 import type { ChatPlace } from "@/lib/chatCore/types";
 import { ALL_CHATS_HREF } from "@/lib/chatLinks";
 import { formatClockTime } from "@/lib/clockTime";
@@ -206,7 +206,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   const lastEnd = chat.timeline.items.findLast((item) => item.type === "turn")?.turn?.ended_at ?? null;
   const resting = useJustEnded(running ? null : lastEnd);
   const watchable = place?.state === "on" && (running || resting);
-  const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on rest={!running} /> : null), [watchable, chatId, running]);
+  const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on rest={!running} mayTake={isAdmin} /> : null), [watchable, chatId, running, isAdmin]);
   const shown = typeof actions === "function" ? actions({ place, turned }) : actions;
   const files = (e: React.DragEvent) => [...e.dataTransfer.types].includes("Files");
 
@@ -280,7 +280,7 @@ function Broken({ onAgain }: { onAgain: () => void }) {
 const REST_MS = 10 * 60_000;
 
 function useJustEnded(at: string | null): boolean {
-  const left = at ? Date.parse(at) + REST_MS - Date.now() : 0;
+  const left = at ? Date.parse(at) + REST_MS - serverNow() : 0;
   const [, again] = useState(0);
   useEffect(() => {
     if (!(left > 0)) return;

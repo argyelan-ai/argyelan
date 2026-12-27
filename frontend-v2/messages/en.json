@@ -7359,6 +7359,7 @@
       "lostYou": "Connection lost. The agent keeps waiting for you.",
       "rest": "Its browser is open",
       "restHint": "Watch or take over",
+      "restWatch": "Watch",
       "restYou": "You are still in control",
       "restYouHint": "The agent waits for you",
       "refusedNotAllowed": "You may only watch in this chat.",

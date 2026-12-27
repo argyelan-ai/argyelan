@@ -11,7 +11,7 @@ const STROKE = 1.75;
 
 /** While the agent works: its screen, live. After the answer (`rest`) a small row, for as long as the browser
  *  stays open: that is when the agent asks somebody to take over. */
-export function ScreenCard({ chatId, on, rest = false }: { chatId: string; on: boolean; rest?: boolean }) {
+export function ScreenCard({ chatId, on, rest = false, mayTake = true }: { chatId: string; on: boolean; rest?: boolean; mayTake?: boolean }) {
   const t = useTranslations("conversation.screen");
   const win = useComputerWindow(chatId);
   const active = on && !win;
@@ -21,10 +21,10 @@ export function ScreenCard({ chatId, on, rest = false }: { chatId: string; on: b
   const stale = connection === "lost";
   if (rest) {
     const mine = state.control === "you";
+    const hint = mine ? "restYouHint" : state.control === "other" ? "other" : mayTake ? "restHint" : "restWatch";
     return (
       <button
         type="button"
-        aria-label={t("watch")}
         data-testid="screen-rest"
         onClick={() => openComputer(chatId, "screen")}
         className="flex w-full items-center gap-3 rounded-xl hairline bg-ui-card p-2 text-left"
@@ -33,7 +33,7 @@ export function ScreenCard({ chatId, on, rest = false }: { chatId: string; on: b
         <img src={frame} alt="" className={cn("block h-12 w-auto shrink-0 rounded-md", !live && "opacity-40")} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-sm">{t(mine ? "restYou" : "rest")}</span>
-          <span className="truncate text-xs text-ui-muted-foreground">{stale ? t("lost") : t(mine ? "restYouHint" : "restHint")}</span>
+          <span className="truncate text-xs text-ui-muted-foreground">{stale ? t("lost") : t(hint)}</span>
         </span>
         <IconMaximize aria-hidden className="mr-1 size-4 shrink-0 text-ui-muted-foreground" stroke={STROKE} />
       </button>
