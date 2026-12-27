@@ -203,8 +203,10 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   );
   const running = chat.timeline.items.some((item) => item.type === "turn" && item.turn?.status === "running");
   // One element for as long as it is the same: Thread is not drawn anew for every letter typed.
-  const watchable = place?.state === "on" && running;
-  const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on /> : null), [watchable, chatId]);
+  const lastEnd = chat.timeline.items.findLast((item) => item.type === "turn")?.turn?.ended_at ?? null;
+  const resting = useJustEnded(running ? null : lastEnd);
+  const watchable = place?.state === "on" && (running || resting);
+  const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on rest={!running} /> : null), [watchable, chatId, running]);
   const shown = typeof actions === "function" ? actions({ place, turned }) : actions;
   const files = (e: React.DragEvent) => [...e.dataTransfer.types].includes("Files");
 
@@ -272,6 +274,21 @@ function Broken({ onAgain }: { onAgain: () => void }) {
       <Button onClick={onAgain}>{t("link.reload")}</Button>
     </section>
   );
+}
+
+/** How long after an answer its open browser stays in view: watching keeps the computer awake, so not for ever. */
+const REST_MS = 10 * 60_000;
+
+function useJustEnded(at: string | null): boolean {
+  const left = at ? Date.parse(at) + REST_MS - Date.now() : 0;
+  const [, again] = useState(0);
+  useEffect(() => {
+    if (!(left > 0)) return;
+    const timer = setTimeout(() => again((n) => n + 1), left);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each end, not for each look at the clock
+  }, [at]);
+  return left > 0;
 }
 
 export function ConversationView(props: ConversationViewProps) {

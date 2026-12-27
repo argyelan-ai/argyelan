@@ -447,3 +447,17 @@ def test_many_mouse_ups_do_not_shut_the_person_out_afterwards():
         assert bucket.take(0, always=True)
     bucket.at -= 0.1  # a tenth of a second later
     assert bucket.take(0)
+
+
+async def test_the_view_hears_of_every_change_whatever_came_first(world, control):
+    """Live, the keeper's own state came before the record said ``held``: the
+    screen was told nothing more, and the person who had control never saw it."""
+    told: list[tuple[str, str]] = []
+    control._notify = lambda place: told.append((control.view(place, ME, "person"), control.view(place, YOU, "person")))
+    await control.take(world.place, world.chat, ME)
+    assert told[-1] == ("you", "other")
+    world.say_fails = 1  # the message goes later: the record stays for a round
+    await control.done(world.place, ME)
+    assert ("agent", "agent") in told, "control back is told before the record is gone"
+    await control.tick()
+    assert told[-1] == ("agent", "agent") and control._known == {}

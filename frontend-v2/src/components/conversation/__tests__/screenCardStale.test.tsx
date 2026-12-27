@@ -6,6 +6,10 @@ const dict: Record<string, string> = {
   "conversation.screen.live": "Live",
   "conversation.screen.its": "Its computer",
   "conversation.screen.lost": "Connection lost.",
+  "conversation.screen.rest": "Its browser is open",
+  "conversation.screen.restHint": "Watch or take over",
+  "conversation.screen.restYou": "You are still in control",
+  "conversation.screen.restYouHint": "The agent waits for you",
   "conversation.screen.watch": "Watch the computer",
   "conversation.screen.screenAlt": "Screen of the computer",
 };
@@ -22,7 +26,7 @@ vi.mock("@/lib/chatCore/computerWindow", () => ({
 
 let current: {
   frame: string | null;
-  state: { screen: string } | null;
+  state: { screen: string; control?: string } | null;
   pointer: { x: number; y: number } | null;
   connection: "connecting" | "open" | "lost" | "closed";
 } = { frame: null, state: null, pointer: null, connection: "connecting" };
@@ -36,6 +40,21 @@ afterEach(() => {
 });
 
 describe("ScreenCard", () => {
+  it("at rest: a row that says whose turn it is, and nothing once the browser is closed", () => {
+    const base = { frame: "data:image/jpeg;base64,AA==", pointer: null, connection: "open" as const };
+    current = { ...base, state: { screen: "live", control: "agent" } };
+    render(<ScreenCard chatId="c" on rest />);
+    expect(screen.getByTestId("screen-rest")).toHaveTextContent("Its browser is openWatch or take over");
+    cleanup();
+    current = { ...base, state: { screen: "live", control: "you" } };
+    render(<ScreenCard chatId="c" on rest />);
+    expect(screen.getByTestId("screen-rest")).toHaveTextContent("You are still in controlThe agent waits for you");
+    cleanup();
+    current = { ...base, state: { screen: "off" } };
+    render(<ScreenCard chatId="c" on rest />);
+    expect(screen.queryByTestId("screen-rest")).toBeNull();
+  });
+
   it("hides the pointer and dims the picture while lost", () => {
     current = {
       frame: "data:image/jpeg;base64,AA==",

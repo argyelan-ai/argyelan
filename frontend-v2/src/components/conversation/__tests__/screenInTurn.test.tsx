@@ -94,7 +94,7 @@ describe("the screen card in the running turn", () => {
   it("opens a socket only while the computer is on and a turn runs", async () => {
     server.state = state(1, { place: place({ state: "on" }) });
     server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
-    server.write("t", turn("ended", { message: "x" }), { turn: "T" });
+    server.write("t", turn("ended", { message: "x", ended_at: stamp(-600) }), { turn: "T" }); // long ago
     show();
     await tick();
     expect(hook.calls).toEqual([]);
@@ -111,6 +111,24 @@ describe("the screen card in the running turn", () => {
     await tick();
     expect(hook.calls).toEqual([]);
   });
+
+  for (const locale of ["en", "de"] as const) {
+    it(`stays as a small row while the browser is open after the answer, ten minutes long (${locale})`, async () => {
+      const words = (locale === "de" ? de : en).conversation.screen;
+      server.state = state(1, { place: place({ state: "on" }) });
+      server.write("m", { kind: "message", role: "user", origin: "operator", text: "go", message: "x" });
+      server.write("t", turn("ended", { message: "x", ended_at: stamp(59) }), { turn: "T" });
+      show(locale);
+      await tick();
+      const row = screen.getByTestId("screen-rest");
+      expect(row).toHaveTextContent(words.rest);
+      expect(row).toHaveTextContent(words.restHint);
+      expect(row).toHaveAccessibleName(words.watch);
+
+      await tick(10 * 60_000);
+      expect(screen.queryByTestId("screen-rest")).toBeNull();
+    });
+  }
 
   it("stands after the steps and above the Working line", async () => {
     server.state = state(1, { working: "yes", place: place({ state: "on" }) });

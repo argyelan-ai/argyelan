@@ -43,7 +43,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 logger = logging.getLogger("mc.place_control")
@@ -171,7 +171,7 @@ class Control:
         if rec is None:
             self._known.pop(place_id, None)
         else:
-            self._known[place_id] = rec
+            self._known[place_id] = replace(rec)  # a copy: the caller goes on changing its own
         if (before and (before.user, before.state)) != (rec and (rec.user, rec.state)):
             self._notify(place_id)
 
