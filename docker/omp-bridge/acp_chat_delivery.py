@@ -27,6 +27,13 @@ or done is answered with its state and NOT delivered; a ``lost`` one, or one
 whose turn broke off, is delivered as the next ``attempt``. Nothing is ever
 delivered again on its own — only when the sender sends the id again.
 
+A message that STEERS the turn that runs is ``handed_over`` with a ``steer``
+beside it: when it was sent, into which session, and whether the agent has
+said that it has it. While it has not, a sender hears ``steering``. omp keeps
+no id of ours (measured, 18.14.2), so when its process has gone its own record
+of the session tells, by the words and the time (:func:`steers_in`): there =
+it arrived and is never sent again by itself; not there = ``lost``.
+
 A file of its own (`acp-chat-deliveries.json`, next to the pointer), not a
 field of the pointer `acp-chat.json`: the pointer's mtime and its session id
 decide which conversation a restart resumes (`ChatSession._read_persisted`),
@@ -59,6 +66,9 @@ QUEUED = "queued"
 HANDED_OVER = "handed_over"
 ENDED = "ended"
 LOST = "lost"
+#: What a sender hears of a message that steers, until the agent has it. On
+#: disk such a row is ``handed_over``, which an older daemon can read too.
+STEERING = "steering"
 _OPEN = (QUEUED, HANDED_OVER)
 _STATES = (QUEUED, HANDED_OVER, ENDED, LOST)
 
@@ -73,6 +83,9 @@ CANCELLED = "cancelled"
 WITHDRAWN = "withdrawn"
 EMPTY_TURN = "empty_turn"
 _DONE_REASONS = (ANSWERED, CANCELLED, WITHDRAWN, EMPTY_TURN)
+#: It steered a turn that ended before the agent did anything with it. The
+#: agent has it, so nobody sends it again by itself; a person may.
+NOT_ANSWERED = "not_answered"
 #: The daemon stopped between handing over and the end of the turn: nobody
 #: knows how far the agent got.
 INTERRUPTED = "interrupted"
@@ -120,7 +133,48 @@ def may_deliver_again(row: dict) -> bool:
 
 def public(row: dict) -> dict:
     """The part of a row a sender gets as its answer."""
-    return {k: row[k] for k in ("state", "attempt", "reason") if row.get(k) is not None}
+    said = {k: row[k] for k in ("state", "attempt", "reason") if row.get(k) is not None}
+    if row["state"] == HANDED_OVER and row.get("steer") and not row["steer"]["arrived"]:
+        said["state"] = STEERING
+    return said
+
+
+def steers_in(lines: list[str], steers: list[dict]) -> list[Optional[bool]]:
+    """What the agent's own record of a session says of messages that steered
+    it, given in the order they were sent (``digest`` of the words without the
+    blanks around them, ``at`` in ms). For each: None = not there, else whether
+    the agent said or did anything after it. The same words twice are counted:
+    omp takes them in the order they came."""
+    there: list[list] = []  # [digest, time, answered]
+    for line in lines:
+        if '"message"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+            message = entry["message"]
+            if entry["type"] != "message":
+                continue
+            role, content = message["role"], message.get("content")
+        except (ValueError, KeyError, TypeError):
+            continue
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if role == "assistant" and (
+                any(b.get("type") == "toolCall" or str(b.get("text") or "").strip() for b in blocks)
+                # A thought that broke off is no answer.
+                or blocks and message.get("stopReason") not in ("aborted", "error")):
+            for one in there:
+                one[2] = True
+        elif role == "user" and message.get("steering") is True and isinstance(message.get("timestamp"), int):
+            words = content if isinstance(content, str) else "".join(
+                b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str))
+            there.append([digest_of(words.strip()), message["timestamp"], False])
+    found: list[Optional[bool]] = []
+    for steer in steers:
+        one = next((o for o in there if o[0] == steer["digest"] and o[1] >= steer["at"]), None)
+        if one is not None:
+            there.remove(one)
+        found.append(None if one is None else one[2])
+    return found
 
 
 def _clean(raw: Any) -> Optional[dict]:
@@ -141,6 +195,10 @@ def _clean(raw: Any) -> Optional[dict]:
         row["reason"] = reason
     if isinstance(raw.get("at"), str):
         row["at"] = raw["at"][:32]
+    steer = raw.get("steer")
+    if isinstance(steer, dict) and isinstance(steer.get("session"), str) and isinstance(steer.get("at"), int) \
+            and isinstance(steer.get("digest"), str) and _DIGEST_RE.fullmatch(steer["digest"]):
+        row["steer"] = {**{k: steer[k] for k in ("session", "at", "digest")}, "arrived": steer.get("arrived") is True}
     return row
 
 
@@ -202,7 +260,8 @@ class DeliveryLedger:
 
     def _read(self) -> dict[str, dict]:
         """What a previous daemon left. Whatever it held in memory is gone
-        (`lost`); what it had handed over broke off (`interrupted`)."""
+        (`lost`); what it had handed over broke off (`interrupted`). Of what
+        steered a turn nobody can say that yet (:meth:`open_steers`)."""
         found: dict[str, dict] = {}
         fh = acp_chat_events.open_regular(self._path)
         if fh is None:
@@ -223,7 +282,7 @@ class DeliveryLedger:
                 continue
             if row["state"] == QUEUED:
                 row.update(state=LOST, reason=RESTARTED)
-            elif row["state"] == HANDED_OVER:
+            elif row["state"] == HANDED_OVER and "steer" not in row:
                 row.update(state=ENDED, reason=INTERRUPTED)
             found[row["id"]] = row
         said = data.get("forgottenUntil") if isinstance(data, dict) else None
@@ -249,6 +308,42 @@ class DeliveryLedger:
         row = self._rows[message_id]
         self._put({**row, "state": HANDED_OVER})
 
+    def steering(self, message_id: str, text: str, session: str, at: int) -> None:
+        """Right before it goes into the turn that runs. Raises NotRecorded,
+        and then it must not."""
+        self._put({**self._rows[message_id], "state": HANDED_OVER, "steer": {
+            "session": session, "at": at, "digest": digest_of(text.strip()), "arrived": False}})
+
+    def steer_arrived(self, message_id: str) -> None:
+        """Never raises: unwritten, the agent's own record says it later."""
+        row = self._rows.get(message_id)
+        if row is not None and row["state"] == HANDED_OVER and row.get("steer"):
+            self._change({**row, "steer": {**row["steer"], "arrived": True}})
+
+    def steer_refused(self, message_id: str) -> None:
+        """No turn took it, for certain: it waits like any other. Never
+        raises: unwritten, the agent's own record says the same later."""
+        row = self._rows.get(message_id)
+        if row is not None and row["state"] == HANDED_OVER:
+            self._change({**{k: v for k, v in row.items() if k != "steer"}, "state": QUEUED})
+
+    def steer_lost(self, message_id: str) -> None:
+        """The process has gone, and the message is not in its record."""
+        self.steer_refused(message_id)
+        self.finish(message_id, RESTARTED)
+
+    def open_steers(self) -> list[dict]:
+        """Those whose turn nobody has seen end, in the order they were sent."""
+        return sorted((r for r in self._rows.values() if r["state"] == HANDED_OVER and r.get("steer")),
+                      key=lambda r: r["steer"]["at"])
+
+    def _change(self, row: dict) -> None:
+        try:
+            self._put(row)
+        except NotRecorded as exc:
+            logger.warning("%s", exc)
+            self._rows[row["id"]] = {**row, "at": _now_iso()}
+
     def finish(self, message_id: str, reason: str) -> None:
         """The job is over. A message that was never handed over is `lost`,
         unless the operator took it back. Never raises: the end of a turn is
@@ -260,11 +355,7 @@ class DeliveryLedger:
         if not _REASON_RE.fullmatch(reason):
             reason = "error"
         state = LOST if row["state"] == QUEUED and reason != WITHDRAWN else ENDED
-        done = {**row, "state": state, "reason": reason}
-        try:
-            self._put(done)
-        except NotRecorded:
-            self._rows[message_id] = {**done, "at": _now_iso()}
+        self._change({**{k: v for k, v in row.items() if k != "steer"}, "state": state, "reason": reason})
 
     def withdraw(self, message_id: str, digest: str, attempt: int = 1) -> dict:
         """Taken back: this id never runs again. Raises NotRecorded, and then

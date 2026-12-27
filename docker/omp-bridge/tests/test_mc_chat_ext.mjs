@@ -69,6 +69,20 @@ check("a compaction, without its pictures and the whole summary", k.type === "co
   && k.first_kept === "a1" && k.tokens_before === 900 && k.tokens_after === 100 && k.summary === "short"
   && !JSON.stringify(k).includes("AAAA") && !JSON.stringify(k).includes("THE WHOLE"));
 
+// Two messages that steer a run, in the same millisecond: each is reported as itself.
+const [blue, green, twin] = [["s1", "blue"], ["s2", "green"], ["s3", "blue"]].map(([id, text]) => {
+  const m = { role: "user", timestamp: 9, steering: true, content: [{ type: "text", text }] };
+  entries.push({ type: "message", id, parentId: "u1", message: { ...m } });
+  return m;
+});
+const told = reports().length;
+for (const m of [blue, green, twin]) handlers.message_end({ message: m }, ctx);
+await sleep(100);
+const steering = reports().slice(told);
+check("messages that steer a run say so, each under its own id", steering.every((r) => r.steering === true)
+  && steering.map((r) => r.text).join() === "blue,green,blue" && new Set(steering.map((r) => r.id)).size === 3
+  && !("steering" in u));
+
 // Files omp reads along with a message: their names, never what is in them.
 const mention = { role: "fileMention", timestamp: 5, files: [
   { path: "sub/notes.txt", content: "SECRET", lineCount: 2 }, { path: "/work/chat/in.md", content: "SECRET", lineCount: 1 },

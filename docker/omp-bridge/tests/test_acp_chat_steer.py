@@ -1,0 +1,599 @@
+#!/usr/bin/env python3
+"""A message a person sends while the agent works goes into the turn that runs
+(ADR-117 §9, `steer`): once, in its order, and never silently lost.
+
+The recordings in `fixtures/steering` are of omp 18.14.2 over ACP: the wire
+(`*.ndjson`) and omp's own record of a session (`record-*.jsonl`). Shortened,
+and what people and the model said is replaced; ids, times, outcomes and the
+order are as they came."""
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+
+import acp_chat  # noqa: E402
+import acp_chat_delivery as delivery  # noqa: E402
+import acp_client  # noqa: E402
+import chat_journal  # noqa: E402
+from acp_journal_mapper import JournalMapper  # noqa: E402
+from test_acp_chat import SESSION_RESULT, FakeClient, read_lines, user_texts  # noqa: E402
+from test_acp_chat_interrupted import prompts, wait_for  # noqa: E402
+from test_acp_chat_journal import kill, lines, start  # noqa: E402
+
+RECORDED = HERE / "fixtures" / "steering"
+A, B, C, D = ("m-1", "m-2", "m-3", "m-4")
+STEER = "Also say the word ZEBRA."
+
+
+def recorded(name: str) -> list[dict]:
+    return [json.loads(line) for line in (RECORDED / name).read_text().splitlines()]
+
+
+class Steered(FakeClient):
+    """`outcomes`: what each `_session/steering` answers, True / False / an
+    exception; the last one stays. `on_steer`: runs inside the call."""
+
+    def __init__(self, *, outcomes=(True,), on_steer=None, can=True, **kw):
+        super().__init__(session_result=SESSION_RESULT, **kw)
+        self.can_steer = can
+        self.outcomes = list(outcomes)
+        self.on_steer = on_steer
+        self.reports = None
+
+    def on_report(self, cb):
+        self.reports = cb
+
+    def steer(self, session_id, text, timeout=30.0):
+        self.calls.append(("steer", session_id, text))
+        if self.on_steer is not None:
+            self.on_steer(text)
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def says(self, text, message_id="w2"):
+        self.fire({"sessionId": "sid-1", "update": {"sessionUpdate": "agent_message_chunk", "messageId": message_id,
+                                                    "content": {"type": "text", "text": text}}})
+
+
+def steered_with(client) -> list[str]:
+    return [c[2] for c in client.calls if c[0] == "steer"]
+
+
+def at_work(tmp_path, client=None, **kw):
+    """A turn of the operator runs. `gate` ends it."""
+    gate = threading.Event()
+    client = client or Steered(**kw)
+    client.turns.insert(0, {"chunks": ["one "], "messageId": "w1", "gate": gate})
+    sess = start(tmp_path, client)
+    sess.prompt("Five files, red.", mode="queue", origin="operator", message_id=A, steer=True)
+    assert wait_for(lambda: prompts(client) == ["Five files, red."] and "".join(sess._full_text) == "one ")
+    return sess, client, gate
+
+
+def send(sess, text, message_id, **kw):
+    return sess.prompt(text, **{"mode": "queue", "origin": "operator", "message_id": message_id, "steer": True, **kw})
+
+
+def row(sess, message_id) -> dict:
+    return sess.message_op("delivery", message_id)["delivery"]
+
+
+def said(tmp_path, message_id) -> list[dict]:
+    """The lines of the message's entry."""
+    return [x["data"] for x in lines(tmp_path, "entry") if x["key"] == f"msg:{message_id}"]
+
+
+def settled(sess, client, gate):
+    gate.set()
+    assert sess.wait_idle(5)
+    sess.close()
+
+
+# ── it arrives ────────────────────────────────────────────────────────────
+
+
+def test_it_goes_into_the_turn_that_runs(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    answer = send(sess, "Blue instead.", B)
+    assert answer["ok"] and answer["delivery"] == {"state": "steering", "attempt": 1}
+    assert wait_for(lambda: said(tmp_path, B))
+    assert row(sess, B)["state"] == "handed_over"
+    client.says("two")
+    settled(sess, client, gate)
+    assert prompts(client) == ["Five files, red."], "one turn"
+    assert steered_with(client) == ["Blue instead."]
+    accepted = [x for x in lines(tmp_path, "message") if x["id"] == B]
+    assert [(x["status"], x["steering"], x["text"]) for x in accepted] == [("accepted", True, "Blue instead.")]
+    begun, = lines(tmp_path, "turn_started")
+    entry, = [x for x in lines(tmp_path, "entry") if x["key"] == f"msg:{B}"]
+    assert entry["turn"] == begun["turn"]
+    assert (entry["data"]["steered"], entry["data"]["role"], entry["data"]["message"]) == (True, "user", B)
+    order = sorted(lines(tmp_path, "entry"), key=lambda x: x["ts"])
+    assert [x["data"]["text"] for x in order] == ["Five files, red.", "one ", "Blue instead.", "two"], "where it arrived"
+    assert user_texts(read_lines(sess.transcript_path)) == ["Five files, red.", "Blue instead."]
+
+
+def test_sent_once_more_it_is_the_same_message(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    assert send(sess, "Blue.", B)["duplicate"] is True
+    client.says("two")
+    settled(sess, client, gate)
+    again = start(tmp_path, Steered())
+    late = send(again, "Blue.", B)
+    assert late["duplicate"] is True and late["delivery"] == {"state": "ended", "attempt": 1, "reason": "answered"}
+    again.close()
+    assert steered_with(client) == ["Blue."]
+
+
+def test_two_go_in_the_order_they_were_sent(tmp_path):
+    first = threading.Event()
+    sess, client, gate = at_work(tmp_path, on_steer=lambda text: text == "Blue." and first.wait(5))
+    assert send(sess, "Blue.", B)["delivery"]["state"] == "steering"
+    assert send(sess, "Green.", C)["delivery"]["state"] == "steering"
+    time.sleep(0.05)
+    assert steered_with(client) == ["Blue."], "one after the other"
+    first.set()
+    assert wait_for(lambda: said(tmp_path, C))
+    client.says("two")
+    settled(sess, client, gate)
+    assert steered_with(client) == ["Blue.", "Green."] and prompts(client) == ["Five files, red."]
+
+
+# ── the turn is over in that moment ───────────────────────────────────────
+
+
+def test_the_agent_says_so_a_moment_after_the_end(tmp_path):
+    """The recording: sent 40 ms before `end_turn`, answered 10 ms after it
+    with `promptRequired`, and omp has kept nothing (22 of 22)."""
+    wire = [r["msg"] for r in recorded("too-late.ndjson")]
+    kinds = [m.get("method") or (m.get("result") or {}).get("stopReason") or m["result"]["outcome"] for m in wire]
+    assert kinds.index("_session/steering") < kinds.index("end_turn") < kinds.index("promptRequired")
+    gate = threading.Event()
+
+    def ends_first(_text):
+        gate.set()
+        time.sleep(0.05)
+
+    client = Steered(outcomes=[False], on_steer=ends_first)
+    client.turns = [{"chunks": ["one "], "gate": gate}, {"chunks": ["zebra"]}]
+    sess = start(tmp_path, client)
+    send(sess, "Pelicans.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, STEER, B)
+    assert wait_for(lambda: prompts(client) == ["Pelicans.", STEER])
+    assert sess.wait_idle(5)
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
+    sess.close()
+    assert steered_with(client) == [STEER] and prompts(client) == ["Pelicans.", STEER], "once"
+    entry, = said(tmp_path, B)
+    assert "steered" not in entry, "a message like any other"
+    assert [x["message"] for x in lines(tmp_path, "turn_started")] == [A, B]
+
+
+@pytest.mark.parametrize("patience", [2.0, 0.01])
+def test_ten_messages_at_the_very_end_are_ten_answers(tmp_path, monkeypatch, patience):
+    """Whoever is first, the worker that ends the turn or the answer that no
+    turn took it: every message is answered, once, in its order."""
+    monkeypatch.setattr(acp_chat.ChatSession, "STEER_LAST_ANSWER_S", patience)
+    client = Steered(outcomes=[False], on_steer=lambda _t: (gates[-1].set(), time.sleep(0.03)))
+    gates: list = []
+    sess = start(tmp_path, client)
+    for n in range(10):
+        gates.append(threading.Event())
+        client.turns += [{"chunks": ["a"], "gate": gates[-1]}, {"chunks": ["b"]}]
+        send(sess, f"work {n}", f"w-{n}")
+        assert wait_for(lambda: prompts(client)[-1:] == [f"work {n}"])
+        send(sess, f"late {n}", f"l-{n}")
+        assert wait_for(lambda: prompts(client)[-1] == f"late {n}"), prompts(client)
+        assert sess.wait_idle(5)
+    sess.close()
+    assert prompts(client) == [t for n in range(10) for t in (f"work {n}", f"late {n}")]
+    assert sorted(steered_with(client)) == sorted(f"late {n}" for n in range(10))
+
+
+def test_what_came_after_a_refused_one_stays_behind_it(tmp_path):
+    sess, client, gate = at_work(tmp_path, outcomes=[False], on_steer=lambda _t: gate_now())
+    gate_now = lambda: (gate.set(), time.sleep(0.05))  # noqa: E731
+    client.turns += [{"chunks": ["b"]}, {"chunks": ["c"]}]
+    send(sess, "Blue.", B)
+    send(sess, "Green.", C)
+    assert wait_for(lambda: len(prompts(client)) == 3) and sess.wait_idle(5)
+    sess.close()
+    assert prompts(client) == ["Five files, red.", "Blue.", "Green."]
+
+
+def test_refused_because_the_agent_has_not_begun_it_is_asked_again(tmp_path):
+    sess, client, gate = at_work(tmp_path, outcomes=[False, False, True])
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    client.says("two")
+    settled(sess, client, gate)
+    assert steered_with(client) == ["Blue."] * 3 and prompts(client) == ["Five files, red."]
+    assert len(said(tmp_path, B)) == 1
+
+
+# ── what waits instead ────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("why", ["asked to wait", "the program cannot", "not a person", "no id"])
+def test_it_waits_as_ever(tmp_path, why):
+    sess, client, gate = at_work(tmp_path, can=why != "the program cannot")
+    assert sess.state().get("steers") is (None if why == "the program cannot" else True)
+    kw = {"asked to wait": {"steer": False}, "not a person": {"origin": "nudge"}, "no id": {"message_id": None}}.get(why, {})
+    answer = sess.prompt("then sum up", **{"mode": "queue", "origin": "operator", "message_id": B, "steer": True, **kw})
+    assert answer["queued"] is True
+    settled(sess, client, gate)
+    assert steered_with(client) == [] and prompts(client) == ["Five files, red.", "then sum up"]
+
+
+def test_it_never_passes_a_message_that_waits(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    send(sess, "first in line", B, steer=False)
+    assert send(sess, "and this", C)["queued"] is True
+    settled(sess, client, gate)
+    assert steered_with(client) == [] and prompts(client) == ["Five files, red.", "first in line", "and this"]
+
+
+def test_a_turn_that_is_not_that_persons_takes_nothing(tmp_path):
+    gate = threading.Event()
+    client = Steered(turns=[{"chunks": ["x"], "gate": gate}])
+    sess = start(tmp_path, client)
+    sess.prompt("the task", origin="task")
+    assert wait_for(lambda: prompts(client) == ["the task"])
+    assert send(sess, "hello", A)["queued"] is True
+    settled(sess, client, gate)
+    assert steered_with(client) == [] and prompts(client) == ["the task", "hello"]
+
+
+def test_an_open_question_is_not_ended_by_it(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    sess._elicitations["el-1"] = {"id": "el-1", "rpcId": 7, "message": "?", "schema": {}, "at": "", "planApproval": False}
+    assert send(sess, "Blue.", B)["queued"] is True
+    assert steered_with(client) == []
+    client.respond = lambda *a: None
+    settled(sess, client, gate)
+
+
+def test_a_question_the_agent_withdrew_is_closed(tmp_path):
+    sess, client, gate = at_work(tmp_path)
+    client.respond = lambda *a: None
+    sess._elicitations["el-1"] = {"id": "el-1", "rpcId": 7, "message": "?", "schema": {}, "at": "", "planApproval": False}
+    sess._on_request_withdrawn(8)
+    assert "el-1" in sess._elicitations
+    sess._on_request_withdrawn(7)
+    assert not sess._elicitations
+    settled(sess, client, gate)
+
+
+# ── arrived, and nothing came of it ───────────────────────────────────────
+
+
+def test_a_stop_right_after_it_says_not_answered_and_sends_nothing(tmp_path):
+    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    send(sess, "Five files, red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    sess.cancel()
+    assert sess.wait_idle(5)
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "not_answered"}
+    assert said(tmp_path, B)[-1]["unanswered"] is True
+    assert prompts(client) == ["Five files, red."], "never by itself"
+    # A person may: that is a turn of its own.
+    client.turns.append({"chunks": ["ok"]})
+    assert sess.prompt("Blue.", mode="queue", origin="operator", message_id=B)["delivery"]["attempt"] == 2
+    assert sess.wait_idle(5)
+    assert row(sess, B)["reason"] == "answered"
+    sess.close()
+    assert prompts(client) == ["Five files, red.", "Blue."]
+
+
+def test_a_new_turn_does_not_take_it_over(tmp_path):
+    """Its turn is over before the agent was given it: it waits, held by the
+    Stop, and is not slipped into the next turn."""
+    hold = threading.Event()
+    client = Steered(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}, {"chunks": ["b"]}, {"chunks": ["c"]}],
+                     on_steer=lambda t: t == "Blue." and hold.wait(5))
+    sess = start(tmp_path, client)
+    send(sess, "Red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    send(sess, "Green.", C)
+    assert wait_for(lambda: steered_with(client) == ["Blue."])
+    sess.cancel()
+    hold.set()
+    assert sess.wait_idle(5)
+    assert steered_with(client) == ["Blue."] and row(sess, C)["state"] == "queued"
+    send(sess, "Go on.", D)
+    assert wait_for(lambda: len(prompts(client)) == 3) and sess.wait_idle(5)
+    sess.close()
+    assert prompts(client) == ["Red.", "Green.", "Go on."]
+
+
+# ── a restart ─────────────────────────────────────────────────────────────
+
+
+def record(tmp_path, name: str, *, at: int, words: dict | None = None) -> None:
+    """omp's own file of the session, as recorded, its times moved so that the
+    first message that steers came at `at`."""
+    rows = recorded(name)
+    steers = [r["message"]["timestamp"] for r in rows if r.get("message", {}).get("steering")]
+    move = at - steers[0] if steers else 0
+    for r in rows:
+        if "message" in r:
+            r["message"]["timestamp"] += move
+            for b in r["message"]["content"]:
+                b["text"] = (words or {}).get(b.get("text"), b.get("text")) if "text" in b else None
+                if b["text"] is None:
+                    del b["text"]
+    (tmp_path / "sessions" / "2026-01-01T00-00-00-000Z_sid-1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def killed_after_sending(tmp_path, *, answered: bool, texts=((B, STEER),)):
+    """The daemon dies when the message is out: before the agent's answer was
+    read, or right after it."""
+    hold = threading.Event()
+    sess, client, gate = at_work(tmp_path, on_steer=None if answered else lambda _t: hold.wait(5))
+    before = chat_journal.now_ms()
+    for message_id, text in texts:
+        send(sess, text, message_id)
+    assert wait_for(lambda: all(said(tmp_path, m) for m, _ in texts) if answered else steered_with(client))
+    sess._journal.do("write_open")
+    kill(sess)
+    hold.set()
+    gate.set()
+    return before
+
+
+def after_the_restart(tmp_path):
+    client = Steered()
+    sess = start(tmp_path, client)
+    time.sleep(0.05)
+    assert prompts(client) == [] and steered_with(client) == [], "nothing goes out by itself"
+    return sess, client
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_the_agents_record_has_it_so_it_is_never_sent_again(tmp_path, answered):
+    record(tmp_path, "record-has-it.jsonl", at=killed_after_sending(tmp_path, answered=answered) + 1000)
+    sess, client = after_the_restart(tmp_path)
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "not_answered"}
+    last = said(tmp_path, B)[-1]
+    assert (last["steered"], last["unanswered"], last["text"]) == (True, True, STEER)
+    assert not [x for x in lines(tmp_path, "message") if x["status"] == "lost"]
+    sess.close()
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_the_agents_record_has_it_not_so_it_is_said_and_can_go_again(tmp_path, answered):
+    killed_after_sending(tmp_path, answered=answered)
+    record(tmp_path, "record-has-it-not.jsonl", at=0)
+    sess, client = after_the_restart(tmp_path)
+    assert row(sess, B) == {"state": "lost", "attempt": 1, "reason": "restarted"}
+    if answered:
+        assert said(tmp_path, B)[-1]["unanswered"] is True
+    else:
+        assert [x["status"] for x in lines(tmp_path, "message") if x["id"] == B] == ["accepted", "lost"]
+    again = sess.prompt(STEER, mode="queue", origin="operator", message_id=B)
+    assert again["delivery"]["attempt"] == 2 and "duplicate" not in again
+    assert sess.wait_idle(5)
+    sess.close()
+    assert prompts(client) == [STEER]
+
+
+def test_what_the_agent_went_on_with_by_itself_is_answered(tmp_path):
+    at = killed_after_sending(tmp_path, answered=True)
+    record(tmp_path, "record-two.jsonl", at=at + 5, words={"Add the word alpha.": STEER})
+    sess, _ = after_the_restart(tmp_path)
+    assert row(sess, B)["reason"] == "answered" and "unanswered" not in said(tmp_path, B)[-1]
+    sess.close()
+
+
+def test_never_given_to_the_agent_it_is_lost_and_not_unknown(tmp_path):
+    """The one before it hangs."""
+    killed_after_sending(tmp_path, answered=False, texts=((B, STEER), (C, "Green.")))
+    record(tmp_path, "record-has-it.jsonl", at=chat_journal.now_ms())
+    sess, _ = after_the_restart(tmp_path)
+    assert row(sess, C) == {"state": "lost", "attempt": 1, "reason": "restarted"}
+    assert row(sess, B)["reason"] == "not_answered"
+    sess.close()
+
+
+def test_the_process_ends_while_nobody_knows(tmp_path):
+    """The daemon lives, the agent's process is gone: its record tells."""
+    for name, state in (("record-has-it.jsonl", "ended"), ("record-has-it-not.jsonl", "lost")):
+        folder = tmp_path / state
+        folder.mkdir()
+        gone = [None]
+        client = Steered(outcomes=[acp_client.ACPError("no answer to _session/steering: the process ended")])
+        gate = threading.Event()
+        client.turns = [{"chunks": ["one "], "gate": gate, "raise": acp_client.ACPError("no answer: the process ended")}]
+        client._proc = type("P", (), {"poll": lambda self: gone[0]})()
+        sess = start(folder, client)
+        sess._session_lock = None
+        send(sess, "Red.", A)
+        assert wait_for(lambda: "".join(sess._full_text) == "one ")
+        send(sess, STEER, B)
+        assert wait_for(lambda: sess._steers and sess._steers[0]["phase"] == "open")
+        assert row(sess, B)["state"] == "steering", "not known yet, and said so"
+        record(folder, name, at=chat_journal.now_ms())
+        gone[0] = 1
+        gate.set()
+        assert sess.wait_idle(10)
+        assert row(sess, B)["state"] == state
+        assert STEER not in prompts(client)
+        sess.close()
+
+
+# ── the record, word by word ──────────────────────────────────────────────
+
+
+def record_lines(name):
+    return (RECORDED / name).read_text().splitlines()
+
+
+def test_the_same_words_twice_are_counted():
+    rows = [json.loads(x) for x in record_lines("record-two.jsonl")]
+    times = [r["message"]["timestamp"] for r in rows if r.get("message", {}).get("steering")]
+    for r in rows:
+        if r.get("message", {}).get("steering"):
+            r["message"]["content"][0]["text"] = "Go on."
+    both = [json.dumps(r) for r in rows]
+    one = [json.dumps(r) for r in rows if r.get("message", {}).get("timestamp") != times[1]]
+    asked = [{"digest": delivery.digest_of("Go on."), "at": times[0] - 3}] * 2
+    assert delivery.steers_in(both, asked) == [True, True]
+    assert delivery.steers_in(one, asked) == [True, None]
+    late = [{"digest": delivery.digest_of("Go on."), "at": times[1] + 1}]
+    assert delivery.steers_in(both, late) == [None], "an earlier message with the same words is another one"
+
+
+def test_a_thought_that_broke_off_is_no_answer():
+    asked = [{"digest": delivery.digest_of(STEER), "at": 0}]
+    assert delivery.steers_in(record_lines("record-broken-off.jsonl"), asked) == [False]
+
+
+def test_an_older_daemon_reads_the_states(tmp_path):
+    """The image can be set back: what steers is `handed_over` on disk."""
+    killed_after_sending(tmp_path, answered=False)
+    rows = json.loads((tmp_path / "state" / delivery.FILENAME).read_text())["messages"]
+    assert {r["id"]: r["state"] for r in rows}[B] == "handed_over"
+
+
+# ── the wire ──────────────────────────────────────────────────────────────
+
+
+def test_what_the_agent_says_it_can(monkeypatch):
+    client = acp_client.ACPClient(command=["true"])
+    answers = iter([{"_meta": {"steering": {"supported": True}}}, {}, {"_meta": {"steering": {"supported": "yes"}}}])
+    monkeypatch.setattr(client, "_request", lambda *a, **k: next(answers))
+    seen = []
+    for _ in range(3):
+        client.initialize()
+        seen.append(client.can_steer)
+    assert seen == [True, False, False]
+
+
+def test_the_two_answers_as_recorded(monkeypatch):
+    client = acp_client.ACPClient(command=["true"])
+    for name, took in (("command-to-the-background.ndjson", True), ("too-late.ndjson", False)):
+        rows = [r["msg"] for r in recorded(name)]
+        asked = next(m for m in rows if m.get("method") == "_session/steering")
+        answer = next(m["result"] for m in rows if m.get("id") == asked["id"] and "result" in m)
+        sent = []
+        monkeypatch.setattr(client, "_request", lambda method, params, timeout: sent.append((method, params)) or answer)
+        assert client.steer("sid-1", asked["params"]["prompt"][0]["text"]) is took
+        assert sent == [(asked["method"], asked["params"])]
+
+
+def test_a_refusal_is_a_no_and_anything_else_is_unknown(monkeypatch):
+    client = acp_client.ACPClient(command=["true"])
+
+    def answers(what):
+        def request(*a, **k):
+            if isinstance(what, Exception):
+                raise what
+            return what
+        monkeypatch.setattr(client, "_request", request)
+
+    answers(acp_client.ACPRefused("_session/steering failed: method not handled"))
+    assert client.steer("s", "x") is False
+    for unknown in ({}, {"outcome": "later"}, acp_client.ACPTimeout("no response")):
+        answers(unknown)
+        with pytest.raises(acp_client.ACPError):
+            client.steer("s", "x")
+
+
+# ── the journal ───────────────────────────────────────────────────────────
+
+
+def mapped(tmp_path):
+    clock = [1_000_000]
+    journal = chat_journal.ChatJournal(tmp_path, "sid-1", clock=lambda: clock[0])
+    mapper = JournalMapper(journal, open_interval_ms=0)
+    mapper.turn_started("Run the tests.", message_id=A, origin="operator")
+    return mapper, clock
+
+
+def written(tmp_path, key):
+    return [x for x in chat_journal.read_lines(tmp_path / "sid-1.jsonl") if x.get("key", "").startswith(key)]
+
+
+def test_a_command_sent_to_the_background_is_not_done(tmp_path):
+    mapper, clock = mapped(tmp_path)
+    states = []
+    for r in recorded("command-to-the-background.ndjson"):
+        clock[0] = 1_000_000 + int(r["t"] * 1000)
+        msg = r["msg"]
+        if msg.get("method") == "session/update":
+            mapper.update(msg["params"])
+            step = mapper.prompt["tools"].get("call_e3140d0a06d0becb875e4713")
+            if step and (not states or states[-1] != (step["data"]["status"], step["data"].get("background"))):
+                states.append((step["data"]["status"], step["data"].get("background")))
+    assert states == [("running", None), ("running", True), ("done", None)]
+    last = written(tmp_path, "tool:")
+    step = [x["data"] for x in last if x["data"]["call"].endswith("4713")]
+    assert not [d for d in step if d["status"] == "done" and "Backgrounded" in d["result"]]
+    assert step[-1]["status"] == "done"
+
+
+def test_its_turn_ends_before_the_command_does(tmp_path):
+    mapper, _ = mapped(tmp_path)
+    for r in recorded("command-to-the-background.ndjson"):
+        if r["t"] < 18 and r["msg"].get("method") == "session/update":
+            mapper.update(r["msg"]["params"])
+    mapper.turn_ended("completed")
+    last = written(tmp_path, "tool:")[-1]["data"]
+    assert (last["status"], last["background"]) == ("unfinished", True)
+
+
+def report(mapper, native, role, text="", **more):
+    mapper.report({"type": "message", "session": "sid-1", "run": "r-1", "id": native, "role": role, "text": text, **more})
+
+
+def chunk(mapper, wire_id, text):
+    mapper.update({"update": {"sessionUpdate": "agent_message_chunk", "messageId": wire_id, "content": {"type": "text", "text": text}}})
+
+
+def test_the_report_of_it_names_that_message_and_not_the_first(tmp_path):
+    mapper, _ = mapped(tmp_path)
+    report(mapper, "n1", "user", "Run the tests.")
+    chunk(mapper, "w1", "I be")
+    mapper.message_accepted(B, STEER, origin="operator", steering=True)
+    report(mapper, "n9", "user", STEER, steering=True)  # faster than the agent's answer
+    mapper.message_steered(B)
+    chunk(mapper, "w1", "gin.")
+    assert mapper.steers_ended() == {B: False}, "that was the text it was at when it came"
+    refs = [(x["native_ref"], x["keys"]) for x in chat_journal.read_lines(tmp_path / "sid-1.jsonl") if x["type"] == "ref"]
+    assert refs == [("n1", [f"msg:{A}"]), ("n9", [f"msg:{B}"])]
+    assert len(written(tmp_path, f"msg:{B}")) == 2
+
+
+def test_answered_is_what_comes_after_the_agent_has_read_it(tmp_path):
+    mapper, _ = mapped(tmp_path)
+    report(mapper, "n1", "user", "Run the tests.")
+    chunk(mapper, "w1", "I begin.")
+    mapper.message_accepted(B, STEER, origin="operator", steering=True)
+    mapper.message_steered(B)
+    report(mapper, "n2", "assistant", "I begin.")
+    report(mapper, "n3", "user", STEER, steering=True)
+    chunk(mapper, "w2", "Zebra.")
+    assert mapper.steers_ended() == {B: True}
+    assert len(written(tmp_path, f"msg:{B}")) == 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q"]))

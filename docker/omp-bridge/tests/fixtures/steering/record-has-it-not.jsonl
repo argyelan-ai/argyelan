@@ -1,0 +1,2 @@
+{"type": "session", "id": "sid-1"}
+{"type": "message", "id": "b03a8441", "parentId": "0621a76d", "timestamp": "2026-12-27T17:18:27.107Z", "message": {"role": "user", "content": [{"type": "text", "text": "Write about pelicans."}], "attribution": "user", "timestamp": 1798391907089}}

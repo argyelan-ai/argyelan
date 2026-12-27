@@ -193,6 +193,11 @@ class SessionLock:
         except OSError as exc:
             logger.warning("lock of %s not given back: %s", session, exc)
 
+    def ours(self, session: str) -> bool:
+        """A process of this daemon has the session, so no earlier one has."""
+        with self._lock:
+            return session in self._mine
+
     def free(self, session: str) -> bool:
         """True when nobody has the session open (waits for a process that is
         on its way out)."""

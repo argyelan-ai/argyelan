@@ -136,6 +136,8 @@ class OpenWork:
                 self.keys.clear()
         elif kind == "entry":
             self.keys.add(line["key"])
+            if line["key"].startswith("msg:") and (line.get("data") or {}).get("steered") is True:
+                self.messages.pop(line["key"][4:], None)  # the open turn took it in
             if line.get("kind") == "tool" and turn in self.turns:
                 self.tools[line["key"]] = line
             for row in (line.get("data") or {}).get("helpers") or []:
