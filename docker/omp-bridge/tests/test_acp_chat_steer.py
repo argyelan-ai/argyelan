@@ -25,7 +25,7 @@ import acp_chat_delivery as delivery  # noqa: E402
 import acp_client  # noqa: E402
 import chat_journal  # noqa: E402
 from acp_journal_mapper import JournalMapper  # noqa: E402
-from test_acp_chat import SESSION_RESULT, FakeClient, read_lines, user_texts  # noqa: E402
+from test_acp_chat import SESSION_RESULT, FakeClient, make_session, read_lines, user_texts  # noqa: E402
 from test_acp_chat_interrupted import prompts, wait_for  # noqa: E402
 from test_acp_chat_journal import kill, lines, start  # noqa: E402
 
@@ -395,12 +395,42 @@ def test_the_agents_record_has_it_not_so_it_is_said_and_can_go_again(tmp_path, a
     assert prompts(client) == [STEER]
 
 
+def test_the_agents_record_is_found_in_a_folder_of_its_own(tmp_path):
+    """omp and MC do not name every folder alike."""
+    record(tmp_path, "record-has-it.jsonl", at=killed_after_sending(tmp_path, answered=False) + 1000)
+    own = next((tmp_path / "sessions").glob("*_sid-1.jsonl"))
+    (tmp_path / "-elsewhere").mkdir()
+    own.rename(tmp_path / "-elsewhere" / own.name)
+    sess, _ = after_the_restart(tmp_path)
+    assert row(sess, B)["reason"] == "not_answered"
+    sess.close()
+
+
 def test_what_the_agent_went_on_with_by_itself_is_answered(tmp_path):
     at = killed_after_sending(tmp_path, answered=True)
     record(tmp_path, "record-two.jsonl", at=at + 5, words={"Add the word alpha.": STEER})
     sess, _ = after_the_restart(tmp_path)
     assert row(sess, B)["reason"] == "answered" and "unanswered" not in said(tmp_path, B)[-1]
     sess.close()
+
+
+@pytest.mark.parametrize("name, state", [("record-has-it.jsonl", "ended"), ("record-has-it-not.jsonl", "lost")])
+def test_a_chat_nobody_has_open_can_say_it_too(tmp_path, name, state):
+    """A further chat opens only with its next message; "try again" asks before."""
+    before = killed_after_sending(tmp_path, answered=False)
+    record(tmp_path, name, at=before + 1000)
+    closed = make_session(tmp_path, Steered(), journal=True)
+    assert closed.closed_message_op("delivery", B)["delivery"]["state"] == state
+
+
+def test_while_the_last_process_may_still_work_nobody_says_anything(tmp_path):
+    before = killed_after_sending(tmp_path, answered=False)
+    closed = make_session(tmp_path, Steered(), journal=True)
+    closed._session_lock.free = lambda _session: False
+    assert closed.closed_message_op("delivery", B)["delivery"]["state"] == "steering"
+    record(tmp_path, "record-has-it.jsonl", at=before + 1000)
+    closed._session_lock.free = lambda _session: True
+    assert closed.closed_message_op("delivery", B)["delivery"]["reason"] == "not_answered"
 
 
 def test_never_given_to_the_agent_it_is_lost_and_not_unknown(tmp_path):

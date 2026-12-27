@@ -2628,8 +2628,13 @@ class ChatSession:
             self._spawn(self._claim_locked(self._queue.pop(0)))
 
     def _steers_in_record(self, session: str, steers: list[dict]) -> list[Optional[bool]]:
-        """What the agent's own record says of them (`acp_chat_delivery.steers_in`)."""
-        path = self._omp_session_file(session)
+        """What the agent's own record says of them (`acp_chat_delivery.steers_in`).
+        Nothing found is said to be "not there", so it is looked for in every
+        folder: omp names them by rules of its own (measured: `/tmp/x` is
+        `-tmp-x` there and `--tmp-x--` here)."""
+        path = self._omp_session_file(session) or next(
+            (p for p in self._sessions_dir.parent.glob(f"*/*_{session}.jsonl")
+             if p.is_file() and not acp_chat_events.is_mc_sink(p)), None)
         lines = _read_lines_from(path, 0, None) if path is not None else None
         return acp_chat_delivery.steers_in(lines or [], [
             {"at": s["at"], "digest": s.get("digest") or acp_chat_delivery.digest_of(s["text"].strip())} for s in steers])
