@@ -167,6 +167,7 @@
 @utility hairline { border-style: var(--tw-border-style); border-width: var(--ui-hairline); }
 @utility hairline-t { border-top-style: var(--tw-border-style); border-top-width: var(--ui-hairline); }
 @utility hairline-b { border-bottom-style: var(--tw-border-style); border-bottom-width: var(--ui-hairline); }
+@utility hairline-l { border-left-style: var(--tw-border-style); border-left-width: var(--ui-hairline); }
 
 /* One focus ring for everything. Not in a layer, because the app-wide accent
    ring in globals.css is not either; the corner goes back to the element's
