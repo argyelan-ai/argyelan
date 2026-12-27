@@ -27,6 +27,8 @@ import { useIsAdmin } from "@/hooks/useIsAdmin";
 import { LineButton } from "./LineButton";
 import { Composer } from "./Composer";
 import { ComputerScreenStrip, ComputerWindow } from "./ComputerWindow";
+import { ComputerToggle } from "./ComputerToggle";
+import { newestResult } from "@/lib/chatCore/result";
 import { ResultView } from "./ResultView";
 import { ScreenCard } from "./ScreenCard";
 import { Context, hasContext } from "./ModelRow";
@@ -225,6 +227,12 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   const watchable = place?.state === "on" && (running || resting);
   const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on rest={!running} mayTake={isAdmin} /> : null), [watchable, chatId, running, isAdmin]);
   const shown = typeof actions === "function" ? actions({ place, turned }) : actions;
+  // What the head's button opens first when this chat never showed anything yet.
+  const newest = useMemo(
+    () => newestResult(chat.timeline.items.flatMap((item) => (item.type === "turn" && item.turn?.status !== "running" ? [{ files: item.files }] : []))),
+    [chat.timeline.items],
+  );
+  const toggle = place ? <ComputerToggle chatId={chatId} newest={newest} /> : null;
   const files = (e: React.DragEvent) => [...e.dataTransfer.types].includes("Files");
 
   // When the room is not enough for all: first the conversation gives way, then
@@ -262,7 +270,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       <header className="flex h-11 shrink-0 items-center gap-3 px-4 md:h-12 md:gap-1 md:pr-3 md:pl-6 md:hairline-b [@container_view_(max-height:20rem)]:h-8 [@container_view_(max-height:12rem)]:hidden">
         {listAside ? <Back toList /> : onBack ? <Back onBack={onBack} /> : null}
         <h1 title={title} className="min-w-0 flex-1 truncate text-lg font-semibold md:px-0 md:text-sm md:font-medium">{title || <span className="sr-only">{t(chat.store.gone ? "notAvailable" : chat.loadFailed ? "untitled" : "loading")}</span>}</h1>
-        {ring || shown ? <div className="flex shrink-0 items-center md:contents max-md:h-11 max-md:rounded-full max-md:bg-ui-secondary max-md:px-1 max-md:hairline empty:hidden">{ring}{shown}</div> : null}
+        {ring || shown || toggle ? <div className="flex shrink-0 items-center md:contents max-md:h-11 max-md:rounded-full max-md:bg-ui-secondary max-md:px-1 max-md:hairline empty:hidden">{ring}{shown}{toggle}</div> : null}
       </header>
       <ComputerScreenStrip chatId={chatId} place={place} running={running} isAdmin={isAdmin} />
       <div aria-hidden className="pointer-events-none relative z-10 -mb-5 h-5 shrink-0 bg-linear-to-b from-ui-background to-transparent md:hidden" />
@@ -282,7 +290,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
     </section>
-    <ComputerWindow chatId={chatId} place={place} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} result={(r) => <ResultView chatId={chatId} path={r.path} />} />
+    <ComputerWindow chatId={chatId} place={place} newest={newest} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} result={(r) => <ResultView chatId={chatId} path={r.path} />} />
     </div>
   );
 }

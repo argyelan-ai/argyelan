@@ -29,7 +29,13 @@ vi.mock("@/lib/chatCore/computer", async (real) => ({
     return `/api/v1/chat-view/cv1.a.b/${path.split("/").pop()}`;
   },
 }));
-vi.mock("../useScreen", () => ({ useScreen: () => ({ frame: null, state: null, pointer: null, connection: "open" as const }) }));
+const watched = vi.hoisted(() => [] as string[]);
+vi.mock("../useScreen", () => ({
+  useScreen: (chatId: string, active: boolean) => {
+    if (active) watched.push(chatId);
+    return { frame: null, state: null, pointer: null, connection: "open" as const };
+  },
+}));
 vi.mock("../usePlaceFiles", () => ({ usePlaceFiles: () => ({ status: "idle", list: null, reason: null, reload: () => {} }) }));
 vi.mock("@/hooks/useIsAdmin", () => ({ useIsAdmin: () => true }));
 
@@ -40,7 +46,7 @@ vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>())
 const { NextIntlClientProvider } = await import("next-intl");
 const { ConversationView } = await import("../ConversationView");
 const { ResultView } = await import("../ResultView");
-const { closeComputer: closeResult } = await import("@/lib/chatCore/computerWindow");
+const { closeComputer: closeResult, forgetComputerViews, openComputer } = await import("@/lib/chatCore/computerWindow");
 
 const PAGE = '<!doctype html><title>Weather</title><h1>13° on Thursday</h1><p>Dry until Friday.</p><script>parent.stolen = localStorage.getItem("mc_auth_token")</script>';
 const place = (more: Partial<ChatPlace> = {}): ChatPlace => ({ state: "paused", waiting: 0, full: null, working: null, disk: null, github: false, renewedAt: null, installing: null, ...more });
@@ -66,6 +72,7 @@ const blob = (text: string) => new Blob([text]);
 
 beforeEach(() => {
   closeResult();
+  forgetComputerViews();
   vi.useFakeTimers({ now: Date.parse(stamp(60)), shouldAdvanceTime: true });
   vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -77,6 +84,7 @@ beforeEach(() => {
   files.bodies.clear();
   files.reads.length = 0;
   files.minted.length = 0;
+  watched.length = 0;
   server = new FakeServer();
   server.tellsState = true;
   transport = server.transport();
@@ -131,7 +139,7 @@ describe("a result opens in the computer's Result tab", () => {
       await tick();
       expect(screen.queryByRole("complementary")).toBeNull();
 
-      fireEvent.click(screen.getByRole("button", { name: openName(words, "index.html") }));
+      fireEvent.click(screen.getByRole("button", { name: openName(words, "Weather") }));
       await tick();
       await tick();
       const panel = screen.getByRole("complementary", { name: words.computer.title });
@@ -167,14 +175,17 @@ describe("a result opens in the computer's Result tab", () => {
     render(wrap(<ConversationView chatId="c" />));
     await tick();
     await tick();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "index.html") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
     await tick();
     await tick();
     const sheet = screen.getByRole("dialog", { name: en.conversation.computer.title });
     expect(within(sheet).getByRole("tab", { name: en.conversation.computer.result })).toHaveAttribute("aria-selected", "true");
     const view = sheet.querySelector('[data-region="result-view"]')!;
     expect(view.querySelector("iframe")).not.toBeNull();
-    expect(view.closest('[role="tabpanel"]')!.className).toContain("h-[calc(100dvh-13rem)]");
+    // The result comes right under the one row of tabs: no title, no second row.
+    expect(view.closest('[role="tabpanel"]')!.className).toContain("h-[calc(100dvh-7rem)]");
+    expect(within(sheet).getAllByRole("tablist")).toHaveLength(1);
+    expect(within(sheet).queryByRole("heading")).toBeNull();
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 });
@@ -189,7 +200,7 @@ describe("the chat list while the panel is open", () => {
     await tick();
     await tick();
     expect(screen.queryByTestId("chat-to-list")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "index.html") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
     await tick();
     expect(probe.getByTestId("yield")).toHaveTextContent("aside");
     const link = screen.getByTestId("chat-to-list");
@@ -209,7 +220,7 @@ describe("the chat list while the panel is open", () => {
     render(wrap(<ConversationView chatId="c" />));
     await tick();
     await tick();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "index.html") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
     await tick();
     expect(screen.getByRole("complementary")).toBeInTheDocument();
     expect(screen.queryByTestId("chat-to-list")).toBeNull();
@@ -223,7 +234,7 @@ describe("focus when the panel closes", () => {
     render(wrap(<ConversationView chatId="c" />));
     await tick();
     await tick();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "index.html") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
     await tick();
     return screen.getByRole("complementary");
   }
@@ -247,5 +258,159 @@ describe("focus when the panel closes", () => {
     await tick();
     expect(screen.queryByRole("complementary")).toBeNull();
     expect(document.activeElement).toBe(field());
+  });
+});
+
+describe("the head's button opens and closes the computer", () => {
+  const button = () => screen.queryByTestId("computer-toggle");
+  for (const locale of ["en", "de"] as const) {
+    it(`PC: shut, then the newest result, then shut again; named and stated for a screen reader (${locale})`, async () => {
+      const words = (locale === "de" ? de : en).conversation;
+      files.bodies.set("w/index.html", blob(PAGE));
+      chatWithResults();
+      render(wrap(<ConversationView chatId="c" />, locale));
+      await tick();
+      await tick();
+      const toggle = button()!;
+      expect(toggle).toHaveAccessibleName(words.computer.title);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      expect(screen.queryByRole("complementary")).toBeNull();
+      toggle.focus();
+      fireEvent.click(toggle);
+      await tick();
+      await tick();
+      const panel = screen.getByRole("complementary", { name: words.computer.title });
+      expect(within(panel).getByRole("tab", { name: words.computer.result })).toHaveAttribute("aria-selected", "true");
+      expect(within(panel).getByTestId("result-name")).toHaveTextContent("index.html");
+      expect(button()).toHaveAttribute("aria-expanded", "true");
+      // The browser is never started by it: the Screen tab is not chosen.
+      expect(within(panel).queryByTestId("screen-picture")).toBeNull();
+      fireEvent.click(button()!);
+      await tick();
+      expect(screen.queryByRole("complementary")).toBeNull();
+      expect(button()).toHaveAttribute("aria-expanded", "false");
+    });
+  }
+
+  it("opens again on the tab this chat was left on", async () => {
+    files.bodies.set("w/index.html", blob(PAGE));
+    chatWithResults();
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    fireEvent.click(within(screen.getByRole("complementary")).getByRole("tab", { name: en.conversation.screen.console }));
+    await tick();
+    fireEvent.click(screen.getByTestId("computer-close"));
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    expect(within(screen.getByRole("complementary")).getByRole("tab", { name: en.conversation.screen.console })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("is not there for a chat without a computer", async () => {
+    files.bodies.set("w/index.html", blob(PAGE));
+    chatWithResults();
+    server.state = state(1);
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    expect(button()).toBeNull();
+  });
+
+  for (const awake of ["on", "paused", "failed"] as const) {
+    it(`is there while the computer is ${awake}, and never starts the browser`, async () => {
+      // Long after the answer: the conversation's own "watch the computer" card is gone, only the panel could watch.
+      vi.setSystemTime(Date.parse(stamp(60)) + 60 * 60_000);
+      const calls = vi.fn();
+      vi.stubGlobal("fetch", (...args: unknown[]) => (calls(String(args[0])), Promise.reject(new Error("offline"))));
+      files.bodies.set("w/index.html", blob(PAGE));
+      chatWithResults();
+      server.state = state(1, { place: place({ state: awake }) });
+      render(wrap(<ConversationView chatId="c" />));
+      await tick();
+      await tick();
+      fireEvent.click(button()!);
+      await tick();
+      await tick();
+      expect(button()).toHaveAttribute("aria-expanded", "true");
+      const panel = screen.getByRole("complementary");
+      expect(within(panel).getByRole("tab", { selected: true })).toHaveAccessibleName(en.conversation.computer.result);
+      // Nothing watches the screen and nothing asks the computer for anything.
+      expect(watched).toEqual([]);
+      expect(calls.mock.calls.flat().filter((url) => /computer|screen/.test(String(url)))).toEqual([]);
+    });
+  }
+
+  it("without a result yet it opens Files, not the screen", async () => {
+    vi.setSystemTime(Date.parse(stamp(60)) + 60 * 60_000);
+    server.state = state(1, { place: place({ state: "on" }) });
+    server.write("m1", said("hello", "x1"), { turn: "T1" });
+    server.write("t1", turn("ended", { message: "x1", ended_at: stamp(20) }), { turn: "T1" });
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    const panel = screen.getByRole("complementary");
+    expect(within(panel).getByRole("tab", { selected: true })).toHaveAccessibleName(en.conversation.computerFiles.title);
+    expect(within(panel).queryByRole("tab", { name: en.conversation.computer.result })).toBeNull();
+    expect(watched).toEqual([]);
+  });
+
+  it("Esc closes it and the button says so", async () => {
+    files.bodies.set("w/index.html", blob(PAGE));
+    chatWithResults();
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    fireEvent.keyDown(within(screen.getByRole("complementary")).getByRole("tab", { selected: true }), { key: "Escape" });
+    await tick();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(button()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("another chat starts closed, with its own button", async () => {
+    files.bodies.set("w/index.html", blob(PAGE));
+    chatWithResults();
+    const view = render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    fireEvent.click(button()!);
+    await tick();
+    expect(screen.getByRole("complementary")).toBeInTheDocument();
+    view.rerender(wrap(<ConversationView chatId="d" />));
+    await tick();
+    await tick();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(button()).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("the Result tab is there whenever the chat has a result", () => {
+  it("after a reload (nothing remembered) and after closing, also when opened on Files", async () => {
+    files.bodies.set("w/index.html", blob(PAGE));
+    chatWithResults();
+    render(wrap(<ConversationView chatId="c" />));
+    await tick();
+    await tick();
+    // As after a reload: the window opens on Files first, through the chat's menu.
+    act(() => openComputer("c", "files"));
+    await tick();
+    const panel = screen.getByRole("complementary");
+    const result = within(panel).getByRole("tab", { name: en.conversation.computer.result });
+    fireEvent.click(result);
+    await tick();
+    await tick();
+    expect(within(screen.getByRole("complementary")).getByRole("tab", { name: en.conversation.computer.result })).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector('[data-region="result-view"] iframe')).not.toBeNull();
+    fireEvent.click(screen.getByTestId("computer-close"));
+    await tick();
+    act(() => openComputer("c", "console"));
+    await tick();
+    expect(within(screen.getByRole("complementary")).getByRole("tab", { name: en.conversation.computer.result })).toBeInTheDocument();
   });
 });

@@ -140,12 +140,8 @@ function TurnFiles({ files, results, version }: { files: FileChange[]; results?:
   const chatId = useContext(ChatId);
   const paths = useMemo(() => (results ? results.split("\n") : []), [results]);
   if (!paths.length || !chatId) return <FilesCard files={files} />;
-  const trigger = (
-    <LineButton>
-      <IconFileDiff aria-hidden className="size-4 text-ui-muted-foreground" stroke={STROKE} />
-      {t("files.changes", { count: files.length })}
-    </LineButton>
-  );
+  // Quiet, beside the card's title: the card itself is the way to the file.
+  const trigger = <LineButton className="text-xs">{t("files.changes", { count: files.length })}</LineButton>;
   return <ResultCard chatId={chatId} paths={paths} version={version} changes={<ChangesDialog files={files} trigger={trigger} />} />;
 }
 

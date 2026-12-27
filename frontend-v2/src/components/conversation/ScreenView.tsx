@@ -60,6 +60,9 @@ interface Placed {
   edge?: boolean;
   /** This person may turn the computer off and on: only then is that the advice. */
   mayRestart?: boolean;
+  /** The chat's computer is not awake (it sleeps, is off or did not start):
+   *  there is no browser to take over, and the line says so in short. */
+  asleep?: boolean;
   /** The picture is never taller than this (a CSS length; `cqh` units measure
    *  the nearest size container). It keeps its proportions and stands centred. */
   fit?: string;
@@ -88,7 +91,7 @@ interface ScreenSurfaceProps {
 const insideScreenInput = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest('[data-testid="screen-input"]');
 
-function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart, fit, layout: shape = "inline", fullscreen: outside, onPicture, actions }: ScreenSurfaceProps & Placed) {
+function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart, asleep = false, fit, layout: shape = "inline", fullscreen: outside, onPicture, actions }: ScreenSurfaceProps & Placed) {
   const t = useTranslations("conversation.screen");
   const [ownFullscreen, setOwnFullscreen] = useState(false);
   const fullscreen = outside ? outside.open : ownFullscreen;
@@ -214,13 +217,13 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       )
     : null;
 
-  const showTake = !!send && control === "agent" && connection === "open" && (phase === "live" || phase === "off" || phase === "starting");
+  const showTake = !!send && control === "agent" && connection === "open" && (phase === "live" || (!asleep && (phase === "off" || phase === "starting")));
   const showDone = !!send && inControl;
   const showKeyboard = !!send && inControl && touch;
 
   let status: string;
   if (connection === "lost") status = interactive && control === "you" ? t("lostYou") : t("lost");
-  else if (phase === "off") status = t("off");
+  else if (phase === "off") status = t(asleep ? "asleep" : "off");
   else if (phase === "failed") status = t(mayRestart ? failedText(state?.reason) : "failed");
   else if (connection === "closed") status = t("closed"); // for good: no picture may look live
   else if (interactive && control === "you") status = t("you");

@@ -16,7 +16,8 @@
  * Dictation with ElevenLabs goes to `scripts/chat-dev/fake-elevenlabs.mjs`
  * (`--eleven http://127.0.0.1:8098`), never to ElevenLabs.
  *
- * Chats: `weather-running`, `weather-done`, `playground` (a made-up agent
+ * Chats: `weather-running`, `weather-done`, `result` and `result-long` (pages
+ * the agent made), `playground` (a made-up agent
  * answers; see `play`), `empty`, `long`, and every recorded conversation as
  * `rec-<name>`. `POST /__dev/<what>` causes trouble on purpose (see `dev`).
  */
@@ -486,6 +487,21 @@ function result(id) {
   return c;
 }
 
+/** One page with a name too long for any bar: where it has to end in three dots. */
+function resultLong(id) {
+  const c = add(id, "Quartalsbericht");
+  const name = "wetter/quartalsbericht-zuerich-bern-basel-mit-allen-messstationen-und-tageswerten-2026.html"; // lang-de-ok: German sample chat
+  c.setState({ place: { ...PLACE, state: "paused" } });
+  c.placeFiles = { [name]: { body: RESULT_PAGE([["Mo", 9], ["Di", 11], ["Mi", 8], ["Do", 13]], 1).replace('<script src="app.js"></script>', ""), age: 1 } };
+  const start = Date.now() - 600_000;
+  const at = { ts: stamp(start), turn: "q1" };
+  c.put("turn:q1", { kind: "turn", status: "ended", trigger: "message", message: "q1", ended_at: stamp(start + 60_000), reason: "completed" }, at);
+  c.put("msg:q1", userMessage("q1", "Mach mir den Bericht als Seite.", []), at); // lang-de-ok: German sample chat
+  c.put("q1:s0", tool("edit", `write: ${name.split("/").pop()}`, { status: "done", result: "ok", name: "write", locations: [`/workspace/files/${name}`], input: { path: `/workspace/files/${name}`, content: c.placeFiles[name].body } }), { ts: stamp(start + 5000), turn: "q1" });
+  c.put("q1:a", say("Der Bericht ist fertig."), { ts: stamp(start + 55_000), turn: "q1" }); // lang-de-ok: German sample chat
+  return c;
+}
+
 function long(id, turns = 150) {
   const c = add(id, `A very long title that does not fit on a phone and has to end in three dots, ${"really ".repeat(8)}`);
   for (let n = 0; n < turns; n++) {
@@ -516,6 +532,7 @@ function reset() {
   weather("weather-running", { done: false });
   weather("weather-done", { done: true });
   result("result");
+  resultLong("result-long");
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });

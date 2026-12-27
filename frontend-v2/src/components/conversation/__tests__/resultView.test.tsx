@@ -115,7 +115,10 @@ describe("card B under the answer", () => {
       expect(files.reads).toEqual([{ path: "w/index.html", max: 256 * 1024 }]);
       expect((window as unknown as { stolen?: string }).stolen).toBeUndefined();
 
-      fireEvent.click(screen.getByRole("button", { name: words.result.openName.replace("{name}", "index.html") }));
+      // One title, once: the page's own; the whole card is the way to it.
+      expect(cards[0].querySelectorAll("[data-card-open]")).toHaveLength(1);
+      expect(cards[0].textContent!.match(/Weather/g)).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: words.result.openName.replace("{name}", "Weather") }));
       await tick();
       await tick();
       const frame = document.querySelector<HTMLIFrameElement>('[data-region="result-view"] iframe');
@@ -154,14 +157,30 @@ describe("ResultView", () => {
     expect(document.querySelector("iframe")?.getAttribute("sandbox")).toBe("allow-scripts");
   });
 
-  it("shows the source on Code and says where the page runs", async () => {
+  it("shows the source on Code; a page with a script gets the password line (it may build a field)", async () => {
     files.bodies.set("p.html", blob(PAGE));
     await view("p.html");
-    expect(screen.getByText(en.filePreview.html.isolationLabel)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: en.filePreview.html.code }));
+    expect(screen.getByText(en.conversation.result.passwordHint)).toBeInTheDocument();
+    expect(screen.queryByRole("tab")).toBeNull();
+    const code = screen.getByRole("button", { name: en.filePreview.html.code });
+    expect(code).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(code);
     await tick();
+    expect(code).toHaveAttribute("aria-pressed", "true");
     expect(document.querySelector("iframe")).toBeNull();
+    expect(screen.queryByText(en.conversation.result.passwordHint)).toBeNull();
     expect(document.querySelector('[data-region="result-view"]')).toHaveTextContent("<!doctype html>");
+  });
+
+  it("says nothing about passwords on a page of words, and says it where the page asks for them", async () => {
+    files.bodies.set("q.html", blob("<!doctype html><title>Weather</title><h1>13° on Thursday</h1><p>Dry.</p>"));
+    await view("q.html");
+    expect(document.querySelector("iframe")).not.toBeNull();
+    expect(screen.queryByText(en.conversation.result.passwordHint)).toBeNull();
+    cleanup();
+    files.bodies.set("f.html", blob('<!doctype html><title>Sign in</title><form><input type="password"></form>'));
+    await view("f.html", {}, "de");
+    expect(screen.getByText(de.conversation.result.passwordHint)).toBeInTheDocument();
   });
 
   it("never draws a drawing, and renders Markdown without fetching its pictures", async () => {

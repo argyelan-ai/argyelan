@@ -2,17 +2,18 @@
 
 /**
  * A file the agent made in the chat's own files folder (`/workspace/files`),
- * opened: Preview, Code and Download for a page, a drawing, a picture, a PDF,
- * a Markdown or a text file. It fills the box it is given — a side panel on a
- * PC, the whole screen on a phone — and draws nothing around itself (the
- * caller has the title and the close button).
+ * opened: a page, a drawing, a picture, a PDF, a Markdown or a text file. It
+ * fills the box it is given up to its edges — a side panel on a PC, a sheet on
+ * a phone — and draws no box around itself; one quiet bar at the bottom holds
+ * the file's name, Code and Download (the caller has the tabs and close).
  *
  * The content is untrusted, so the rules of the task previews hold here too:
  *  - A page runs in `SandboxedFrame` (`HtmlPreview`): `sandbox="allow-scripts"`
  *    without `allow-same-origin`, loaded from a signed folder URL of
  *    `routers/chat_result_view.py` that sends the same sandbox as a CSP
- *    header. It cannot read MC's storage or cookies, and MC's own line above
- *    it says never to enter a password there. Opening the result is the tap
+ *    header. It cannot read MC's storage or cookies. When the page may ask for
+ *    typed words (`pageMayAsk`: a field, or a script that could make one),
+ *    MC's own line below it, outside the frame, says not to enter a password. Opening the result is the tap
  *    that starts it (the card's "Open"); a caller that shows the view without
  *    being asked passes `started={false}` and gets the Run button first.
  *  - A drawing (SVG) is shown as its source, never drawn (`SvgPreview`).
@@ -23,15 +24,15 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { useTranslations } from "next-intl";
-import { IconDownload, IconShieldExclamation, IconPlayerPlay } from "@tabler/icons-react";
+import { IconCode, IconDownload, IconPlayerPlay } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { Spinner } from "@/components/foundation/Indicators";
-import { Tabs } from "@/components/foundation/Tabs";
 import { CodeView } from "@/components/task/FilePreview";
 import { SandboxedFrame, buildPreviewDocument } from "@/components/task/HtmlPreview";
 import { SvgPreview, SVG_SOURCE_MAX_BYTES, SVG_HIGHLIGHT_MAX_BYTES } from "@/components/task/SvgPreview";
 import { computerRefusal, downloadPlaceFile, readPlaceFile, resultViewUrl } from "@/lib/chatCore/computer";
-import { PICTURE_TYPES, extensionOf, nameOf, resultKind, type ResultKind } from "@/lib/chatCore/result";
+import { PICTURE_TYPES, extensionOf, nameOf, pageMayAsk, resultKind, type ResultKind } from "@/lib/chatCore/result";
+import { cn } from "@/lib/utils";
 import { Prose } from "./Prose";
 
 const STROKE = 1.75;
@@ -100,13 +101,12 @@ function Centered({ children }: { children: React.ReactNode }) {
   return <div className="flex h-full min-h-40 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-ui-muted-foreground">{children}</div>;
 }
 
-/** MC's own line above a running page: the page can draw a login form, it cannot cover this. */
-function IsolationLine() {
-  const t = useTranslations("filePreview.html");
+/** MC's own line under a page that may ask for typed words: outside the frame, the page cannot cover it. */
+function PasswordLine() {
+  const t = useTranslations("conversation.result");
   return (
-    <p className="flex items-start gap-1.5 text-xs text-ui-muted-foreground">
-      <IconShieldExclamation aria-hidden className="mt-px size-3.5 shrink-0 text-ui-warn" stroke={STROKE} />
-      <span>{t("isolationLabel")}</span>
+    <p data-testid="result-password" className="hairline-t px-4 pt-2 text-xs text-ui-muted-foreground">
+      {t("passwordHint")}
     </p>
   );
 }
@@ -123,9 +123,18 @@ function DownloadButton({ chatId, path }: { chatId: string; path: string }) {
     );
   };
   return (
-    <Button variant="ghost" size="md" onClick={save} aria-busy={state === "busy"} title={t("downloadName", { name: nameOf(path) })}>
+    <Button
+      variant="ghost"
+      size={state === "failed" ? "sm" : "icon-sm"}
+      onClick={save}
+      aria-busy={state === "busy"}
+      aria-label={state === "failed" ? undefined : t("downloadName", { name: nameOf(path) })}
+      title={t("downloadName", { name: nameOf(path) })}
+      data-testid="result-download"
+      className="shrink-0 text-ui-muted-foreground hover:text-ui-foreground"
+    >
       {state === "busy" ? <Spinner className="size-4" /> : <IconDownload aria-hidden stroke={STROKE} />}
-      <span>{state === "failed" ? t("downloadFailed") : t("download")}</span>
+      {state === "failed" ? <span className="text-ui-destructive">{t("downloadFailed")}</span> : null}
     </Button>
   );
 }
@@ -213,32 +222,36 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
       </Centered>
     );
 
-  const page = kind === "html" && view === "preview" && loaded.status === "text";
   const shown = loaded.status === "text" || loaded.status === "blob" || kind === null;
+  const page = kind === "html" && view === "preview" && loaded.status === "text" && running;
+  const asks = useMemo(() => page && loaded.status === "text" && pageMayAsk(loaded.text), [page, loaded]);
+  // Nothing to switch or save when the file cannot be read: only the sentence that says why.
+  const bar = shown || (loaded.status === "trouble" && loaded.trouble !== "gone" && loaded.trouble !== "noAccess");
   return (
-    <div data-region="result-view" className="flex h-full min-h-0 flex-col gap-2">
-      {/* Nothing to switch or save when the file cannot be read: only the sentence that says why. */}
-      {shown || (loaded.status === "trouble" && loaded.trouble !== "gone" && loaded.trouble !== "noAccess") ? (
-        <div className="flex shrink-0 items-center gap-2">
+    <div data-region="result-view" className="flex h-full min-h-0 flex-col">
+      <div className="relative min-h-0 flex-1 overflow-hidden">{body}</div>
+      {asks ? <PasswordLine /> : null}
+      {bar ? (
+        <div data-testid="result-bar" className={cn("flex min-h-12 shrink-0 items-center gap-1 py-1 pr-2 pl-4", !asks && "hairline-t")}>
+          <span data-testid="result-name" title={path} className="min-w-0 flex-1 truncate font-mono text-xs text-ui-muted-foreground">
+            {name}
+          </span>
           {hasCode && shown ? (
-            <Tabs
-              className="min-w-0 flex-1 md:max-w-60"
-              label={tp("viewLabel")}
-              value={view}
-              onValueChange={(v) => setView(v === "code" ? "code" : "preview")}
-              items={[
-                { value: "preview", label: tp("preview") },
-                { value: "code", label: tp("code") },
-              ]}
-            />
-          ) : (
-            <span className="flex-1" />
-          )}
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-pressed={view === "code"}
+              onClick={() => setView(view === "code" ? "preview" : "code")}
+              data-testid="result-code"
+              className={cn("shrink-0 text-ui-muted-foreground hover:text-ui-foreground aria-pressed:bg-ui-muted aria-pressed:text-ui-foreground")}
+            >
+              <IconCode aria-hidden stroke={STROKE} />
+              {tp("code")}
+            </Button>
+          ) : null}
           <DownloadButton chatId={chatId} path={path} />
         </div>
       ) : null}
-      {page ? <IsolationLine /> : null}
-      <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg hairline bg-ui-card">{body}</div>
     </div>
   );
 }

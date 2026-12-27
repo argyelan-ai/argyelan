@@ -147,3 +147,38 @@ export function markdownStill(md: string): PageStill {
   const body = lines.find((l) => !/^(#|[-*_]{3,}|```|\|)/.test(l));
   return { title: null, heading: clean(head?.replace(/^#+\s*/, ""), 80), text: clean(body, 160) };
 }
+
+/** What can ask for typed words: a field, a form, an editable spot. */
+const ASKS = "form, input:not([type=hidden]), textarea, select, [contenteditable]:not([contenteditable=false])";
+/** What can change the page after it is read, or lead to another one: then
+ *  nobody can tell from the source whether a field will come. */
+const MOVES = "script, iframe, frame, object, embed, meta[http-equiv], a[href]:not([href^='#'])";
+
+/**
+ * Whether a page may ask for typed words (where a person could be tempted to
+ * enter a password), read with DOMParser like `pageStill`: nothing runs. A
+ * field or form says yes; so does anything that can build or swap the page
+ * (a script, an inline handler, a frame, a link to another page), because
+ * then it cannot be known. Only a page that is plainly words and pictures
+ * says no.
+ */
+export function pageMayAsk(html: string): boolean {
+  if (typeof DOMParser === "undefined") return true;
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    if (doc.querySelector(ASKS) || doc.querySelector(MOVES)) return true;
+    return Array.from(doc.querySelectorAll("*")).some((el) => Array.from(el.attributes).some((a) => /^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)));
+  } catch {
+    // Unreadable: nobody can say, so the line shows.
+    return true;
+  }
+}
+
+/** The main file of the newest finished turn that made one, or `null`. */
+export function newestResult(turns: readonly { files: readonly FileChange[] }[]): string | null {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const [main] = resultsOf(turns[i].files);
+    if (main) return main;
+  }
+  return null;
+}

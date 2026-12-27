@@ -7,7 +7,7 @@ import { EMPTY, reduce } from "../store";
 import { buildTimeline, type TurnItem } from "../timeline";
 import type { EntryEvent, ToolEvent } from "../types";
 import { FakeServer, turn } from "./fakeServer";
-import { filesPath, markdownStill, newestResults, pageStill, resultKind, resultsOf } from "../result";
+import { filesPath, markdownStill, newestResult, newestResults, pageMayAsk, pageStill, resultKind, resultsOf } from "../result";
 
 const f = (path: string) => ({ path, edits: [] });
 
@@ -120,5 +120,47 @@ describe("a file the agent wrote whole", () => {
     const began = performance.now();
     for (let i = 0; i < 20; i++) lineDiff({ path: "a", oldText: null, newText });
     expect(performance.now() - began).toBeLessThan(400);
+  });
+});
+
+describe("pageMayAsk: whether a page could ask for a password", () => {
+  it("no for words and pictures, yes for a field, a form or an editable spot", () => {
+    expect(pageMayAsk("<!doctype html><title>W</title><style>h1{}</style><h1>13°</h1><p>Dry.</p><img src='a.png'><a href='#top'>up</a>")).toBe(false);
+    expect(pageMayAsk("<form><button>Go</button></form>")).toBe(true);
+    expect(pageMayAsk("<input type='password'>")).toBe(true);
+    expect(pageMayAsk("<input type='hidden'><p>x</p>")).toBe(false);
+    expect(pageMayAsk("<textarea></textarea>")).toBe(true);
+    expect(pageMayAsk("<div contenteditable>x</div>")).toBe(true);
+  });
+
+  it("yes when nobody can tell: a script, a handler, a frame, a link away, a refresh", () => {
+    expect(pageMayAsk("<p>x</p><script src='app.js'></script>")).toBe(true);
+    expect(pageMayAsk("<img src='x' onerror='1'>")).toBe(true);
+    expect(pageMayAsk("<iframe src='a.html'></iframe>")).toBe(true);
+    expect(pageMayAsk("<a href='login.html'>in</a>")).toBe(true);
+    expect(pageMayAsk("<a href='javascript:void 0'>in</a>")).toBe(true);
+    expect(pageMayAsk("<meta http-equiv='refresh' content='0;url=x'>")).toBe(true);
+  });
+
+  it("yes when the page cannot be read at all", () => {
+    const real = globalThis.DOMParser;
+    try {
+      globalThis.DOMParser = class {
+        parseFromString(): Document {
+          throw new Error("broken");
+        }
+      } as unknown as typeof DOMParser;
+      expect(pageMayAsk("<p>x</p>")).toBe(true);
+    } finally {
+      globalThis.DOMParser = real;
+    }
+  });
+});
+
+describe("newestResult: what the head's button opens first", () => {
+  it("the main file of the newest turn that made one", () => {
+    expect(newestResult([])).toBeNull();
+    expect(newestResult([{ files: [f("/workspace/files/a/index.html")] }, { files: [f("/workspace/src/x.ts")] }])).toBe("a/index.html");
+    expect(newestResult([{ files: [f("/workspace/files/a/index.html")] }, { files: [f("/workspace/files/b.md"), f("/workspace/files/b.html")] }])).toBe("b.html");
   });
 });

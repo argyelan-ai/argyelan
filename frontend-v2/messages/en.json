@@ -7314,7 +7314,9 @@
       "githubChange": "Change",
       "turnOff": "Turn off now",
       "turnOffStay": "Files and chat stay",
-      "turningOff": "Turning off …"
+      "turningOff": "Turning off …",
+      "show": "Show this chat's computer",
+      "hide": "Hide this chat's computer"
     },
     "computerFiles": {
       "title": "Files",
@@ -7380,7 +7382,8 @@
       "keyLeft": "Left arrow",
       "keyUp": "Up arrow",
       "keyDown": "Down arrow",
-      "keyRight": "Right arrow"
+      "keyRight": "Right arrow",
+      "asleep": "The computer is asleep. Your next message wakes it."
     },
     "result": {
       "open": "Open",
@@ -7405,7 +7408,10 @@
         "tooLarge": "This file is too large to show here. Download it to open it.",
         "noAccess": "You cannot open this file.",
         "failed": "The file cannot be read right now."
-      }
+      },
+      "passwordHint": "The agent built this page. Don't enter passwords here.",
+      "shownBeside": "open on the right",
+      "shownOpen": "open"
     }
   },
   "errorPage": {
