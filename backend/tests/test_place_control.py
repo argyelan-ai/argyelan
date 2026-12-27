@@ -255,6 +255,17 @@ async def test_two_dones_at_once_and_a_line_that_drops_in_the_middle_say_it_once
     assert await _record(world) is None
 
 
+async def test_a_line_that_drops_during_done_still_gives_back_at_once(world, control):
+    await control.take(world.place, world.chat, ME)
+    world.keeper.hold_done = asyncio.Event()
+    done = asyncio.create_task(control.done(world.place, ME))
+    await asyncio.sleep(0.05)
+    done.cancel()  # the socket that asked went away
+    world.keeper.hold_done.set()
+    await asyncio.sleep(0.05)
+    assert list(world.said.values()) == ["Ich bin fertig im Browser."] and await _record(world) is None
+
+
 async def test_a_message_that_did_not_go_out_goes_again_with_the_same_id(world, control):
     await control.take(world.place, world.chat, ME)
     world.say_fails = 1
