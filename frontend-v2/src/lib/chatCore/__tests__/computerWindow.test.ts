@@ -118,12 +118,13 @@ describe("the head's button on a phone stands for the sheet", () => {
       act(() => openResult("c", "a.html"));
       act(() => openComputer("c", from));
       act(() => openComputer("c", "screen"));
-      act(() => toggleComputer("c", "a.html", { phone: true }));
-      expect(result.current?.tab).toBe(from);
-      act(() => toggleComputer("c", "a.html", { phone: true }));
+      // The newest is another file: the result it showed is kept, not swapped for it.
+      act(() => toggleComputer("c", "b.html", { phone: true }));
+      expect(result.current).toEqual({ tab: from, result: { path: "a.html" } });
+      act(() => toggleComputer("c", "b.html", { phone: true }));
       expect(result.current).toBeNull();
-      act(() => toggleComputer("c", "a.html", { phone: true }));
-      expect(result.current?.tab).toBe(from);
+      act(() => toggleComputer("c", "b.html", { phone: true }));
+      expect(result.current).toEqual({ tab: from, result: { path: "a.html" } });
     });
   }
 
