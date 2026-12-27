@@ -208,6 +208,13 @@ NO_TOKEN_ROUTES: dict[str, NoTokenRoute] = {
     "/api/v1/deliverable-view/{rest:path}": NoTokenRoute(
         "public", "always 404 (path without a file part)", "_view_not_found",
     ),
+    "/api/v1/chat-view/{token}/{file_path:path}": NoTokenRoute(
+        "own_auth", "signed result view link minted for a person who may see the chat", "read_view_token",
+    ),
+    "/api/v1/chat-view": NoTokenRoute("public", "always 404 (path without a token)", "_view_not_found"),
+    "/api/v1/chat-view/{rest:path}": NoTokenRoute(
+        "public", "always 404 (path without a file part)", "_view_not_found",
+    ),
     "/api/v1/approvals/{approval_id}/quick-resolve": NoTokenRoute(
         "own_auth", "single-use signed action link (ADR-110 §8: refused for registered kinds)",
         "peek_action_token",

@@ -30,7 +30,7 @@ REDACTED = "<REDACTED>"
 # majority hits no marker and then costs only a substring scan.
 _MARKERS = (
     "/bot", "token", "ticket", "Bearer", "key=", "apikey", "secret", "/mc/sessions/", "/s/",
-    "/deliverable-view/", "dv1.", "search?",
+    "/deliverable-view/", "dv1.", "/chat-view/", "cv1.", "search?",
 )
 
 _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -64,6 +64,10 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # base64url), wherever it stands — percent-encoded inside another URL's
     # query (after "%2F", so no word boundary), or on its own.
     (re.compile(r"dv1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"), REDACTED),
+    # The same for a chat's result page (routers/chat_result_view.py):
+    # /chat-view/<cv1 token>/<file>.
+    (re.compile(r"(/chat-view/)[^/\s?#\"'<>]+"), rf"\1{REDACTED}"),
+    (re.compile(r"cv1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"), REDACTED),
     # Web search (routers/search.py): what an agent searches for is private
     # and stays out of the logs — MC's own route (`/api/v1/search?q=`, in
     # uvicorn's access log) and the engine call (`/search?q=…&format=json`,
