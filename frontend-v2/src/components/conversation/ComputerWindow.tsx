@@ -20,6 +20,7 @@ export function ComputerWindow({
   running,
   isAdmin,
   items = [],
+  more = false,
 }: {
   chatId: string;
   place: ChatPlace | null;
@@ -27,6 +28,8 @@ export function ComputerWindow({
   running: boolean;
   isAdmin: boolean;
   items?: TimelineItem[];
+  /** Older entries of the conversation are not loaded. */
+  more?: boolean;
 }) {
   const t = useTranslations("conversation");
   const ts = useTranslations("conversation.screen");
@@ -70,7 +73,7 @@ export function ComputerWindow({
       >
         <TabPanel value="screen" className="flex flex-col gap-4">
           <div className={phone ? "-mx-5" : undefined}>
-            <ScreenView chatId={chatId} active={win.tab === "screen"} running={running} edge={phone} />
+            <ScreenView chatId={chatId} active={win.tab === "screen"} running={running} edge={phone} mayRestart={isAdmin} />
           </div>
           <ComputerPage chatId={chatId} place={place} isAdmin={isAdmin} />
         </TabPanel>
@@ -78,7 +81,7 @@ export function ComputerWindow({
           <ChatFilesPage chatId={chatId} files={files} reload={files.reload} />
         </TabPanel>
         <TabPanel value="console" className="flex flex-col gap-4">
-          <ConsoleView items={items} active={win.tab === "console"} />
+          <ConsoleView items={items} active={win.tab === "console"} more={more} />
         </TabPanel>
       </Tabs>
     </Dialog>

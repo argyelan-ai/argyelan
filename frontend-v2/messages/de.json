@@ -7323,6 +7323,7 @@
     "console": {
       "empty": "Noch keine Befehle.",
       "cut": "Ältere Befehle stehen im Gespräch.",
+      "part": "Hier stehen nur die Befehle aus dem geladenen Teil des Gesprächs.",
       "exitCode": "Exit-Code {code}",
       "showAll": "Alle {count} Zeilen anzeigen"
     },
@@ -7336,6 +7337,7 @@
       "watch": "Computer ansehen",
       "off": "Der Bildschirm ist aus. Er erscheint hier, sobald der Agent eine Seite öffnet.",
       "failed": "Der Bildschirm konnte nicht angezeigt werden.",
+      "failedStart": "Der Bildschirm funktioniert nicht. Schalte den Computer aus und wieder ein.",
       "connecting": "Verbindung wird aufgebaut …",
       "lost": "Verbindung getrennt. Es wird von selbst neu versucht.",
       "closed": "Der Computer dieses Chats kann nicht angezeigt werden.",

@@ -7323,6 +7323,7 @@
     "console": {
       "empty": "No commands yet.",
       "cut": "Older commands are in the conversation.",
+      "part": "Only commands from the loaded part of the conversation are shown here.",
       "exitCode": "Exit code {code}",
       "showAll": "Show all {count} lines"
     },
@@ -7336,6 +7337,7 @@
       "watch": "Watch the computer",
       "off": "The screen is off. It appears here as soon as the agent opens a page.",
       "failed": "The screen could not be shown.",
+      "failedStart": "The screen is not working. Turn the computer off and on again.",
       "connecting": "Connecting …",
       "lost": "Connection lost. Trying again by itself.",
       "closed": "This chat's computer cannot be shown.",

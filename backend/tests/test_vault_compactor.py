@@ -78,3 +78,34 @@ async def test_envelope_missing_target_skipped(compactor, tmp_path, caplog):
     # Envelope should remain (logged but not consumed) OR be moved to _rejected — either is acceptable
     # The important thing: no canonical was written
     assert not (tmp_path / "global").exists()
+
+
+def test_watcher_takes_only_finished_envelopes(compactor, tmp_path, monkeypatch):
+    """The writer creates ``x.tmp`` and renames it: the draft is not an envelope."""
+    from watchdog.events import FileCreatedEvent, FileMovedEvent
+
+    from app.services import vault_compactor as module
+
+    taken = []
+
+    class Future:
+        def add_done_callback(self, _callback):
+            pass
+
+    def schedule(coroutine, _loop):
+        taken.append(coroutine.cr_frame.f_locals["env_path"].name)
+        coroutine.close()
+        return Future()
+
+    class Loop:
+        def is_closed(self):
+            return False
+
+    compactor._loop = Loop()
+    monkeypatch.setattr(module.asyncio, "run_coroutine_threadsafe", schedule)
+    handler = module._InboxHandler(compactor)
+    draft, done = str(tmp_path / "_inbox" / "x.tmp"), str(tmp_path / "_inbox" / "x.md")
+    handler.on_created(FileCreatedEvent(draft))
+    assert taken == []
+    handler.on_moved(FileMovedEvent(draft, done))
+    assert taken == ["x.md"]

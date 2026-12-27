@@ -58,6 +58,8 @@ interface Placed {
   running?: boolean;
   /** The picture reaches the edges of a phone's sheet: the text keeps the sheet's inset. */
   edge?: boolean;
+  /** This person may turn the computer off and on: only then is that the advice. */
+  mayRestart?: boolean;
 }
 
 interface ScreenSurfaceProps {
@@ -73,7 +75,7 @@ interface ScreenSurfaceProps {
 const insideScreenInput = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest('[data-testid="screen-input"]');
 
-function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge }: ScreenSurfaceProps & Placed) {
+function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart }: ScreenSurfaceProps & Placed) {
   const t = useTranslations("conversation.screen");
   const [fullscreen, setFullscreen] = useState(false);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -191,7 +193,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   let status: string;
   if (connection === "lost") status = interactive && control === "you" ? t("lostYou") : t("lost");
   else if (phase === "off") status = t("off");
-  else if (phase === "failed") status = t("failed");
+  else if (phase === "failed") status = t(mayRestart ? failedText(state?.reason) : "failed");
   else if (connection === "closed") status = t("closed"); // for good: no picture may look live
   else if (interactive && control === "you") status = t("you");
   else if (interactive && control === "other") status = t("other");
@@ -345,6 +347,23 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
 function LiveScreen({ chatId, active, ...placed }: { chatId: string; active: boolean } & Placed) {
   const screen = useScreen(chatId, active);
   return <ScreenSurface {...screen} {...placed} />;
+}
+
+/** What a person can do about a screen that failed; codes from the computer's own keeper. */
+function failedText(reason: string | null | undefined): "refusedDoorTaken" | "failedStart" | "failed" {
+  switch (reason) {
+    case "door_taken":
+    case "display_taken":
+    case "display_open":
+      return "refusedDoorTaken";
+    case "display_failed":
+    case "browser_cannot_start":
+    case "browser_not_answering":
+    case "browser_keeps_ending":
+      return "failedStart";
+    default:
+      return "failed";
+  }
 }
 
 export function ScreenView(props: ScreenViewProps) {
