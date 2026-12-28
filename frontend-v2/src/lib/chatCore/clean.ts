@@ -155,7 +155,7 @@ const levelsOf = (options: unknown) => {
   const row = objects(options).find((o) => o.category === "thought_level");
   return objects(row?.choices).flatMap((c) => (str(c.value) ? [{ value: c.value as string, name: str(c.name) ?? (c.value as string) }] : []));
 };
-const QUEUE_STATE = ["accepted", "queued", "starting", "handed_over", "steering", "lost"] as const satisfies readonly QueuedMessage["state"][];
+const QUEUE_STATE = ["accepted", "queued", "starting", "handed_over", "held", "steering", "lost"] as const satisfies readonly QueuedMessage["state"][];
 const PLACE_STATE = ["new", "starting", "on", "paused", "off", "failed", "disabled", "gone"] as const satisfies readonly ChatPlace["state"][];
 
 const place = (v: unknown): ChatPlace | null => {

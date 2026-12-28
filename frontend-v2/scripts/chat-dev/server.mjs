@@ -72,7 +72,7 @@ class Chat {
       canStop: untouched ? "unknown" : working,
       turn: { status: untouched ? "unknown" : turns.length ? "running" : "idle" },
       background: { running: this.helpers.length, steps: this.helpers },
-      queue: this.queue.map((id) => ({ messageId: id, origin: "operator", state: ["lost", "accepted", "steering"].includes(this.sent.get(id).state) ? this.sent.get(id).state : this.turn ? "queued" : "starting", ...(this.sent.get(id).state === "lost" ? { reason: this.sent.get(id).reason } : {}), ...preview(this.sent.get(id).text), attachments: this.sent.get(id).attachments })),
+      queue: this.queue.map((id) => ({ messageId: id, origin: "operator", state: ["lost", "accepted", "held", "steering"].includes(this.sent.get(id).state) ? this.sent.get(id).state : this.turn ? "queued" : "starting", ...(this.sent.get(id).state === "lost" ? { reason: this.sent.get(id).reason } : {}), ...preview(this.sent.get(id).text), attachments: this.sent.get(id).attachments })),
       ...this.known,
       rev: this.stateRev,
     };
@@ -638,8 +638,8 @@ function recordedResult(id, name = "31-what-tools-say-about-themselves") {
 }
 
 /** Messages sent while the agent works, at each of their moments (lang-de-ok: German sample chats). */
-function steering(id, moment) {
-  const c = add(id, "Fünf Dateien"); // lang-de-ok
+function steering(id, moment, en = false) {
+  const c = add(id, en ? "Five files" : "Fünf Dateien"); // lang-de-ok
   const now = Date.now();
   const start = now - (moment === "done" ? 900_000 : 70_000);
   const turn = "s1";
@@ -647,15 +647,28 @@ function steering(id, moment) {
   const at = (secs) => ({ ts: stamp(start + secs * 1000), turn });
   const begun = { kind: "turn", status: "running", trigger: "message", message: "s1" };
   c.put("turn:s1", begun, at(0));
-  c.put("msg:s1", userMessage("s1", "Lege f1 bis f5 an, jede Datei mit der Farbe Rot.", []), { ts: stamp(start + 1), turn }); // lang-de-ok
-  c.put("s1:t1", think("Fünf Dateien, eine nach der anderen. Ich beginne mit f1."), at(3)); // lang-de-ok
+  c.put("msg:s1", userMessage("s1", en ? "Make f1 to f5, each file with the colour red." : "Lege f1 bis f5 an, jede Datei mit der Farbe Rot.", []), { ts: stamp(start + 1), turn }); // lang-de-ok
+  c.put("s1:t1", think(en ? "Five files, one after the other. I begin with f1." : "Fünf Dateien, eine nach der anderen. Ich beginne mit f1."), at(3)); // lang-de-ok
   c.put("s1:f1", ok(1, "rot"), at(9));
-  const said = "Nimm lieber Blau."; // lang-de-ok
+  const said = en ? "Use blue instead." : "Nimm lieber Blau."; // lang-de-ok
   // A turn of its own that never moves: the state stays as it is for the picture.
   c.turn = { id: turn, stopped: false, answers: new Map(), open: new Set(), steers: [] };
   if (moment === "sending") {
     c.sent.set("s2", { text: said, attachments: [], state: "steering", attempt: 1, reason: null });
     c.queue.push("s2");
+  } else if (moment === "held" || moment === "held2") {
+    // The agent thinks: Argyelan keeps the message until that step ends.
+    c.put("s1:t2", think(en ? "f1 is done. Next f2, red again." : "f1 steht. Als Nächstes f2, wieder mit Rot."), at(14)); // lang-de-ok
+    c.sent.set("s2", { text: said, attachments: [], state: "held", attempt: 1, reason: null });
+    c.queue.push("s2");
+    if (moment === "held2") {
+      c.sent.set("s3", { text: en ? "And f5 green, please." : "Und f5 bitte grün.", attachments: [], state: "held", attempt: 1, reason: null }); // lang-de-ok
+      c.queue.push("s3");
+    }
+  } else if (moment === "command") {
+    // A command runs: the program reads the message at once, there is nothing to hold.
+    c.put("s1:c", tool("execute", "$ npm test", { name: "bash", input: { command: "npm test" } }), at(10));
+    c.put("msg:s2", { ...userMessage("s2", said, []), steered: true }, at(12));
   } else if (moment === "waits" || moment === "cannot") {
     c.sent.set("s2", { text: "Wenn du fertig bist, fasse kurz zusammen, was du gemacht hast.", attachments: [], state: "queued", attempt: 1, reason: null }); // lang-de-ok
     c.queue.push("s2");
@@ -760,7 +773,8 @@ function reset() {
   resultLong("result-long");
   recordedResult("rec-result");
   projectChat("project", "website");
-  for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question", "background", "unanswered"]) steering(`steer-${moment}`, moment);
+  for (const moment of ["sending", "arrived", "read", "done", "waits", "cannot", "question", "background", "unanswered", "held", "held2", "command"]) steering(`steer-${moment}`, moment);
+  steering("steer-held-en", "held", true);
   resultFromCommands("result-cmd");
   resultMany("result-many");
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
@@ -1308,7 +1322,7 @@ const dev = {
   /** Whose server this is: `check.mjs` asks before it touches anything. */
   token: () => ({ token: arg("--token", null), real: false }),
   reset: () => {
-    Object.assign(trouble, { down: false, faults: [], delay: 0, stopFails: false, slowStop: false, opening: false, doubt: false, full: false, github: "ok" });
+    Object.assign(trouble, { down: false, faults: [], delay: 0, stopFails: false, slowStop: false, opening: false, doubt: false, late: false, full: false, github: "ok" });
     Object.assign(speech, SPEECH_START, { calls: [] });
     reset();
   },
@@ -1333,6 +1347,8 @@ const dev = {
   delay: ({ ms }) => void (trouble.delay = ms),
   /** {match, times, status, reason} refuses; {match, dropAnswer} does the work and cuts the answer. */
   doubt: ({ on }) => void (trouble.doubt = on),
+  /** A held message is read in the very moment it is taken back. */
+  late: ({ on = true }) => void (trouble.late = on),
   fault: (f) => void trouble.faults.push({ times: 1, ...f }),
   put: ({ chat, key, event, turn, ts }) => {
     chats.get(chat).put(key, event, { turn, ts });
@@ -1455,12 +1471,30 @@ function take(chat, { messageId, text, attachments, deliver }) {
 }
 
 /** As the program does it: it says at once that it has the message; the agent
- *  reads it at its next step. Was the turn over meanwhile, it starts a new one. */
+ *  reads it at its next step. Was the turn over meanwhile, it starts a new one.
+ *  While the agent thinks or writes, Argyelan holds it until that step ends
+ *  (`held`, it can still be taken back); while a command runs it goes at once. */
 function steer(chat, messageId) {
   const sent = chat.sent.get(messageId);
   const turn = chat.turn;
-  sent.state = "steering";
+  const commandRuns = [...chat.entries.values()].some((e) => e.turn === turn.id && e.event.kind === "tool" && e.event.status === "running");
+  sent.state = commandRuns ? "steering" : "held";
   chat.setState();
+  if (!commandRuns) {
+    setTimeout(() => {
+      if (sent.state !== "held") return;
+      sent.state = "steering";
+      chat.setState();
+      handOver(chat, messageId, turn);
+    }, trouble.holdMs ?? 6000);
+    return { messageId, duplicate: false, delivery: { state: "held", attempt: sent.attempt } };
+  }
+  handOver(chat, messageId, turn);
+  return { messageId, duplicate: false, delivery: { state: "steering", attempt: sent.attempt } };
+}
+
+function handOver(chat, messageId, turn) {
+  const sent = chat.sent.get(messageId);
   setTimeout(() => {
     if (sent.state !== "steering") return;
     if (chat.turn !== turn || turn.stopped) {
@@ -1475,7 +1509,6 @@ function steer(chat, messageId) {
     chat.put(`msg:${messageId}`, { ...userMessage(messageId, sent.text, sent.attachments), steered: true }, { turn: turn.id });
     chat.setState();
   }, trouble.steerMs ?? 700);
-  return { messageId, duplicate: false, delivery: { state: "steering", attempt: sent.attempt } };
 }
 
 /** What became of a message. While the agent is away nobody can say; that it
@@ -1494,7 +1527,13 @@ function outcome(chat, id) {
  *  withdrawn from now on. */
 function withdraw(chat, id) {
   const sent = chat.sent.get(id);
-  if (sent && !["queued", "accepted", "lost", "withdrawn"].includes(sent.state)) return [409, { reason: "already_running" }];
+  // `late`: the agent's step ended in the same moment; it read the message first.
+  if (sent?.state === "held" && trouble.late) {
+    sent.state = "steering";
+    handOver(chat, id, chat.turn);
+    return [409, { reason: "already_running" }];
+  }
+  if (sent && !["queued", "accepted", "held", "lost", "withdrawn"].includes(sent.state)) return [409, { reason: "already_running" }];
   if (sent && trouble.doubt) return [409, { reason: "outcome_unknown", messageId: id, text: sent.text, attachments: sent.attachments }];
   // Never seen: withdrawn for good all the same, and nobody here knows whose it is.
   if (!sent) chat.sent.set(id, { text: "", attachments: [], state: "withdrawn", origin: null });

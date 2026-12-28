@@ -251,6 +251,14 @@ export const SentMessage = memo(function SentMessage({ item, forProject = false,
         {may && named ? <LineButton disabled={taking} onClick={takeBack}>{t("message.takeBack")}</LineButton> : null}
       </>
     );
+  // Kept for the work that runs: until the agent's next step it is still ours.
+  else if (status.kind === "held")
+    line = (
+      <>
+        <span><IconClock aria-hidden className="mr-1.5 inline size-3.5 align-[-0.2em]" stroke={STROKE} />{t("message.heldStep")}</span>
+        {may && named ? <LineButton disabled={taking} onClick={takeBack}>{t("message.takeBack")}</LineButton> : null}
+      </>
+    );
   // Into the work that runs: there is nothing to take back any more.
   else if (status.kind === "steering") line = <span className="flex items-center gap-1.5"><Spinner className="size-3" /> {t("message.steering")}</span>;
   else if (status.kind === "steered") line = <span><IconCheck aria-hidden className="mr-1.5 inline size-3.5 align-[-0.2em]" stroke={STROKE} />{t(status.read ? "message.steered" : "message.steeredNext")}</span>;
@@ -311,7 +319,7 @@ export const SentMessage = memo(function SentMessage({ item, forProject = false,
     if (agentHas && !ignoresTap(e)) setActionsOpen((wasOpen) => !wasOpen);
   };
   const arrived = status.kind === "steered" && !retrying;
-  const tone = status.kind === "lost" ? (status.stopped || resent || seen ? "pale" : "failed") : status.kind === "queued" || status.kind === "steering" ? "pale" : undefined;
+  const tone = status.kind === "lost" ? (status.stopped || resent || seen ? "pale" : "failed") : status.kind === "queued" || status.kind === "held" || status.kind === "steering" ? "pale" : undefined;
   return (
     <article data-message={item.messageId ?? item.key} data-phase={status.kind} className={ARTICLE}>
       {/* The same frame before and after the agent has it: another one would load its pictures again. */}
