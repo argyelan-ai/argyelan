@@ -206,6 +206,12 @@ const Row = memo(function Row({
             </span>
           ) : step ? (
             <ChatLiveLine line={step} />
+          ) : entry.project ? (
+            // One line: what does not fit beside the project wraps out of sight, whole.
+            <span className="mt-px flex h-lh flex-wrap overflow-hidden text-xs text-ui-muted-foreground" data-testid="chat-row-meta">
+              <span className="max-w-full truncate">{entry.project}</span>
+              {meta ? <span className="whitespace-pre">{` · ${meta}`}</span> : null}
+            </span>
           ) : meta ? (
             <span className="mt-px truncate text-xs text-ui-muted-foreground" data-testid="chat-row-meta">
               {meta}

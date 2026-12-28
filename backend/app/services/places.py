@@ -62,7 +62,7 @@ REQUEST_WAIT_S = 30.0
 DISK_LOG_S = 10 * 60
 HOLDS = ("starting", "on", "paused")
 #: What of a place's row its chat's view shows (``chat_core/read``).
-SEEN = frozenset({"state", "github", "renewed_at"})
+SEEN = frozenset({"state", "github", "renewed_at", "repo_id", "project_branch", "copy_state", "copy_reason", "base_at"})
 READY_TRIES = 2
 READY_WAIT_S = 30.0
 TURN_END_WAIT_S = 300.0
@@ -286,7 +286,8 @@ class PlaceManager:
                  monotonic: Callable[[], float] = time.monotonic, sleep=asyncio.sleep,
                  enabled: Callable[[], bool] = lambda: settings.places_per_chat,
                  prefix: str = PREFIX, label: str = "mc.place", extra_labels: tuple[str, ...] = (),
-                 sockets_volume: str = "mc-place-sockets", installer: dict[str, Any] | None = None) -> None:
+                 sockets_volume: str = "mc-place-sockets", installer: dict[str, Any] | None = None,
+                 bases: Any = None) -> None:
         if redis is None:
             from app.redis_client import get_redis as redis
         self._sessions, self._locks, self._root, self._keys = sessions, locks, root, keys_root
@@ -299,6 +300,10 @@ class PlaceManager:
 
         #: ``mc install`` (``place_install``); ``installer`` = its test seams
         self.installs = Installer(self, **(installer or {}))
+        from app.services.project_copy import ProjectCopies
+
+        #: The copy of a chat's GitHub project (ADR-124); ``bases`` = its test seam
+        self.projects = ProjectCopies(self, bases=bases)
 
     def name(self, place_id: uuid.UUID) -> str:
         return f"{self._prefix}{place_id}"
@@ -600,13 +605,25 @@ class PlaceManager:
 
     # -- folders and key ---------------------------------------------------
 
-    async def _prepare(self, s: AsyncSession, row: ChatPlace) -> None:
+    def make_folders(self, place_id: uuid.UUID) -> None:
         self._root.mkdir(parents=True, exist_ok=True)
-        _real_dir(self.folder(row.id))
+        _real_dir(self.folder(place_id))
         for sub in ("work", "omp", "files"):
-            _real_dir(self.folder(row.id) / sub)
+            _real_dir(self.folder(place_id) / sub)
+
+    async def _prepare(self, s: AsyncSession, row: ChatPlace) -> None:
+        from app.services import project_copy
+
+        self.make_folders(row.id)
+        if self._waits_for_project(row) is not None:
+            raise _Fail("project_missing")  # never a start with an empty folder instead
+        if row.project_branch is None and project_copy.works_in_the_folder(row):
+            try:  # its container would not start without
+                project_copy.own_folder(self.folder(row.id) / "work")
+            except OSError:
+                raise _Fail("folder_not_real") from None
         key = self.key_file(row.id)
-        if not row.github:
+        if not row.github or row.project_branch is not None:  # a project's chat never holds the key (ADR-124)
             _remove_tree(key.parent)
             return
         from app.services.secrets_helper import get_secret_plaintext_by_key
@@ -627,14 +644,28 @@ class PlaceManager:
             except PermissionError:
                 pass
 
+    def _waits_for_project(self, row: ChatPlace) -> str | None:
+        try:
+            return self.projects.waits_for(row)
+        except OSError:
+            raise _Fail("folder_not_real") from None
+
+    async def _off_for_project(self, place_id: uuid.UUID) -> None:
+        """Under its lock: off until its project's copy is there."""
+        if await self._stop(place_id):
+            await self._set(place_id, state="off")
+            logger.info("place_off place=%s why=project_missing", place_id)
+
     async def _environment(self, s: AsyncSession, row: ChatPlace, model_id: str) -> dict[str, str]:
+        from app.services import project_copy
         from app.models.chat_record import Chat
         from app.models.runtime import Runtime
         from app.services.sealed_places import journal_environment
 
         chat = (await s.exec(select(Chat).where(Chat.place_id == row.id))).first()
         runtime = await s.get(Runtime, chat.runtime_id)
-        return place_env(model_id, {**await _runtime_values(s, runtime), **journal_environment()})
+        return place_env(model_id, {**await _runtime_values(s, runtime), **journal_environment()},
+                         project=project_copy.works_in_the_folder(row))
 
     # -- operations -------------------------------------------------------
 
@@ -746,6 +777,10 @@ class PlaceManager:
                     if unpaused:
                         await self._heard(place_id)  # frozen was no silence
                     return Outcome("ready")
+            if (missing := self._waits_for_project(row)) is not None:
+                if row.state != "off":  # nothing runs there: neither "on" nor "failed" would be so
+                    await self._off_for_project(place_id)
+                return Outcome("waiting", missing)
             if row.state != "starting":  # also one that ended by itself: a start like any other
                 problem = await self._start_disk_problem(place_id)
                 if problem is not None:
@@ -978,6 +1013,9 @@ class PlaceManager:
             if github is not None:
                 await self._switch_github(place_id, github)
             if row.state in ("on", "paused", "starting"):
+                if (missing := self._waits_for_project(row)) is not None:
+                    await self._off_for_project(place_id)
+                    return Outcome("waiting", missing)
                 return await self._start_locked(place_id, row.state)
         except docker_gateway.DockerDeferred:
             await self._set(place_id, state=row.state)
@@ -990,13 +1028,16 @@ class PlaceManager:
     async def set_github(self, place_id: uuid.UUID, on: bool, *, wait: bool = True) -> Outcome:
         """The switch (§5, D4): changing it renews the place at once. The same
         value changes nothing: no renewal, no container removed (programs in
-        it would go for nothing)."""
+        it would go for nothing). Never on in a chat with a project
+        (``refused``/``project``, ADR-124): MC sends what it made, after a check."""
         async with self._locks.place(place_id, wait=wait) as got:
             if not got:
                 return Outcome("refused", "locked")
             row = await self._row(place_id)
             if row is None:
                 return Outcome("gone")
+            if on and row.project_branch is not None:
+                return Outcome("refused", "project")
             if row.github == on:
                 return Outcome("disabled" if not self._enabled() else "done")
             if not self._enabled():
@@ -1040,6 +1081,8 @@ class PlaceManager:
             except _Fail as exc:
                 return Outcome("refused", exc.reason)
             _remove_tree(self.folder(place_id) / "omp")
+            for part in self.folder(place_id).glob("project-part-*"):  # a copy that broke off
+                await asyncio.to_thread(_remove_tree, part)
             _remove_tree(self.key_file(place_id).parent)
             pictures = chat_media._agent_dir(str(place_id))  # the place's own key (chat_media.context_for)
             if pictures is not None:
@@ -1261,7 +1304,7 @@ class PlaceManager:
     async def run_forever(self, interval: float) -> None:  # pragma: no cover - worker loop
         while True:
             for step in (self.reconcile, self.quiet_tick, self.hand_over_waiting, self.settle_chats,
-                         self.follow_switches):
+                         self.follow_switches, self.projects.round):
                 try:
                     await step()
                 except Exception:  # noqa: BLE001 — one bad round never ends the loop

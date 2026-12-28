@@ -136,4 +136,15 @@ describe("api.chat", () => {
   it("streamUrl builds the SSE endpoint", () => {
     expect(api.chat.streamUrl("a1")).toContain("/api/v1/agents/a1/chat/stream");
   });
+
+  it("createChat asks for a project only when there is one", async () => {
+    fetchSpy.mockImplementation(async () => new Response(JSON.stringify({ id: "c" }), { status: 201, headers: { "Content-Type": "application/json" } }));
+    await api.chatRecord.createChat("a1", { core: true, id: "i", project: { id: "p1", branch: "main" } });
+    await api.chatRecord.createChat("a1", { core: true, id: "i", project: null });
+    await api.chatRecord.createChat("a1", { core: true });
+    const bodies = (fetchSpy.mock.calls as unknown[][]).map((call) => JSON.parse((call[1] as RequestInit).body as string));
+    expect(bodies[0]).toEqual({ agentId: "a1", core: true, id: "i", project: { id: "p1", branch: "main" } });
+    expect(bodies[1]).toEqual({ agentId: "a1", core: true, id: "i" });
+    expect(bodies[2]).toEqual({ agentId: "a1", core: true });
+  });
 });

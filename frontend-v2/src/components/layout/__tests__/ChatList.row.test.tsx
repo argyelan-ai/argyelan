@@ -90,6 +90,22 @@ describe("chat list row", () => {
     expect(within(row).queryByTestId("chat-row-working")).toBeNull();
   });
 
+  it("a chat on a project leads its second line with the project; one without is as before", async () => {
+    sections.value = {
+      waiting: [],
+      today: [
+        entry("chat:c8", "Faster picture", "idle", { chatId: "c8", model: "org/DeepSeek-V4.1-Flash", harnessLabel: "omp", boxName: "Box A", project: "website" }),
+        entry("chat:c9", "Export as CSV", "idle", { chatId: "c9", model: "org/DeepSeek-V4.1-Flash", harnessLabel: "omp", boxName: "Box A", project: null }),
+      ],
+      earlier: [], loaded: true, waitingCount: 0,
+    };
+    api.live = { chats: [] };
+    wrap();
+    await flush();
+    expect(within(rowOf("chat:c8")).getByTestId("chat-row-meta")).toHaveTextContent("website · omp · DeepSeek V4.1 Flash · Box A");
+    expect(within(rowOf("chat:c9")).getByTestId("chat-row-meta")).toHaveTextContent(/^omp · DeepSeek V4.1 Flash · Box A$/);
+  });
+
   it("an unknown model keeps a neutral tile", async () => {
     sections.value = { waiting: [], today: [entry("chat:c9", "X", "idle", { chatId: "c9", model: "own-model" })], earlier: [], loaded: true, waitingCount: 0 };
     api.live = { chats: [] };

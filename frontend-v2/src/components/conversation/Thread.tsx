@@ -57,8 +57,16 @@ const HIDDEN = new Set(["sending", "unconfirmed", "failed", "accepted", "unretur
 
 const Centered = ({ children }: { children: React.ReactNode }) => <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-center text-sm text-ui-muted-foreground">{children}</div>;
 
+/** What a chat on a project says in its thread. */
+export interface ThreadProject {
+  /** Where its files come from: under the first message, or alone in a new chat. */
+  note: React.ReactNode;
+  /** No copy yet: what was sent waits for it. */
+  waits: boolean;
+}
+
 /** Drawn again for the chat, not for every letter typed into the field. */
-export const Thread = memo(function Thread({ session, chat, quiet, screen }: { session: ChatSession; chat: ChatSnapshot; quiet: number | null; screen?: React.ReactNode }) {
+export const Thread = memo(function Thread({ session, chat, quiet, screen, project }: { session: ChatSession; chat: ChatSnapshot; quiet: number | null; screen?: React.ReactNode; project?: ThreadProject | null }) {
   const t = useTranslations("conversation");
   const { store, timeline, outbox } = chat;
   // On the way back into the field: this device's own bubble says so.
@@ -149,9 +157,9 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen }: { s
       <Loading label={t("loading")} />
     );
   else if (!isForThisView(store.state)) body = <Centered><p>{t("notHere")}</p><OtherViewLink /></Centered>;
-  else if (!items.length) body = <p className="flex min-h-[50vh] items-center justify-center text-center text-2xl font-semibold tracking-tight md:min-h-0 md:pt-20">{t("empty")}</p>;
-  else
-    body = items.map((item) => {
+  else if (!items.length) body = <><p className="flex min-h-[50vh] items-center justify-center text-center text-2xl font-semibold tracking-tight md:min-h-0 md:pt-20">{t("empty")}</p>{project?.note}</>;
+  else {
+    const rows = items.map((item) => {
       if (!("type" in item)) return <Guard key={item.messageId} of={item} instead={part}><LocalMessage item={item} onRetry={item.phase === "unreturned" || item.phase === "doubtful" ? session.returnAgain : session.retryLocal} onDiscard={session.discard} onEdit={session.edit} onDismiss={session.dismiss} /></Guard>;
       if (item.type === "turn") {
         const mine = away && (item.steps.some((s) => s.key === away.firstKey) || item.answers.some((a) => a.key === away.firstKey));
@@ -164,8 +172,12 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen }: { s
       if (item.type === "note") return <Fragment key={item.key}>{divider}<Guard of={item} instead={part}>{"code" in item.note && item.note.code === "no_record" ? <Foreign origin="none" text={item.note.text} /> : item.note.kind === "message" ? <Foreign origin={item.note.origin} text={item.note.text} cut={item.waits?.cut} waits={item.waits?.state} differs={item.note.differs} withdrawn={item.note.withdrawn}><TakeBack item={item} onTakeBack={session.retract} /></Foreign> : <p className="text-sm text-ui-muted-foreground wrap-anywhere"><NoteText note={item.note} /></p>}</Guard></Fragment>;
       // A key of its own, not the place in a list: what is loaded above must not
       // make every message below anew.
-      return <Fragment key={item.messageId ?? item.key}>{divider}<Guard of={item} instead={part}><SentMessage item={item} kept={!!item.messageId && chat.kept.has(item.messageId)} resent={chat.resent.has(item.key)} retrying={!!item.messageId && chat.retrying.has(item.messageId)} onRetry={session.tryAgain} onTakeBack={session.retract} onPlanOff={session.planOff} /></Guard></Fragment>;
+      return <Fragment key={item.messageId ?? item.key}>{divider}<Guard of={item} instead={part}><SentMessage item={item} forProject={project?.waits} kept={!!item.messageId && chat.kept.has(item.messageId)} resent={chat.resent.has(item.key)} retrying={!!item.messageId && chat.retrying.has(item.messageId)} onRetry={session.tryAgain} onTakeBack={session.retract} onPlanOff={session.planOff} /></Guard></Fragment>;
     });
+    // Only once the beginning is loaded: further down it would stand anywhere.
+    if (project?.note && !store.from) rows.splice(items.findIndex((i) => !("type" in i) || i.type === "message") + 1, 0, <Fragment key="project">{project.note}</Fragment>);
+    body = rows;
+  }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

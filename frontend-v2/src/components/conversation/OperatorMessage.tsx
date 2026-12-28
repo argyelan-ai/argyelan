@@ -217,7 +217,7 @@ export const LocalMessage = memo(function LocalMessage({ item, onRetry, onDiscar
   );
 });
 
-export const SentMessage = memo(function SentMessage({ item, kept, resent, retrying, onRetry, onTakeBack, onPlanOff }: { item: MessageItem; onPlanOff: () => Promise<boolean>; kept: boolean; /** Its words went out once more, as a new message. */ resent: boolean; retrying: boolean; onRetry: (item: MessageItem) => void; onTakeBack: (id: string, to?: "field" | "bin") => Promise<unknown> }) {
+export const SentMessage = memo(function SentMessage({ item, forProject = false, kept, resent, retrying, onRetry, onTakeBack, onPlanOff }: { item: MessageItem; /** It waits for the copy of the chat's project. */ forProject?: boolean; onPlanOff: () => Promise<boolean>; kept: boolean; /** Its words went out once more, as a new message. */ resent: boolean; retrying: boolean; onRetry: (item: MessageItem) => void; onTakeBack: (id: string, to?: "field" | "bin") => Promise<unknown> }) {
   const t = useTranslations("conversation");
   const { status } = item;
   const may = useContext(MayWrite);
@@ -236,6 +236,13 @@ export const SentMessage = memo(function SentMessage({ item, kept, resent, retry
   const takeBack = () => back("field");
   let line: React.ReactNode = null;
   if (retrying) line = <Sending />;
+  else if (forProject && (status.kind === "queued" || status.kind === "starting" || status.kind === "accepted"))
+    line = (
+      <>
+        <span className="flex items-center gap-1.5"><IconClock aria-hidden className="size-3.5" stroke={STROKE} />{t("message.forProject")}</span>
+        {may && named ? <LineButton disabled={taking} onClick={takeBack}>{t("message.takeBack")}</LineButton> : null}
+      </>
+    );
   else if (status.kind === "queued")
     line = (
       <>

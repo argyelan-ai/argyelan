@@ -195,6 +195,7 @@ async def state_of(session: AsyncSession, chat: Chat, user: Any = None) -> dict[
     from app.services import chat_messages
     from app.services.chat_core.title import title_of
     from app.services.chat_place import may_command, place_view
+    from app.services.project_copy import project_view
 
     facts = chat.state and {**chat.state, "requests": await _still_open(session, chat.id, chat.state["requests"])}
     queue = await chat_messages.waiting(session, chat.id, chat.state["queue"] if chat.state else [])
@@ -225,6 +226,8 @@ async def state_of(session: AsyncSession, chat: Chat, user: Any = None) -> dict[
                  "canSend": await may_command(session, user, chat), "paused": home.paused(chat)}
     if chat.place_id is not None:  # a chat with a place of its own (ADR-121): only then
         doc["place"] = await place_view(session, chat)
+        if (project := await project_view(session, chat)) is not None:  # only a chat that has one (ADR-124)
+            doc["project"] = project
     return doc
 
 

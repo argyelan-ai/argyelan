@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { IconChevronLeft, IconWifi, IconWifiOff, IconX } from "@tabler/icons-react";
+import { IconChevronLeft, IconFolder, IconWifi, IconWifiOff, IconX } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { ChatQuoteContext } from "@/components/chat/chatQuote";
 import { copyText } from "@/lib/clipboard";
@@ -38,10 +38,13 @@ import { Announcer } from "./Announcer";
 import { Guard } from "./Guard";
 import { SignIn } from "./OperatorMessage";
 import { MayWrite, Paused, OtherView } from "./PermissionCard";
-import { Thread } from "./Thread";
+import { Thread, type ThreadProject } from "./Thread";
 import { ChatId } from "./Picture";
 import { TodoStrip } from "./TodoStrip";
 import { PlaceLine } from "./PlaceLine";
+import { ProjectNote } from "./ProjectNote";
+import { ProjectChoice } from "./ProjectPicker";
+import { InProject } from "./ComputerPage";
 import { useDraft } from "./useDraft";
 import { useQuiet } from "./useQuiet";
 import { reasonText } from "./format";
@@ -229,6 +232,14 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   const watchable = place?.state === "on" && (running || resting);
   const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on rest={!running} mayTake={isAdmin} /> : null), [watchable, chatId, running, isAdmin]);
   const shown = typeof actions === "function" ? actions({ place, turned }) : actions;
+  const project = chat.store.state?.project ?? null;
+  const heading = <h1 title={title} className={cn("min-w-0 truncate text-lg font-semibold md:px-0 md:text-sm md:font-medium", !project && "flex-1")}>{title || <span className="sr-only">{t(chat.store.gone ? "notAvailable" : chat.loadFailed ? "untitled" : "loading")}</span>}</h1>;
+  const mayWrite = chat.store.state?.canSend !== false && !chat.store.state?.paused;
+  const asked = chat.timeline.items.length > 0 || chat.outbox.length > 0;
+  const inThread = useMemo<ThreadProject | null>(
+    () => project && { note: <ProjectNote chatId={chatId} project={project} waiting={asked} mayWrite={mayWrite} />, waits: project.copy !== "ready" },
+    [project, chatId, asked, mayWrite],
+  );
   // What the head's button opens first when this chat never showed anything yet.
   const results = useChatResultsState(chatId, chat.timeline.items, !!place, turned);
   const newest = useMemo(
@@ -248,6 +259,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   // The conversation is always the row's first child, so opening and closing
   // the panel never draws it anew: draft and scroll position stay.
   return (
+    <InProject.Provider value={!!project}>
     <ChatResultsContext.Provider value={results}>
     <div data-conversation-row className="ui-scope relative flex h-full min-h-0 min-w-0 bg-ui-background">
     <section
@@ -273,7 +285,12 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       <div aria-hidden className="h-inset-top max-md:min-h-2" />
       <header className="flex h-11 shrink-0 items-center gap-3 px-4 md:h-12 md:gap-1 md:pr-3 md:pl-6 md:hairline-b [@container_view_(max-height:20rem)]:h-8 [@container_view_(max-height:12rem)]:hidden">
         {listAside ? <Back toList /> : onBack ? <Back onBack={onBack} /> : null}
-        <h1 title={title} className="min-w-0 flex-1 truncate text-lg font-semibold md:px-0 md:text-sm md:font-medium">{title || <span className="sr-only">{t(chat.store.gone ? "notAvailable" : chat.loadFailed ? "untitled" : "loading")}</span>}</h1>
+        {project ? (
+          <div className="flex min-w-0 flex-1 flex-col md:flex-row md:items-center md:gap-3">
+            {heading}
+            <p data-region="project-name" title={project.name} className="flex min-w-0 items-center gap-1 text-xs text-ui-muted-foreground md:max-w-1/2 md:shrink-0 md:text-sm"><IconFolder aria-hidden className="size-3.5 shrink-0" stroke={STROKE} /><span className="sr-only">{t("project.label")}: </span><span className="truncate">{project.name}</span></p>
+          </div>
+        ) : heading}
         {ring || shown || toggle ? <div className="flex shrink-0 items-center md:contents max-md:h-11 max-md:rounded-full max-md:bg-ui-secondary max-md:px-1 max-md:hairline empty:hidden">{ring}{shown}{toggle}</div> : null}
       </header>
       <ComputerScreenStrip chatId={chatId} place={place} running={running} isAdmin={isAdmin} />
@@ -281,7 +298,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       <LinkStrip chat={chat} typed={draft.message()} onClose={session.dismissLink} />
       <Incomplete session={session} chat={chat} />
       {notice || chat.store.state?.paused ? <div role="status" data-region="paused" className="shrink-0 hairline-b bg-ui-sidebar px-4 py-2 text-center text-sm text-ui-warn">{notice || t("paused")}</div> : null}
-      <ChatId.Provider value={chatId}><MayWrite.Provider value={chat.store.state?.canSend !== false}><Paused.Provider value={!!chat.store.state?.paused}><ChatQuoteContext.Provider value={canQuote ? quoteInField : null}><Thread session={session} chat={chat} quiet={quiet} screen={screen} /></ChatQuoteContext.Provider></Paused.Provider></MayWrite.Provider></ChatId.Provider>
+      <ChatId.Provider value={chatId}><MayWrite.Provider value={chat.store.state?.canSend !== false}><Paused.Provider value={!!chat.store.state?.paused}><ChatQuoteContext.Provider value={canQuote ? quoteInField : null}><Thread session={session} chat={chat} quiet={quiet} screen={screen} project={inThread} /></ChatQuoteContext.Provider></Paused.Provider></MayWrite.Provider></ChatId.Provider>
       <Announcer chat={chat} />
       <div className="max-h-[30%] min-h-0 shrink overflow-y-auto [&:has(p,button)]:min-h-8">
         <Messages session={session} chat={chat} />
@@ -289,7 +306,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       {chat.timeline.plan ? <Guard of={chat.timeline.plan} instead={<p className="px-4 text-center text-sm text-ui-muted-foreground">{t("broken.part")}</p>}><TodoStrip todo={chat.timeline.plan} /></Guard> : null}
       </div>
       {/* Never seen by this person: nothing can be written there. */}
-      {unmade?.lead && chat.store.loaded && !chat.timeline.items.length && !chat.outbox.length ? <div data-region="lead" className="shrink-0 px-4 pb-1 md:px-6">{unmade.lead}</div> : null}
+      {unmade && chat.store.loaded && !asked ? <div data-region="lead" className="shrink-0 px-4 pb-1 empty:hidden md:px-6">{unmade.lead}<ProjectChoice /></div> : null}
       <PlaceLine place={chat.store.state?.place} />
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
@@ -297,6 +314,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
     <ComputerWindow chatId={chatId} place={place} newest={newest} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} result={(r) => <ResultView chatId={chatId} path={r.path} />} />
     </div>
     </ChatResultsContext.Provider>
+    </InProject.Provider>
   );
 }
 

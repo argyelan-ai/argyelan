@@ -52,6 +52,8 @@ SOCKETS_VOLUME = "mc-place-sockets"
 SOCKET_DIR = "/run/mc"
 WORK_TARGET = "/workspace"
 FILES_TARGET = "/workspace/files"
+#: The copy of the chat's GitHub project (ADR-124): the agent works in it.
+PROJECT_TARGET = f"{WORK_TARGET}/project"
 #: omp's sessions folder: the chat daemon's pointer, state mirror, journal and
 #: omp's own session files all live below it, so the session outlives a renewal.
 SESSIONS_TARGET = "/home/agent/.omp/profiles/mc-agent/agent/sessions"
@@ -72,9 +74,20 @@ OMP_PICTURE_BYTES = 500_000
 OMP_PICTURE_SIDE = 2000
 
 
-def place_env(model_id: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:
+#: The agent works in the project's folder. Its file tools reach the working
+#: folder of the session and what ``MC_DELIVERABLES_DIR`` names, nothing else
+#: (``acp_client.deliverables_roots``): without it they could neither write to
+#: ``/workspace/files``, the chat's Files page, nor read what a person attached.
+#: Git refuses a repository that belongs to another user, and the copy's owner
+#: is a number MC wrote down (``places.PLACE_UID``), not one the image promises.
+_PROJECT_ENV = {"OMP_DEFAULT_CWD": PROJECT_TARGET, "MC_DELIVERABLES_DIR": WORK_TARGET, "GIT_CONFIG_COUNT": "1",
+                "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": PROJECT_TARGET}
+
+
+def place_env(model_id: str, extra: Mapping[str, str] | None = None, *, project: bool = False) -> dict[str, str]:
     """The container's environment. The proxy variables are here and not only
-    in the entrypoint: a ``docker exec`` does not see what PID 1 exported."""
+    in the entrypoint: a ``docker exec`` does not see what PID 1 exported.
+    ``project``: the chat works on a GitHub project, or did."""
     return {
         **(extra or {}),
         "MC_API_URL": f"{FORWARDER}/mc",
@@ -95,6 +108,7 @@ def place_env(model_id: str, extra: Mapping[str, str] | None = None) -> dict[str
         "NO_PROXY": NO_PROXY, "no_proxy": NO_PROXY,
         "NODE_USE_ENV_PROXY": "1",
         "MC_PLACE": "1",  # the sudo/apt wrapper sends installs to `mc install` only here
+        **(_PROJECT_ENV if project else {}),
     }
 
 

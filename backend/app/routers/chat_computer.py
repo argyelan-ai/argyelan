@@ -123,6 +123,8 @@ def _answer(outcome: Any, *, on: bool | None = None) -> dict[str, Any]:
             raise _no("agent_busy")
         if reason == "busy":
             raise _no("turn_running")
+        if reason == "project":
+            raise _no("project_no_github")
         if reason == "installing":
             raise _no("install_running")
         raise _no("place_deferred")
@@ -150,7 +152,8 @@ async def set_github_access(
 ) -> dict[str, Any]:
     """The chat's GitHub access switch; changing it renews the place at once.
     The same value changes nothing. 409 ``turn_running``, ``install_running``,
-    ``place_deferred``."""
+    ``place_deferred``; ``project_no_github``: never on in a chat with a project
+    (ADR-124)."""
     outcome = await places.manager().set_github(place_id, body.on, wait=False)
     return _answer(outcome, on=body.on)
 

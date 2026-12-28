@@ -232,6 +232,24 @@ export interface ChatPlace {
   installing: { since: string } | null;
 }
 
+/** The GitHub project a chat works on, in a copy of its own (ADR-124). */
+export interface ChatProject {
+  name: string;
+  /** Everybody can read what is proposed there. */
+  public: boolean;
+  branch: string;
+  /** The project's main branch, which is not named to a person; `null` = not known. */
+  main: string | null;
+  /** The day of the branch's newest change the copy holds. */
+  at: string | null;
+  /** `unreachable`: there is no copy, and no turn starts without one. */
+  copy: "fetching" | "ready" | "unreachable";
+  /** Why there is no copy (`copy` is `unreachable`); any other word is "it did not work". */
+  why: string | null;
+  /** With `project_too_big`: the first limit it went over. */
+  tooBig: { what: string; most: number } | null;
+}
+
 /** Only `confirmed` may be shown as the state. */
 export interface Confirmed<T> {
   requested?: T | null;
@@ -283,6 +301,8 @@ export interface ChatStateDoc {
   paused?: boolean;
   /** Only in a chat with a computer of its own (ADR-121). */
   place?: ChatPlace | null;
+  /** Only in a chat that works on a GitHub project. */
+  project?: ChatProject | null;
   /** `false`: something of this chat is missing (its `gap` entries). */
   record?: { complete: boolean } | null;
   /** What the harness can do (ADR-117 §9). `messageIds`: does it confirm the

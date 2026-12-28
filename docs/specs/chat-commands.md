@@ -421,6 +421,8 @@ installed in it go; the client says so first. The same value again changes nothi
 - **409** `install_running`: an install runs in this computer.
 - **409** `agent_busy`: another command of this chat holds the computer right now; try again.
 - **409** `place_deferred`: the disk guard or Docker defers the renewal; try again.
+- **409** `project_no_github`: `on` in a chat that works on a GitHub project. MC sends what such a chat made, after a
+  check; the client does not offer the switch there. A chat without a project keeps it.
 
 ### `GET /computer/files`
 
@@ -567,6 +569,44 @@ address or title goes into a log.
 | `too_fast` | input faster than 60 events or 4000 characters a second: that event was dropped |
 | `failed` | anything else; nothing changed |
 
+## GitHub projects (ADR-124)
+
+A chat can be started on one branch of a connected GitHub repository; it then works in a copy of its own
+(`/workspace/project`). All of it needs an admin, and `CHAT_PROJECTS`: off, every route below answers **404**
+`projects_off`. What a chat has stands in its state document (`project`, `chat-entries.md`), never in an answer here; its row in `GET /api/v1/chat-record/chats` and a single chat as the record routes answer it carry only `"project": {"name"}` (the shown name) when it works on one, and no such field without a project or with `CHAT_PROJECTS` off.
+
+### `GET /api/v1/chat-projects`
+
+`{"projects": [{"id", "name", "public", "main", "branches": [{"name", "at"}]}]}`. The project worked on last first, its
+branches newest first, at most 20, `main` always among them. `at` is the date of the newest commit, or `null`. When GitHub
+does not answer it is what GitHub last said; **503** `projects_unreachable` when it never said anything.
+
+### `POST /api/v1/chat-record/chats` with `project`
+
+`"project": {"id", "branch"}` beside the other fields. **409** `project_unknown`, `branch_unknown`, `no_computer` (this
+chat would get no computer of its own), **404** `projects_off`: no chat is made then. Asked again with the same `id` it is
+the same chat with the same copy. The copy is made at once; until it is there no turn starts and what is sent waits with
+MC (`"place": {"status": "waiting", "reason": "project_fetching" | "project_unreachable" | "project_too_big"}`), then goes out by itself.
+
+### `PUT /project`
+
+`{"project": {"id", "branch"}}` or `{"project": null}`: another project, or none after all. Only while there is no copy;
+also when there was one and its folder is gone.
+
+- **200** `{}`. With `null` the chat is one without a project from then on, and what waits goes out.
+- **409** `copy_exists`, `no_project`, `project_unknown`, `branch_unknown`; `agent_busy`: the copy is being made right now.
+  `place_deferred`: the folder could not be made ready; try again.
+- Neither costs the chat its computer, the programs in it or the agent's conversation: nothing has to be asked first.
+  With `null` the agent goes on in `/workspace/project`, empty from then on; everything else is as in a chat that never
+  had a project, and there is no way back to one (`no_project`). Its results lie in `/workspace/files`, as in every chat.
+
+### `POST /project/fetch`
+
+No body. Asks GitHub once more after `unreachable`.
+
+- **202** `{}`: on its way, or there already; `state.project.copy` says what became of it. **409** `copy_exists`,
+  `no_project`; `agent_busy`: another command holds this chat's computer, nothing was begun.
+
 ## Every refusal
 
 A test compares this table with the code (`backend/app/services/chat_place.py`, `REFUSALS`), in both directions.
@@ -590,6 +630,12 @@ A test compares this table with the code (`backend/app/services/chat_place.py`, 
 | 409 | `nothing_running` | cancel | nothing |
 | 409 | `nothing_to_open` | open | nothing |
 | 409 | `no_computer` | computer files, computer switch | nothing: this chat has no computer of its own |
+| 404 | `projects_off` | projects, new chat with a `project` | nothing: projects are switched off here; do not offer them |
+| 409 | `no_project` | project | nothing: this chat works on none |
+| 409 | `copy_exists` | project | nothing: the chat has its copy and keeps its project; another one needs a new chat |
+| 409 | `project_unknown` | project, new chat with a `project` | load the list again: it is not connected any more |
+| 409 | `branch_unknown` | project, new chat with a `project` | load the list again and choose another state |
+| 409 | `project_no_github` | computer GitHub switch | nothing: do not offer the switch in a chat with a project |
 | 409 | `turn_running` | computer off, computer GitHub switch | stop the turn first, then try again |
 | 409 | `install_running` | computer off, computer GitHub switch | wait until the install is done |
 | 409 | `turn_over` | cancel, with `turn` | nothing: what was to be stopped is over |
@@ -621,6 +667,7 @@ A test compares this table with the code (`backend/app/services/chat_place.py`, 
 | 422 | `attachment_unknown` | send, again: no such file, or it has expired. `GET …/attachments/{id}` says it with **404** | add the file again; for the 404 the name without a picture |
 | 422 | `install_blocked` | send: such a command does not go through the chat | edit |
 | 422 | `session_command_blocked` | send: the same | edit |
+| 503 | `projects_unreachable` | projects list | say that they cannot be loaded right now, and offer a chat without one |
 | 503 | `agent_unreachable` | everywhere | like no answer: nobody knows whether it was done |
 | 503 | `not_stored` | send, answer, cancel with a `stopId` | like no answer; nothing went to the agent |
 | 503 | `stop_unknown` | cancel; `withdrawn` and `kept` can be beside it | look at the state, `DELETE` what waited, offer Stop with a new id |

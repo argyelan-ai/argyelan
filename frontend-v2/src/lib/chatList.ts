@@ -95,6 +95,8 @@ export type ChatListEntry = {
   modelLabel?: string | null;
   harnessLabel?: string | null;
   boxName?: string | null;
+  /** The GitHub project the chat works on: it leads the second line. */
+  project?: string | null;
   /** Since when it waits for the operator (ISO), when known. */
   waitingSince?: string | null;
 };
@@ -119,7 +121,7 @@ export type ChatListInput = {
     RecordChat,
     "id" | "title" | "harness" | "legacyAgentId" | "agentDefault" | "archived" | "lastActivityAt" | "createdAt" | "core"
   > &
-    Partial<Pick<RecordChat, "model" | "modelLabel" | "harnessLabel" | "boxName">>)[];
+    Partial<Pick<RecordChat, "model" | "modelLabel" | "harnessLabel" | "boxName" | "project">>)[];
   /** The chat core runs: the list holds only chats of the core. An agent's
    *  one endless chat, further chats of today's kind, groups and heads are
    *  not rows then — they live under "Older chats". */
@@ -227,6 +229,7 @@ export function buildChatList(input: ChatListInput, now: Date = new Date()): Cha
       modelLabel: chat.modelLabel ?? null,
       harnessLabel: chat.harnessLabel ?? null,
       boxName: chat.boxName ?? null,
+      project: chat.project?.name ?? null,
     });
   }
 
