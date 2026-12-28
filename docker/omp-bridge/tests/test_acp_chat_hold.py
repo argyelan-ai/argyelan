@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""A message that steers is held by the chat's extension while the model
+thinks or writes, and can be taken back until the agent's next step
+(ADR-117 §9, `hold`). Whoever still has it decides: "taken back" means the
+agent never saw it.
+
+`Holding` stands in for the extension of the image (`mc-chat-ext.mjs`), as it
+was measured with the real omp 18.14.2: it keeps a message while no command
+runs, gives it to omp when a command begins or a step that called one ends,
+and gives it back to the daemon when a step ends without one. Its answers come
+on a thread of their own, as they come on their own pipe."""
+from __future__ import annotations
+
+import json
+import queue
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent))
+
+import acp_chat  # noqa: E402
+import acp_chat_delivery as delivery  # noqa: E402
+import chat_journal  # noqa: E402
+from test_acp_chat_interrupted import prompts, wait_for  # noqa: E402
+from test_acp_chat_journal import kill, lines  # noqa: E402
+from test_acp_chat_steer import A, B, C, Steered, at_work, row, said, send, settled, start, steered_with  # noqa: E402
+
+FILE_LINE = "[File: chat/files/plan.pdf | name \"plan.pdf\" | PDF | 12 KB | read it with the read tool]"
+
+
+class Holding(Steered):
+    """`answers`: False, the extension is there but says nothing. `holds`:
+    False, an image without it."""
+
+    def __init__(self, *, answers=True, holds=True, **kw):
+        super().__init__(**kw)
+        self.holds = holds
+        self.answers = answers
+        self.kept: list[tuple[str, str]] = []
+        self.ops: list[dict] = []
+        self.command_runs = False
+        self.stopped = False
+        self.running = False
+        self._out: "queue.Queue" = queue.Queue()
+        threading.Thread(target=self._tell, daemon=True).start()
+
+    def _tell(self):
+        while True:
+            line = self._out.get()
+            if self.reports is not None:
+                self.reports(line)
+
+    def _say(self, message_id, state, session="sid-1"):
+        self._out.put({"type": "hold", "session": session, "id": message_id, "state": state})
+
+    def control(self, op, timeout=2.0):
+        self.ops.append(op)
+        if not self.answers:
+            return True
+        if op["op"] == "hold":
+            if not self.running or self.stopped or self.command_runs:
+                self._say(op["id"], "refused", op["session"])
+            else:
+                self.kept.append((op["id"], op["text"]))
+                self._say(op["id"], "held", op["session"])
+        elif op["op"] == "withdraw":
+            mine = next((k for k in self.kept if k[0] == op["id"]), None)
+            if mine is not None:
+                self.kept.remove(mine)
+            self._say(op["id"], "withdrawn" if mine else "unheld", op["session"])
+        elif op["op"] == "stop":
+            self.stopped = True
+            self.give_back()
+            self._say(None, "stopped", op["session"])
+        return True
+
+    # -- what omp does --------------------------------------------------------
+
+    def release(self):
+        """A command begins, or a step that called one ends: omp has them now."""
+        kept, self.kept = self.kept, []
+        for message_id, text in kept:
+            self.held.append((chat_journal.now_ms(), text))
+            self.calls.append(("released", message_id, text))
+            self._say(message_id, "released")
+
+    def give_back(self):
+        kept, self.kept = self.kept, []
+        for message_id, _ in kept:
+            self._say(message_id, "back")
+
+    def step_ends(self, tool=True):
+        self.release() if tool and not self.stopped else self.give_back()
+
+    def prompt(self, session_id, text, timeout=600.0):
+        self.running, self.stopped = True, False
+        try:
+            return super().prompt(session_id, text, timeout)
+        finally:
+            self.give_back()  # `agent_end`
+            self.running = False
+
+
+def holding(tmp_path, **kw):
+    return at_work(tmp_path, Holding(**kw))
+
+
+def held(sess, message_id) -> bool:
+    return wait_for(lambda: row(sess, message_id)["state"] == "held")
+
+
+def released_with(client) -> list[str]:
+    return [c[2] for c in client.calls if c[0] == "released"]
+
+
+def journal_states(tmp_path, message_id) -> list[str]:
+    return [("held" if x.get("held") else x["status"]) for x in lines(tmp_path, "message") if x["id"] == message_id]
+
+
+# ── held, and taken back ──────────────────────────────────────────────────
+
+
+def test_while_the_model_thinks_it_is_held_and_taken_back_the_agent_never_sees_it(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    assert send(sess, "Blue instead.", B)["ok"]
+    assert held(sess, B)
+    assert journal_states(tmp_path, B) == ["accepted", "held"]
+    assert client.ops[0] == {"op": "hold", "session": "sid-1", "id": B, "text": "Blue instead."}
+    back = sess.message_op("withdraw", B)
+    assert back["ok"] and back["text"] == "Blue instead.", back
+    assert back["delivery"]["state"] == "ended" and back["delivery"]["reason"] == "withdrawn"
+    client.step_ends()
+    client.says("two")
+    settled(sess, client, gate)
+    assert "Blue instead." not in client.model and steered_with(client) == [] and released_with(client) == []
+    assert prompts(client) == ["Five files, red."]
+    assert journal_states(tmp_path, B) == ["accepted", "held", "withdrawn"]
+    assert not said(tmp_path, B), "no entry: it was never in the conversation"
+
+
+def test_taken_back_twice_from_two_devices_both_hear_the_same(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    answers: list[dict] = []
+    both = [threading.Thread(target=lambda: answers.append(sess.message_op("withdraw", B))) for _ in range(2)]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join(5)
+    assert [(a["ok"], a.get("text")) for a in answers] == [(True, "Blue."), (True, "Blue.")], answers
+    assert sess.message_op("withdraw", B)["text"] == "Blue."
+    assert [o["op"] for o in client.ops].count("withdraw") == 1
+    settled(sess, client, gate)
+
+
+def test_a_file_comes_back_with_it_and_goes_with_it(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, f"Use this.\n{FILE_LINE}", B)
+    assert held(sess, B)
+    assert sess.message_op("withdraw", B)["text"] == f"Use this.\n{FILE_LINE}"
+    send(sess, f"Use that.\n{FILE_LINE}", C)
+    assert held(sess, C)
+    client.release()
+    assert wait_for(lambda: said(tmp_path, C))
+    client.says("two")
+    settled(sess, client, gate)
+    assert released_with(client) == [f"Use that.\n{FILE_LINE}"] and client.model[-1] == f"Use that.\n{FILE_LINE}"
+
+
+# ── it goes in ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("moment", ["a command begins", "the step that called one ends"])
+def test_it_goes_in_at_the_agents_next_step_and_then_it_is_too_late(tmp_path, moment):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    client.release() if moment == "a command begins" else client.step_ends(tool=True)
+    assert wait_for(lambda: said(tmp_path, B))
+    assert row(sess, B)["state"] == "handed_over"
+    late = sess.message_op("withdraw", B)
+    assert late["ok"] is False and late["error"] == "already_running"
+    client.says("two")
+    settled(sess, client, gate)
+    assert client.model == ["Five files, red.", "Blue."] and prompts(client) == ["Five files, red."], "once, in the turn"
+    assert steered_with(client) == [] and released_with(client) == ["Blue."]
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
+    assert said(tmp_path, B)[0]["steered"] is True
+
+
+def test_while_a_command_runs_it_goes_at_once_as_it_did_before(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    client.command_runs = True
+    assert send(sess, "Blue.", B)["delivery"]["state"] == "steering"
+    assert wait_for(lambda: said(tmp_path, B))
+    assert steered_with(client) == ["Blue."] and released_with(client) == []
+    assert "held" not in journal_states(tmp_path, B)
+    client.says("two")
+    settled(sess, client, gate)
+
+
+def test_a_step_without_a_command_gives_it_back_and_it_runs_once_as_the_next_message(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    client.turns.append({"chunks": ["blue it is"]})
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    client.step_ends(tool=False)
+    gate.set()
+    assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
+    assert prompts(client) == ["Five files, red.", "Blue."] and steered_with(client) == [] and released_with(client) == []
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
+    assert "steered" not in said(tmp_path, B)[-1], "a message like any other"
+    sess.close()
+
+
+def test_what_is_held_goes_before_what_waits_for_the_end(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    client.turns += [{"chunks": ["b"]}, {"chunks": ["c"]}]
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    assert sess.prompt("Then sum up.", mode="queue", origin="operator", message_id=C)["ok"]
+    gate.set()
+    assert wait_for(lambda: len(prompts(client)) == 3) and sess.wait_idle(5)
+    assert prompts(client) == ["Five files, red.", "Blue.", "Then sum up."]
+    sess.close()
+
+
+def test_two_held_the_first_taken_back_the_second_goes_in(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    send(sess, "And f5 green.", C)
+    assert held(sess, C)
+    assert sess.message_op("withdraw", B)["text"] == "Blue."
+    assert row(sess, C)["state"] == "held"
+    client.release()
+    assert wait_for(lambda: said(tmp_path, C))
+    client.says("two")
+    settled(sess, client, gate)
+    assert released_with(client) == ["And f5 green."] and "Blue." not in client.model
+
+
+def test_taken_back_in_the_moment_it_went_in_says_so_and_it_counts_once(tmp_path):
+    """The extension has one thread: what it did first is the truth."""
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    real = client.control
+
+    def released_first(op, timeout=2.0):
+        if op["op"] == "withdraw":
+            client.release()
+        return real(op, timeout)
+
+    client.control = released_first
+    late = sess.message_op("withdraw", B)
+    assert late["ok"] is False and late["error"] == "already_running", late
+    client.says("two")
+    settled(sess, client, gate)
+    assert client.model.count("Blue.") == 1 and prompts(client) == ["Five files, red."]
+
+
+# ── a Stop ────────────────────────────────────────────────────────────────
+
+
+def test_a_stop_takes_a_held_one_back_like_one_that_waits(tmp_path):
+    client = Holding(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    send(sess, "Five files, red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    answer = sess.cancel(take_back=True)
+    assert [(w["messageId"], w["text"]) for w in answer["withdrawn"]] == [(B, "Blue.")], answer
+    assert {"op": "stop", "session": "sid-1"} in client.ops
+    client.release()  # a command would begin: after a Stop nothing goes
+    assert sess.wait_idle(5)
+    sess.close()
+    assert "Blue." not in client.model and released_with(client) == [] and prompts(client) == ["Five files, red."]
+
+
+def test_a_stop_that_keeps_them_keeps_a_held_one_for_the_next_message(tmp_path):
+    client = Holding(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}, {"chunks": ["b"]}, {"chunks": ["c"]}])
+    sess = start(tmp_path, client)
+    send(sess, "Five files, red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    sess.cancel()
+    assert sess.wait_idle(5)
+    assert row(sess, B)["state"] == "queued" and prompts(client) == ["Five files, red."], "held by the Stop"
+    send(sess, "Green.", C)
+    assert wait_for(lambda: len(prompts(client)) == 3) and sess.wait_idle(5)
+    sess.close()
+    assert prompts(client)[1:] == ["Blue.", "Green."] and released_with(client) == []
+
+
+# ── nobody answers, an older image, a restart ─────────────────────────────
+
+
+def test_an_image_without_it_steers_as_before(tmp_path):
+    sess, client, gate = holding(tmp_path, holds=False)
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    assert client.ops == [] and steered_with(client) == ["Blue."]
+    client.says("two")
+    settled(sess, client, gate)
+
+
+def test_an_extension_that_does_not_answer_loses_nothing_and_shows_no_button(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp_chat.ChatSession, "HOLD_ANSWER_S", 0.1)
+    sess, client, gate = holding(tmp_path, answers=False)
+    client.turns.append({"chunks": ["blue it is"]})
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: client.ops)
+    assert not held(sess, B)
+    assert "held" not in journal_states(tmp_path, B)
+    assert steered_with(client) == [], "it may still have it: never a second way in"
+    gate.set()
+    assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
+    sess.close()
+    assert prompts(client) == ["Five files, red.", "Blue."], "once, after the turn"
+
+
+def test_held_when_the_agents_process_ends_it_never_arrived_and_can_go_again(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    client.fails = RuntimeError("the agent's process has ended")
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    sess._client_alive = lambda: False
+    gate.set()
+    assert sess.wait_idle(5)
+    assert row(sess, B) == {"state": "lost", "attempt": 1, "reason": "restarted"}
+    assert sess.message_op("withdraw", B)["ok"] is True
+    sess.close()
+    assert "Blue." not in client.model
+
+
+def test_a_restart_of_the_daemon_while_one_is_held(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    sess._journal.do("write_open")
+    kill(sess)
+    gate.set()
+    again = start(tmp_path, Holding())
+    assert row(again, B) == {"state": "lost", "attempt": 1, "reason": "restarted"}, "never with the agent: as one that waited"
+    assert again.message_op("withdraw", B)["ok"] is True
+    again.close()
+
+
+def test_a_restart_after_it_went_in_never_sends_it_again(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    client.release()
+    assert wait_for(lambda: said(tmp_path, B))
+    client.says("two")
+    sess._journal.do("write_open")
+    kill(sess)
+    gate.set()
+    again = start(tmp_path, Holding())
+    assert row(again, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
+    assert again.prompt("Blue.", mode="queue", origin="operator", message_id=B, steer=True)["duplicate"] is True
+    again.close()
+    assert client.model.count("Blue.") == 1
+
+
+def test_the_ledger_keeps_the_books_held_then_given(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    on_disk = lambda: next(r for r in json.loads((tmp_path / "state" / delivery.FILENAME).read_text())["messages"] if r["id"] == B)  # noqa: E731
+    assert on_disk()["steer"]["held"] is True and on_disk()["steer"]["arrived"] is False
+    client.release()
+    assert wait_for(lambda: on_disk()["steer"]["arrived"] is True)
+    assert on_disk()["steer"]["held"] is False
+    client.says("two")
+    settled(sess, client, gate)
+
+
+# ── the extension itself ──────────────────────────────────────────────────
+
+
+def test_the_extension_holds_gives_and_gives_back():
+    import shutil
+    import subprocess
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    r = subprocess.run(["node", str(HERE / "test_mc_chat_ext_hold.mjs")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
