@@ -57,6 +57,8 @@ class Daemon:
         self.steered: list[bool] = []
         #: The program takes one while it works.
         self.steers = False
+        #: And its extension holds one until the agent's next step.
+        self.holds = False
         self.busy = False
         #: Since when it keeps ids (None = always), as its state file has it.
         self.since: str | None = None
@@ -132,7 +134,7 @@ class Daemon:
         if not self.busy:
             self.ran.append(text)
         if self.busy and self.steers and steer:
-            self.ledger[message_id]["state"] = "steering"
+            self.ledger[message_id]["state"] = "held" if self.holds else "steering"
             return {"ok": True, "steering": True, "messageId": message_id, "delivery": self._said(message_id)}
         # Like the real one: the answer is given before the turn begins.
         return {"ok": True, "messageId": message_id, "delivery": self._said(message_id) | {"state": "queued"}}
@@ -154,7 +156,7 @@ class Daemon:
             return {"ok": False, "error": "unknown_op"}
         row = self.ledger.setdefault(message_id, {"text": None, "state": "lost", "attempt": 1})
         if row.get("reason") != "withdrawn":
-            if row["state"] not in ("queued", "lost"):
+            if row["state"] not in ("queued", "lost", "held"):
                 return {"ok": False, "error": "not_waiting" if row["state"] == "ended" else "already_running",
                         "delivery": self._said(message_id)}
             row.update(state="ended", reason="withdrawn")
