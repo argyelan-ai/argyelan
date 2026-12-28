@@ -128,8 +128,10 @@ behind an admin switch. The page needs one answer that respects that.
 - Measured on a copy of the real rows (28.12.): the week of 21 December is
   25.0 USD local at list price (0.80 chats + 24.2 boxes), all of the boxes'
   share with a model taken from the chats (the ledger did not book models
-  before this change); the earlier estimate of 21.0 USD stopped on 27.12.
-  at 16:00 UTC, and up to that hour this answer gives 20.95.
+  before this change). The four UTC weeks from 30 November up to 27.12.
+  16:00 come to 27.0 USD, as the hand count before the build (27.0 with the
+  cache rule). The week of 19 October had no cache counter at all: with the
+  ratio of the nearest week it is 8.1 USD, at the full input price it was 43.
 
 ## Way back
 
