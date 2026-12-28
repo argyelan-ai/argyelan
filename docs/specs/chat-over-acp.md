@@ -984,8 +984,13 @@ extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
 
 | Measured (omp 18.14.2, real model) | Consequence |
 |---|---|
-| "five files red", "blue" given at the start of the next command: the command is ended and done again in blue | it goes in at the start of a command, not only at the end of the step |
+| "five files red", "blue" sent while the model thinks: held, given at the start of the first command, all five files blue, read once (5 of 5) | it goes in at the start of a command, not only at the end of the step |
 | given only at the end of the turn: one file too late | the end of a step with a command releases it |
+| held and taken back: never in omp's record, all files red (5 of 5); two held, the first taken back: only the second arrives (5 of 5) | the extension decides while it holds it |
+| taken back the moment omp stored the step's command: too late every time, said `already_running`, read once (5 of 5) | nothing is lost or doubled at the edge |
+| a Stop with one held: it comes back with its words, never read (5 of 5; once a command already ran, and it steered as before) | a Stop treats it as waiting |
+| a step without a command: given back, runs once as the next message (5 of 5) | the adapter starts it, once |
+| a file line along with it: held, given, read (2 of 2); the daemon and omp killed while held: `lost`, can be taken back (2 of 2) | the record check of ADR-117 §9 holds |
 | `session/prompt` with a slash command during a turn ends the turn; `_session/steering` with one is refused | a pipe of its own |
 
 ### CLI shim `acp_chat_ctl.py`
