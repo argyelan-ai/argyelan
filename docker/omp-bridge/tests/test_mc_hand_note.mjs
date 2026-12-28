@@ -104,6 +104,22 @@ check("a sub-agent is not told", notes(await omp(sub)([user(1, "sub job")])) ===
 const fork = session("/s/fork.jsonl", "/s/main.jsonl");
 check("a forked conversation is no sub-agent", notes(await omp(fork)([user(1, "hi")])) === 1);
 
+// A file named with `@`: omp stands it behind the person's message.
+s = session(); run = omp(s); untold = "h9";
+const file = { role: "fileMention", timestamp: 4, files: [{ path: "x.txt" }] };
+out = await run([user(1, "work"), reply(2, "ok"), user(3, "read @x.txt"), file]);
+check("with a file named: still in front of the person's message", shape(out) === `user:work | assistant:ok | NOTE | ${HEARD} | user:read @x.txt | fileMention:`);
+
+// A screen keeper that hangs holds up a model call only for a moment.
+const answering = globalThis.fetch;
+globalThis.fetch = (_url, { signal }) => new Promise((_done, fail) => signal.addEventListener("abort", () => fail(signal.reason)));
+const alive = setTimeout(() => {}, 5000);
+const from = Date.now();
+await omp(session())([user(1, "hi")]);
+check("a hanging door is given up fast", Date.now() - from < 600);
+clearTimeout(alive);
+globalThis.fetch = answering;
+
 // No screen, or a person has control: nothing, and no error.
 for (const how of [true, "refused"]) {
   down = how; untold = "h7"; s = session();

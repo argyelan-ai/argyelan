@@ -1337,3 +1337,40 @@ def test_a_turn_that_ran_out_of_time_is_no_stop_to_tell(tmp_path):
     assert sess._settle_stop(time_is_up=True)["via"] == acp_chat.STOP_VIA_PROCESS
     assert sess._stop_to_tell() is None
     sess.close()
+
+
+def test_a_stop_before_the_agent_got_anything_calls_nothing_off(tmp_path):
+    """Right after a restart its commands are not known yet, so a Stop ends the
+    process. It was given nothing: nothing ran (5 of 5 false notes, omp 18.14.2)."""
+    sess = start(tmp_path)
+    sess._jobs_command, sess._end_child = "jobs", lambda: None
+    sess._set_commands([])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()
+
+
+@pytest.mark.parametrize("listing", ["timeout", "something odd"])
+def test_the_agent_said_nothing_ran_so_nothing_is_called_off(tmp_path, listing):
+    """`kill all` answers that no job runs, only the list after it fails."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, real = "jobs", sess._ask_quietly
+
+    def ask(c, sid, command):
+        if command == "/jobs kill all":
+            return acp_chat._JOBS_NOT_RUNNING + "."
+        if command.startswith("/jobs"):
+            if listing == "timeout":
+                raise acp_client.ACPTimeout("no answer")
+            return listing
+        return real(c, sid, command)
+
+    sess._ask_quietly, client.end_hard, sess._end_child = ask, lambda: None, lambda: None
+    sess._set_commands([{"name": n} for n in ("jobs", acp_chat.STOP_NOTE_COMMAND)])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()

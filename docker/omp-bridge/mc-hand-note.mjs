@@ -18,7 +18,9 @@
 
 const ENTRY = "mc-hand-note";
 const DOOR = "http://127.0.0.1:9222/mc/hand-back"; // place_screen_keeper.py, DOOR_PORT
-const ASK_MS = 1000;
+// The door answers in a millisecond. A keeper that hangs costs this much at
+// every model call, and what it holds comes with a later one.
+const ASK_MS = 300;
 
 export const WORDS = "[Browser handed back] The person had your browser and has given it back. The page is as they left it. "
   + "Attach to it without a url (browser.open({name})), look at it first, and do not reload it or open its address again. "
@@ -75,7 +77,8 @@ export default function mcHandNote(api) {
   api.on("context", async (event, ctx) => {
     try {
       if (helper(ctx.sessionManager)) return undefined;
-      const id = await ask(), last = event.messages.at(-1);
+      // A file named with `@` stands behind the person's message, as one of its own.
+      const id = await ask(), last = event.messages.findLast((m) => m.role !== "fileMention");
       let notes = notesOf(ctx);
       if (id && last) {
         if (!notes.some((note) => note.id === id)) api.appendEntry(ENTRY, { id, ...at(last) });
