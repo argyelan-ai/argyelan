@@ -130,7 +130,8 @@ CUT_UNCONFIRMED = "cut_unconfirmed"
 HANDED_BACK = "handed_back"
 STARTED_ANEW = "started_anew"
 #: The pages a tab starts with: none of them is a page of anybody.
-BLANK = ("about:blank", "chrome://newtab", "chrome://new-tab-page")
+NEW_TAB = ("chrome://newtab", "chrome://new-tab-page")
+BLANK = ("about:blank", *NEW_TAB)
 
 
 def untold(kind: str) -> dict:
@@ -162,6 +163,10 @@ HOLD_S = 900.0
 #: One input event may take so long in the browser; a page that hangs (an
 #: open dialog) does not hold the events after it for ever.
 INPUT_WAIT_S = 5.0
+#: Ctrl+L reaches the address bar only after the page in front has passed the
+#: key on: what is pressed sooner goes to the page (measured on Chromium's new
+#: tab page: the Backspace and the first letter were lost).
+READY_SETTLE_S = 0.15
 #: Text of one ``text`` event, as in interface A.
 MAX_TEXT = 4000
 MAX_WHEEL = 2000.0
@@ -687,7 +692,11 @@ class Keeper:
 
     def shows_a_page(self) -> bool:
         """A tab past a blank start page (a browser that ended has none)."""
-        return any(is_tab(i) and not str(i.get("url", "") or BLANK[0]).startswith(BLANK) for i in self.targets.values())
+        return any(self.shows_a_page_in(i) for i in self.targets.values())
+
+    @staticmethod
+    def shows_a_page_in(info: dict) -> bool:
+        return is_tab(info) and not str(info.get("url", "") or BLANK[0]).startswith(BLANK)
 
     def tab_count(self) -> int:
         return sum(1 for i in self.targets.values() if is_tab(i))
@@ -1841,6 +1850,8 @@ class Hand:
         #: line of an earlier one (still on its way) never types into the next.
         #: It starts anywhere: a keeper that started again does not repeat one.
         self.takes = secrets.randbelow(1 << 40)
+        self._ready: set[str] = set()  # the tabs made ready for an address in this take
+        self._there_at_take: set[str] = set()  # the tabs when control was taken
 
     # -- take, hold, done -------------------------------------------------
 
@@ -1867,6 +1878,7 @@ class Hand:
                 raise CdpError(CUT_UNCONFIRMED)
             await self._let_go(close_menus=False, forget=True)  # nothing pressed, nothing copied from before
             self.takes += 1
+            self._ready, self._there_at_take = set(), set(k.targets)
             k.person = True
             self._hold()
             logger.info("control_taken")
@@ -1910,6 +1922,8 @@ class Hand:
             if had and self.keeper.shows_a_page():
                 # The model now holds a page of this browser: if it ends, it hears so.
                 self.keeper.untold, self.keeper.page_known = untold(HANDED_BACK), True
+            elif had and (self.keeper.untold or {}).get("kind") == HANDED_BACK:
+                self.keeper.untold = None  # the page it spoke of was closed before the model read it
             await self._open()
             logger.info("control_given_back")
 
@@ -1955,9 +1969,32 @@ class Hand:
             if k.display is None:
                 raise CdpError("no_page")
             try:
+                await self._ready_for_an_address()
                 await self._dispatch(ev)
             except asyncio.TimeoutError:
                 raise CdpError("browser_not_answering") from None
+
+    async def _ready_for_an_address(self) -> None:
+        """The person's first input on a blank tab: the cursor in an empty
+        address bar, as in a new tab of a browser of one's own. So an address
+        arrives typed at once, and also after a click into the bar (a bar that
+        has the focus already only moves its cursor at a click, and what was
+        typed went behind "about:blank"). Once per tab and take. The keeper
+        knows the tab in front only as the one last opened or changed, so only
+        while no tab shows a page, or for a new tab page opened during this
+        take (it comes in front when it opens; a blank tab beside a page may
+        be one a middle click opened behind it)."""
+        k = self.keeper
+        tab = k.front
+        info = k.targets.get(tab) if tab else None
+        if info is None or k.shows_a_page_in(info) or tab in self._ready:
+            return
+        if k.shows_a_page() and (tab in self._there_at_take or not str(info.get("url", "")).startswith(NEW_TAB)):
+            return
+        await self._press(["Control_L", "l"])
+        await asyncio.sleep(READY_SETTLE_S)
+        await self._press(["BackSpace"])
+        self._ready.add(tab)
 
     def _point(self, x: float, y: float) -> tuple[int, int]:
         """A share of the picture as a display pixel: the picture is the display."""

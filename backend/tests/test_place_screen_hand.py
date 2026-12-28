@@ -1343,3 +1343,153 @@ async def test_chromiums_new_tab_page_is_no_page_of_the_person(rig):
     await asyncio.sleep(0.01)
     await rig.ask({"op": "done"})
     assert await _said(rig.port) == "started_anew"
+
+
+# ── the first address on a blank tab ────────────────────────────────────
+
+READY = [{"op": "key", "sym": "Control_L", "down": True}, {"op": "key", "sym": "l", "down": True},
+         {"op": "key", "sym": "l", "down": False}, {"op": "key", "sym": "Control_L", "down": False},
+         {"op": "key", "sym": "BackSpace", "down": True}, {"op": "key", "sym": "BackSpace", "down": False}]
+
+
+def _typed(rig) -> list[dict]:
+    return [a for a in rig.x.did() if a["op"] == "text"]
+
+
+async def _only_blank(rig) -> None:
+    for tab in [t for t, i in rig.keeper.targets.items() if keeper_mod.is_tab(i)]:
+        rig.fake._emit({"method": "Target.targetDestroyed", "params": {"targetId": tab}})
+    rig.fake.open_tab("about:blank")
+    await asyncio.sleep(0.02)
+
+
+async def test_on_a_blank_tab_an_address_typed_at_once_goes_into_an_empty_address_bar(rig):
+    """In the window Chromium opens itself the cursor stands in the bar with
+    "about:blank" selected: a click there only moved it, and the address went
+    behind "about:blank". Now the bar is empty and has the cursor first."""
+    await _only_blank(rig)
+    await rig.ask({"op": "take"})
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "w"})
+    await rig.put({"type": "text", "text": "x"})
+    assert rig.x.did() == READY + [{"op": "text", "text": "w"}, {"op": "text", "text": "x"}], "once, before the first"
+
+
+async def test_a_click_into_the_bar_of_a_blank_tab_comes_after_the_bar_is_ready(rig):
+    await _only_blank(rig)
+    await rig.ask({"op": "take"})
+    rig.x.acts.clear()
+    for kind in ("down", "up"):
+        await rig.put({"type": "mouse", "kind": kind, "x": 0.3, "y": 0.08, "button": "left"})
+    assert rig.x.did()[:6] == READY and [a["op"] for a in rig.x.did()[6:]] == ["move", "button", "move", "button"]
+
+
+async def test_a_tab_with_a_page_is_left_as_it_is(rig):
+    await rig.ask({"op": "take"})
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "w"})
+    assert rig.x.did() == [{"op": "text", "text": "w"}]
+
+
+async def test_a_new_tab_the_person_opens_is_ready_for_an_address(rig):
+    """A page is there; the person opens a second tab: it came in front."""
+    await rig.ask({"op": "take"})
+    await rig.put({"type": "text", "text": "w"})
+    rig.fake.open_tab("chrome://new-tab-page-third-party/")
+    await asyncio.sleep(0.02)
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "x"})
+    assert rig.x.did() == READY + [{"op": "text", "text": "x"}]
+
+
+async def test_a_blank_tab_from_before_the_take_beside_a_page_is_left_as_it_is(rig):
+    """The keeper does not know which of them the person sees."""
+    rig.fake.open_tab("about:blank")
+    await asyncio.sleep(0.02)
+    await rig.ask({"op": "take"})
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "w"})
+    assert rig.x.did() == [{"op": "text", "text": "w"}]
+
+
+async def test_the_next_take_of_a_blank_tab_readies_it_again(rig):
+    await _only_blank(rig)
+    for _ in range(2):
+        await rig.ask({"op": "take"})
+        rig.x.acts.clear()
+        await rig.put({"type": "text", "text": "w"})
+        assert rig.x.did() == READY + [{"op": "text", "text": "w"}]
+        await rig.ask({"op": "done"})
+
+
+async def test_the_new_browser_while_the_person_has_it_is_ready_for_an_address(rig):
+    await rig.ask({"op": "take"})
+    _restart(rig)
+    await asyncio.sleep(0.02)
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "w"})
+    assert rig.x.did() == READY + [{"op": "text", "text": "w"}]
+
+
+async def test_an_untold_hand_back_does_not_outlive_its_closed_page(rig):
+    """Given back with a page, taken again before the model read it, every
+    tab closed, given back: there is no page as they left it."""
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    await rig.ask({"op": "take"})
+    for tab in [t for t, i in rig.keeper.targets.items() if keeper_mod.is_tab(i)]:
+        rig.fake._emit({"method": "Target.targetDestroyed", "params": {"targetId": tab}})
+    await asyncio.sleep(0.05)
+    await rig.ask({"op": "done"})
+    assert await _said(rig.port) != "handed_back"
+
+
+async def test_the_address_bar_has_the_cursor_before_it_is_emptied(rig):
+    """Ctrl+L goes through the page first; a Backspace right after it went to
+    the page, and so did the first letter."""
+    await _only_blank(rig)
+    await rig.ask({"op": "take"})
+    at, ask = [], rig.x.ask
+
+    async def timed(req):
+        at.append((req.get("sym"), req.get("down"), asyncio.get_running_loop().time()))
+        return await ask(req)
+
+    rig.x.ask = timed
+    await rig.put({"type": "text", "text": "w"})
+    l_up = next(t for sym, down, t in at if sym == "Control_L" and down is False)
+    back = next(t for sym, down, t in at if sym == "BackSpace" and down)
+    assert back - l_up >= keeper_mod.READY_SETTLE_S * 0.9
+
+
+@pytest.mark.parametrize("url", ["about:blank", ""])
+async def test_a_tab_opened_in_the_back_beside_a_page_is_left_as_it_is(rig, url):
+    """A middle click on a slow link: the new tab is blank and counts as in
+    front, but the person still sees the page; Ctrl+L there would put what
+    they type into the page's address bar."""
+    await rig.ask({"op": "take"})
+    await rig.put({"type": "text", "text": "w"})
+    rig.fake.open_tab(url)
+    await asyncio.sleep(0.02)
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "x"})
+    assert rig.x.did() == [{"op": "text", "text": "x"}]
+
+
+async def test_a_tab_is_ready_only_once_both_keys_went_through(rig):
+    await _only_blank(rig)
+    await rig.ask({"op": "take"})
+    real, failed = rig.x.ask, []
+
+    async def ask(req):
+        if req.get("sym") == "BackSpace" and not failed:
+            failed.append(1)
+            raise asyncio.TimeoutError
+        return await real(req)
+
+    rig.x.ask = ask
+    assert (await rig.put({"type": "text", "text": "w"}))["type"] == "error"
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "w"})
+    assert rig.x.did()[:6] == READY
