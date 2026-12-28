@@ -216,8 +216,8 @@ class TestOneRowPerAnswer:
         f.write_text(line("u1", "m1", out=5) + "\n")
         real, late = token_harvester.harvest_file, [line("u2", "m2", out=80, rid="req_2") + "\n"]
 
-        def read(path, processed_lines=0):
-            records = real(path, processed_lines)
+        def read(path, processed_lines=0, **kw):
+            records = real(path, processed_lines, **kw)
             if late:
                 with f.open("a") as fh:
                     fh.write(late.pop())

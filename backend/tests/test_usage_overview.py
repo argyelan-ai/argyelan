@@ -583,6 +583,41 @@ async def test_the_harvest_places_its_rows(session, tmp_path):
     assert (await session.exec(select(ModelUsageEvent.box_host_id))).one() == host
 
 
+async def test_place_chat_work_is_counted_once_under_chats_not_boxes(session, tmp_path):
+    """A chat's own place (ADR-121) is Argyelan's own chat traffic; where a local
+    box served the model the row is taken from that box's count (ADR-126), once."""
+    from app.models.chat_place import ChatPlace
+    from app.services.token_harvester import run_harvest
+    from tests.test_token_harvester import _make_omp_line
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    place_id = uuid.uuid4()
+    session.add(ChatPlace(id=place_id))
+    await session.commit()
+    folder = tmp_path / "places" / str(place_id) / "omp" / "--workspace--"
+    folder.mkdir(parents=True)
+    sid = uuid.uuid4()
+    (folder / f"2026-12-22T09-00-00-000Z_{sid}.jsonl").write_text(
+        _make_omp_line(short_id="place-1", timestamp="2026-12-22T09:00:00.000Z",
+                       model=LOCAL_MODEL, provider="mc-openai", input_tokens=100,
+                       output_tokens=7) + "\n")
+    h = datetime(2026, 12, 22, 9, tzinfo=UTC)
+    _box_hour(session, host, h, model=LOCAL_MODEL, generated=7)
+    await session.commit()
+
+    await run_harvest(session, machine=False, agent_base_paths=[str(tmp_path / "no-agents")],
+                      boss_base_paths=[], grok_log_path=str(tmp_path / "g"),
+                      hermes_state_db_path=str(tmp_path / "h"), heads_root=str(tmp_path / "no-heads"),
+                      places_root=str(tmp_path / "places"), agent_slug_map={}, task_workspace_map={})
+
+    ov = await _overview(session, "machine")
+    assert _source(ov, "chats")["local"]["tokens"] == 7
+    assert (_source(ov, "boxes")["local"]["tokens"] or 0) == 0
+    argyelan = await _overview(session, "argyelan")
+    assert _source(argyelan, "chats")["local"]["tokens"] == 7
+    assert _source(argyelan, "boxes") is None
+
+
 async def test_one_spelling_per_model(session):
     session.add_all([
         _row(NOW - timedelta(hours=1), model="Org/Cloud-Model-X", out=3, cost=0.1),

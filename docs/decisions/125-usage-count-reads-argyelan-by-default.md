@@ -38,7 +38,12 @@ Loosening it to count more would open chat content.
    runs, Argyelan's own service rows. The host's Claude Code transcripts,
    Grok's log and the Hermes ledger are not opened at all; the box ledger
    books no hours (a known box only moves its stored counters forward, a box
-   never seen is not recorded).
+   never seen is not recorded). A chat with its own place (ADR-121) is
+   Argyelan's own chat: the omp sessions directly in
+   `~/.mc/places/<place id>/omp/<cwd>/` (and a helper's one level deeper) are
+   read as `chat` rows (harness `omp`, the chat's agent when it has one) and,
+   where a local box served the model, taken from that box's count as ADR-126
+   decides.
 3. **On:** those sources are read in full (no per-line filter any more) and
    the box ledger books. Only numbers are stored. Switching on also reads
    what is already on disk and was not read before: lines written while the
