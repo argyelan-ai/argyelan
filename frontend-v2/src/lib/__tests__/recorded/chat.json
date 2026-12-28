@@ -1,0 +1,726 @@
+{
+ "list_projects": {
+  "method": "GET",
+  "path": "/api/v1/chat-projects",
+  "body": null,
+  "status": 200,
+  "answer": {
+   "projects": [
+    {
+     "id": "55555555-5555-4555-8555-555555555555",
+     "name": "website",
+     "public": false,
+     "main": "main",
+     "branches": [
+      {
+       "name": "main",
+       "at": "2030-01-02T01:04:05+00:00"
+      },
+      {
+       "name": "redesign",
+       "at": "2030-01-03T01:04:05+00:00"
+      }
+     ]
+    },
+    {
+     "id": "66666666-6666-4666-8666-666666666666",
+     "name": "handbook",
+     "public": true,
+     "main": "main",
+     "branches": [
+      {
+       "name": "main",
+       "at": "2030-01-02T01:04:04+00:00"
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "create_chat_plain": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "core": true,
+   "id": "99999999-9999-4999-8999-999999999999"
+  },
+  "status": 201,
+  "answer": {
+   "id": "99999999-9999-4999-8999-999999999999",
+   "title": "Chat",
+   "harness": "omp",
+   "model": "model-for-places",
+   "modelPinned": false,
+   "runtimeId": "44444444-4444-4444-8444-444444444444",
+   "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+   "agentDefault": false,
+   "nativeSessionId": null,
+   "ownerUserId": "11111111-1111-4111-8111-111111111111",
+   "pinned": false,
+   "archived": false,
+   "deleted": false,
+   "core": true,
+   "paused": false,
+   "clearedAt": null,
+   "lastActivityAt": null,
+   "createdAt": "2026-12-23T15:00:00+00:00",
+   "place": {
+    "own": true
+   }
+  }
+ },
+ "create_chat_project_main": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "core": true,
+   "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "project": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "branch": "main"
+   }
+  },
+  "status": 201,
+  "answer": {
+   "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "title": "Chat",
+   "harness": "omp",
+   "model": "model-for-places",
+   "modelPinned": false,
+   "runtimeId": "44444444-4444-4444-8444-444444444444",
+   "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+   "agentDefault": false,
+   "nativeSessionId": null,
+   "ownerUserId": "11111111-1111-4111-8111-111111111111",
+   "pinned": false,
+   "archived": false,
+   "deleted": false,
+   "core": true,
+   "paused": false,
+   "clearedAt": null,
+   "lastActivityAt": null,
+   "createdAt": "2026-12-23T15:00:01+00:00",
+   "project": {
+    "name": "website"
+   },
+   "place": {
+    "own": true
+   }
+  }
+ },
+ "create_chat_project_branch": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "core": true,
+   "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+   "project": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "branch": "redesign"
+   }
+  },
+  "status": 201,
+  "answer": {
+   "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+   "title": "Chat",
+   "harness": "omp",
+   "model": "model-for-places",
+   "modelPinned": false,
+   "runtimeId": "44444444-4444-4444-8444-444444444444",
+   "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+   "agentDefault": false,
+   "nativeSessionId": null,
+   "ownerUserId": "11111111-1111-4111-8111-111111111111",
+   "pinned": false,
+   "archived": false,
+   "deleted": false,
+   "core": true,
+   "paused": false,
+   "clearedAt": null,
+   "lastActivityAt": null,
+   "createdAt": "2026-12-23T15:00:02+00:00",
+   "project": {
+    "name": "website"
+   },
+   "place": {
+    "own": true
+   }
+  }
+ },
+ "create_chat_no_computer": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+  },
+  "status": 201,
+  "answer": {
+   "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+   "title": "Contract Omp",
+   "harness": "omp",
+   "model": "model-for-places",
+   "modelPinned": false,
+   "runtimeId": "44444444-4444-4444-8444-444444444444",
+   "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+   "agentDefault": false,
+   "nativeSessionId": null,
+   "ownerUserId": "11111111-1111-4111-8111-111111111111",
+   "pinned": false,
+   "archived": false,
+   "deleted": false,
+   "core": false,
+   "paused": false,
+   "clearedAt": null,
+   "lastActivityAt": null,
+   "createdAt": "2026-12-23T15:00:03+00:00"
+  }
+ },
+ "list_chats": {
+  "method": "GET",
+  "path": "/api/v1/chat-record/chats",
+  "body": null,
+  "status": 200,
+  "answer": {
+   "chats": [
+    {
+     "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+     "title": "Contract Omp",
+     "harness": "omp",
+     "model": "model-for-places",
+     "modelPinned": false,
+     "runtimeId": "44444444-4444-4444-8444-444444444444",
+     "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+     "agentDefault": false,
+     "nativeSessionId": null,
+     "ownerUserId": "11111111-1111-4111-8111-111111111111",
+     "pinned": false,
+     "archived": false,
+     "deleted": false,
+     "core": false,
+     "paused": false,
+     "clearedAt": null,
+     "lastActivityAt": null,
+     "createdAt": "2026-12-23T15:00:03",
+     "turnState": null,
+     "turnStateAt": null,
+     "events": 0,
+     "sessions": 0,
+     "failedSessions": 0,
+     "harnessLabel": "omp",
+     "boxName": null,
+     "modelLabel": null
+    },
+    {
+     "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+     "title": "Chat",
+     "harness": "omp",
+     "model": "model-for-places",
+     "modelPinned": false,
+     "runtimeId": "44444444-4444-4444-8444-444444444444",
+     "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+     "agentDefault": false,
+     "nativeSessionId": null,
+     "ownerUserId": "11111111-1111-4111-8111-111111111111",
+     "pinned": false,
+     "archived": false,
+     "deleted": false,
+     "core": true,
+     "paused": false,
+     "clearedAt": null,
+     "lastActivityAt": null,
+     "createdAt": "2026-12-23T15:00:02",
+     "project": {
+      "name": "website"
+     },
+     "turnState": null,
+     "turnStateAt": null,
+     "events": 0,
+     "sessions": 0,
+     "failedSessions": 0,
+     "harnessLabel": "omp",
+     "boxName": null,
+     "modelLabel": null
+    },
+    {
+     "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+     "title": "Chat",
+     "harness": "omp",
+     "model": "model-for-places",
+     "modelPinned": false,
+     "runtimeId": "44444444-4444-4444-8444-444444444444",
+     "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+     "agentDefault": false,
+     "nativeSessionId": null,
+     "ownerUserId": "11111111-1111-4111-8111-111111111111",
+     "pinned": false,
+     "archived": false,
+     "deleted": false,
+     "core": true,
+     "paused": false,
+     "clearedAt": null,
+     "lastActivityAt": null,
+     "createdAt": "2026-12-23T15:00:01",
+     "project": {
+      "name": "website"
+     },
+     "turnState": null,
+     "turnStateAt": null,
+     "events": 0,
+     "sessions": 0,
+     "failedSessions": 0,
+     "harnessLabel": "omp",
+     "boxName": null,
+     "modelLabel": null
+    },
+    {
+     "id": "99999999-9999-4999-8999-999999999999",
+     "title": "Chat",
+     "harness": "omp",
+     "model": "model-for-places",
+     "modelPinned": false,
+     "runtimeId": "44444444-4444-4444-8444-444444444444",
+     "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+     "agentDefault": false,
+     "nativeSessionId": null,
+     "ownerUserId": "11111111-1111-4111-8111-111111111111",
+     "pinned": false,
+     "archived": false,
+     "deleted": false,
+     "core": true,
+     "paused": false,
+     "clearedAt": null,
+     "lastActivityAt": null,
+     "createdAt": "2026-12-23T15:00:00",
+     "turnState": null,
+     "turnStateAt": null,
+     "events": 0,
+     "sessions": 0,
+     "failedSessions": 0,
+     "harnessLabel": "omp",
+     "boxName": null,
+     "modelLabel": null
+    },
+    {
+     "id": "88888888-8888-4888-8888-888888888888",
+     "title": "Contract Omp",
+     "harness": "omp",
+     "model": "model-for-places",
+     "modelPinned": false,
+     "runtimeId": "44444444-4444-4444-8444-444444444444",
+     "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+     "agentDefault": true,
+     "nativeSessionId": null,
+     "ownerUserId": null,
+     "pinned": false,
+     "archived": false,
+     "deleted": false,
+     "core": false,
+     "paused": false,
+     "clearedAt": null,
+     "lastActivityAt": null,
+     "createdAt": "2026-12-22T15:00:00",
+     "turnState": null,
+     "turnStateAt": null,
+     "events": 0,
+     "sessions": 0,
+     "failedSessions": 0,
+     "harnessLabel": "omp",
+     "boxName": null,
+     "modelLabel": null
+    }
+   ],
+   "enabled": true,
+   "furtherChatHarnesses": [
+    "claude",
+    "omp"
+   ],
+   "coreOn": true
+  }
+ },
+ "send_message": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/messages",
+  "body": {
+   "messageId": "00000000-0000-4000-8000-000000000001",
+   "text": "hello there",
+   "attachments": []
+  },
+  "status": 200,
+  "answer": {
+   "messageId": "00000000-0000-4000-8000-000000000001",
+   "duplicate": false,
+   "delivery": {
+    "state": "queued",
+    "attempt": 1
+   }
+  }
+ },
+ "send_queue": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/messages",
+  "body": {
+   "messageId": "00000000-0000-4000-8000-000000000002",
+   "text": "wait for me",
+   "attachments": [],
+   "deliver": "queue"
+  },
+  "status": 200,
+  "answer": {
+   "messageId": "00000000-0000-4000-8000-000000000002",
+   "duplicate": false,
+   "delivery": {
+    "state": "queued",
+    "attempt": 1
+   }
+  }
+ },
+ "send_steer": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/messages",
+  "body": {
+   "messageId": "00000000-0000-4000-8000-000000000003",
+   "text": "read this now",
+   "attachments": [],
+   "deliver": "steer"
+  },
+  "status": 200,
+  "answer": {
+   "messageId": "00000000-0000-4000-8000-000000000003",
+   "duplicate": false,
+   "delivery": {
+    "state": "queued",
+    "attempt": 1
+   }
+  }
+ },
+ "take_back": {
+  "method": "DELETE",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/messages/00000000-0000-4000-8000-000000000002",
+  "body": null,
+  "status": 200,
+  "answer": {
+   "messageId": "00000000-0000-4000-8000-000000000002",
+   "text": "wait for me",
+   "attachments": [],
+   "origin": "operator"
+  }
+ },
+ "stop_with_list": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/cancel",
+  "body": {
+   "takeBack": [
+    "00000000-0000-4000-8000-000000000003"
+   ],
+   "stopId": "00000000-0000-4000-8000-000000000004"
+  },
+  "status": 202,
+  "answer": {
+   "withdrawn": [],
+   "kept": [],
+   "lost": []
+  }
+ },
+ "stop_without_list": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/cancel",
+  "body": {
+   "stopId": "00000000-0000-4000-8000-000000000005"
+  },
+  "status": 202,
+  "answer": {
+   "withdrawn": [],
+   "kept": []
+  }
+ },
+ "answer_request": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/requests/req%3Ael-0123456789ab/answer",
+  "body": {
+   "action": "decline"
+  },
+  "status": 200,
+  "answer": {}
+ },
+ "create_chat_project_unreachable": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "core": true,
+   "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+   "project": {
+    "id": "66666666-6666-4666-8666-666666666666",
+    "branch": "main"
+   }
+  },
+  "status": 201,
+  "answer": {
+   "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+   "title": "Chat",
+   "harness": "omp",
+   "model": "model-for-places",
+   "modelPinned": false,
+   "runtimeId": "44444444-4444-4444-8444-444444444444",
+   "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+   "agentDefault": false,
+   "nativeSessionId": null,
+   "ownerUserId": "11111111-1111-4111-8111-111111111111",
+   "pinned": false,
+   "archived": false,
+   "deleted": false,
+   "core": true,
+   "paused": false,
+   "clearedAt": null,
+   "lastActivityAt": null,
+   "createdAt": "2026-12-23T15:00:04+00:00",
+   "project": {
+    "name": "handbook"
+   },
+   "place": {
+    "own": true
+   }
+  }
+ },
+ "fetch_project_copy": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/dddddddd-dddd-4ddd-8ddd-dddddddddddd/project/fetch",
+  "body": null,
+  "status": 202,
+  "answer": {}
+ },
+ "change_project_branch_unknown": {
+  "method": "PUT",
+  "path": "/api/v1/chat-record/chats/dddddddd-dddd-4ddd-8ddd-dddddddddddd/project",
+  "body": {
+   "project": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "branch": "nope"
+   }
+  },
+  "status": 409,
+  "answer": {
+   "detail": {
+    "reason": "branch_unknown"
+   }
+  }
+ },
+ "computer_github_on": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/computer/github",
+  "body": {
+   "on": true
+  },
+  "status": 200,
+  "answer": {
+   "on": true
+  }
+ },
+ "computer_github_off": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/computer/github",
+  "body": {
+   "on": false
+  },
+  "status": 200,
+  "answer": {
+   "on": false
+  }
+ },
+ "computer_off": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/computer/off",
+  "body": null,
+  "status": 200,
+  "answer": {}
+ },
+ "computer_on_by_send": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999/messages",
+  "body": {
+   "messageId": "00000000-0000-4000-8000-000000000006",
+   "text": "wake up",
+   "attachments": []
+  },
+  "status": 200,
+  "answer": {
+   "messageId": "00000000-0000-4000-8000-000000000006",
+   "duplicate": false,
+   "delivery": {
+    "state": "queued",
+    "attempt": 1
+   }
+  }
+ },
+ "rename": {
+  "method": "PATCH",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999",
+  "body": {
+   "title": "Renamed chat"
+  },
+  "status": 200,
+  "answer": {
+   "id": "99999999-9999-4999-8999-999999999999",
+   "title": "Renamed chat",
+   "harness": "omp",
+   "model": "model-for-places",
+   "modelPinned": false,
+   "runtimeId": "44444444-4444-4444-8444-444444444444",
+   "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+   "agentDefault": false,
+   "nativeSessionId": null,
+   "ownerUserId": "11111111-1111-4111-8111-111111111111",
+   "pinned": false,
+   "archived": false,
+   "deleted": false,
+   "core": true,
+   "paused": false,
+   "clearedAt": null,
+   "lastActivityAt": null,
+   "createdAt": "2026-12-23T15:00:00"
+  }
+ },
+ "archive": {
+  "method": "PATCH",
+  "path": "/api/v1/chat-record/chats/99999999-9999-4999-8999-999999999999",
+  "body": {
+   "archived": true
+  },
+  "status": 200,
+  "answer": {
+   "id": "99999999-9999-4999-8999-999999999999",
+   "title": "Renamed chat",
+   "harness": "omp",
+   "model": "model-for-places",
+   "modelPinned": false,
+   "runtimeId": "44444444-4444-4444-8444-444444444444",
+   "legacyAgentId": "22222222-2222-4222-8222-222222222222",
+   "agentDefault": false,
+   "nativeSessionId": null,
+   "ownerUserId": "11111111-1111-4111-8111-111111111111",
+   "pinned": false,
+   "archived": true,
+   "deleted": false,
+   "core": true,
+   "paused": false,
+   "clearedAt": null,
+   "lastActivityAt": null,
+   "createdAt": "2026-12-23T15:00:00"
+  }
+ },
+ "refuse_project_unknown_create": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "core": true,
+   "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+   "project": {
+    "id": "77777777-7777-4777-8777-777777777777",
+    "branch": "main"
+   }
+  },
+  "status": 409,
+  "answer": {
+   "detail": {
+    "reason": "project_unknown"
+   }
+  }
+ },
+ "refuse_branch_unknown_create": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "core": true,
+   "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+   "project": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "branch": "mc/secret"
+   }
+  },
+  "status": 409,
+  "answer": {
+   "detail": {
+    "reason": "branch_unknown"
+   }
+  }
+ },
+ "refuse_projects_off_create": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "22222222-2222-4222-8222-222222222222",
+   "core": true,
+   "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+   "project": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "branch": "main"
+   }
+  },
+  "status": 404,
+  "answer": {
+   "detail": {
+    "reason": "projects_off"
+   }
+  }
+ },
+ "refuse_projects_off_list": {
+  "method": "GET",
+  "path": "/api/v1/chat-projects",
+  "body": null,
+  "status": 404,
+  "answer": {
+   "detail": {
+    "reason": "projects_off"
+   }
+  }
+ },
+ "refuse_no_computer_create": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats",
+  "body": {
+   "agentId": "33333333-3333-4333-8333-333333333333",
+   "core": true,
+   "id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+   "project": {
+    "id": "55555555-5555-4555-8555-555555555555",
+    "branch": "main"
+   }
+  },
+  "status": 409,
+  "answer": {
+   "detail": {
+    "reason": "no_computer"
+   }
+  }
+ },
+ "refuse_no_computer_computer_off": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/cccccccc-cccc-4ccc-8ccc-cccccccccccc/computer/off",
+  "body": null,
+  "status": 409,
+  "answer": {
+   "detail": {
+    "reason": "no_computer"
+   }
+  }
+ },
+ "refuse_project_no_github": {
+  "method": "POST",
+  "path": "/api/v1/chat-record/chats/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/computer/github",
+  "body": {
+   "on": true
+  },
+  "status": 409,
+  "answer": {
+   "detail": {
+    "reason": "project_no_github"
+   }
+  }
+ }
+}
