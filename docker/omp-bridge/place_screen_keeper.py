@@ -129,6 +129,8 @@ CUT_UNCONFIRMED = "cut_unconfirmed"
 #: What the agent's model hears of its browser (``Keeper.untold``).
 HANDED_BACK = "handed_back"
 STARTED_ANEW = "started_anew"
+#: The pages a tab starts with: none of them is a page of anybody.
+BLANK = ("about:blank", "chrome://newtab", "chrome://new-tab-page")
 
 
 def untold(kind: str) -> dict:
@@ -434,8 +436,9 @@ class Keeper:
         #: (a person gave it back, the page as they left it) or STARTED_ANEW
         #: (it ended, the page is gone).
         self.untold: dict | None = None
-        self.generation = 0  # one more for every browser that ended
-        self.agent_was_here = False  # an agent connection in this browser
+        #: The model holds a page of this browser: an agent connection was in
+        #: it, or a person handed it back. Only then is its end told.
+        self.page_known = False
         self.door_taken = False
         self.cut_failed = False  # the last cut was not confirmed: nobody may be let in
         self.agent_queued = 0  # bytes waiting for all agent connections together
@@ -468,9 +471,9 @@ class Keeper:
         """The browser ended: every waiting call fails, every agent
         connection is closed (its sessions are gone with the browser)."""
         self.transport = None
-        self.generation += 1
-        self.untold = untold(STARTED_ANEW) if self.agent_was_here else None
-        self.agent_was_here = False
+        if self.page_known:  # else what is untold stays: a browser nobody used ended
+            self.untold = untold(STARTED_ANEW)
+        self.page_known = False
         for client, waiter in list(self._pending.values()):
             if client is None and not waiter.done():
                 waiter.set_exception(CdpError("browser_ended"))
@@ -683,8 +686,8 @@ class Keeper:
                 await self.call("Target.createTarget", {"url": "about:blank"})
 
     def shows_a_page(self) -> bool:
-        """A tab past the blank start page (a browser that ended has none)."""
-        return any(is_tab(i) and str(i.get("url", "")) not in ("", "about:blank") for i in self.targets.values())
+        """A tab past a blank start page (a browser that ended has none)."""
+        return any(is_tab(i) and not str(i.get("url", "") or BLANK[0]).startswith(BLANK) for i in self.targets.values())
 
     def tab_count(self) -> int:
         return sum(1 for i in self.targets.values() if is_tab(i))
@@ -930,7 +933,7 @@ class Keeper:
         session = got["sessionId"]
         client.root = session
         self.clients.add(client)
-        self.agent_was_here = self.agent_was_here or client.kind == "agent"
+        self.page_known = self.page_known or client.kind == "agent"
         self._own(client, session, page)
 
     def close_client(self, client: Client) -> list:
@@ -1327,6 +1330,13 @@ class Screen:
             return False
         return True
 
+    def _attach_browser(self, send: Callable[[bytes], None]) -> None:
+        """The last browser may have ended without being let go yet (its exit
+        was known, the one that follows it had not woken): that first."""
+        if self.keeper.transport is not None:
+            self.keeper.detach()
+        self.keeper.attach(send)
+
     async def _start_browser(self) -> None:
         loop = asyncio.get_running_loop()
         to_browser_r, to_browser_w = os.pipe()
@@ -1360,7 +1370,7 @@ class Screen:
 
         reader = asyncio.StreamReader(limit=MAX_BROWSER_MESSAGE)
         await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(from_browser_r, "rb", 0))
-        self.keeper.attach(send)
+        self._attach_browser(send)
         self._watch = loop.create_task(self._follow(self.browser, reader, writer))
         try:
             version = await self.keeper.call("Browser.getVersion", timeout=START_WAIT_S)
@@ -1831,7 +1841,6 @@ class Hand:
         #: line of an earlier one (still on its way) never types into the next.
         #: It starts anywhere: a keeper that started again does not repeat one.
         self.takes = secrets.randbelow(1 << 40)
-        self._page_of = -1  # the browser of the take (Keeper.generation)
 
     # -- take, hold, done -------------------------------------------------
 
@@ -1858,7 +1867,7 @@ class Hand:
                 raise CdpError(CUT_UNCONFIRMED)
             await self._let_go(close_menus=False, forget=True)  # nothing pressed, nothing copied from before
             self.takes += 1
-            k.person, self._page_of = True, k.generation
+            k.person = True
             self._hold()
             logger.info("control_taken")
             k._changed()
@@ -1896,10 +1905,11 @@ class Hand:
                 self._timer = None
             await self._let_go(close_menus=True, forget=True)
             # Before the door opens: the agent's next call may come at once.
-            # Only a page that lives: one the browser took with it is gone, and
-            # a new browser holds the person's page only if it shows one.
-            if had and (self._page_of == self.keeper.generation or self.keeper.shows_a_page()):
-                self.keeper.untold = untold(HANDED_BACK)
+            # Only a page that is there: one the browser took with it is gone,
+            # and a browser that started anew is blank until somebody opens one.
+            if had and self.keeper.shows_a_page():
+                # The model now holds a page of this browser: if it ends, it hears so.
+                self.keeper.untold, self.keeper.page_known = untold(HANDED_BACK), True
             await self._open()
             logger.info("control_given_back")
 
