@@ -74,6 +74,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.config import settings
 from app.models.runtime_token import RuntimeTokenCounter, RuntimeTokenHour
+from app.utils import ensure_aware
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,9 @@ async def book_counters(
     for comp in COMPONENTS:
         if counters.get(comp) is not None:
             setattr(state, f"last_{comp}", float(counters[comp]))
+    if state.updated_at is not None and at > ensure_aware(state.updated_at):
+        state.prev_gap_s = state.gap_s
+        state.gap_s = (at - ensure_aware(state.updated_at)).total_seconds()
     state.updated_at = at
 
     if any(deltas.values()):

@@ -27,31 +27,47 @@ behind an admin switch. The page needs one answer that respects that.
 2. **Scope by role:** `machine` (rows with origin `terminal` and the boxes on
    top of `chat` and `service`) only for an admin while the usage-scope switch
    is on; every other account, and the admin with the switch off, gets
-   `argyelan` (`chat` + `service`).
+   `argyelan` (`chat` + `service`). Paid money and the service entries
+   `voice`, `dictation`, `ollama_cloud` (which accounts are set up) are for an
+   admin only: everyone else gets `paid_week_usd: null` and no such entry.
 3. **One measure:** `tokens` are written (output) tokens everywhere.
    `list_usd` is the stored list price (input, cache, output): `null` when no
    row in it has a price, otherwise the sum of the priced ones. Paid money
    (`paid_usd`, `paid_week_usd`: the live voice) is never added to it.
-4. **Boxes:** box counter minus every local row that ran on that box (chat,
-   terminal, service), per UTC hour, never below 0. The runtimes table ties a
-   model to its box; boxes serving the same model are one pool; a box without
-   a counter is never subtracted from another. One hour of slack each way at
-   the hour edge: a shortfall first takes back the hour before, then carries
-   into the next one, never more than its own rows. The ledger knows no model:
-   box traffic is listed as model `unknown`.
+4. **Boxes:** box counter minus every row that ran on that box (chat,
+   terminal, service), per UTC hour, never below 0. Which box a row ran on is
+   stored on the row when it is booked (`model_usage_events.box_host_id`,
+   `usage_scope.place_boxes`, from the runtimes of that moment, disabled ones
+   included): a model id, compared without case and `org/` prefix, served by
+   exactly one box and by no cloud runtime. Migration 0253 places the existing
+   rows once by the same rule. A row without a box is never subtracted; the
+   calculation reads only that column, so renaming, moving or deleting a
+   runtime changes nothing in the past. **The hour edge, in one sentence:** an
+   hour's own shortfall (its rows above its counter) is used once — first
+   against the box-only tokens of the hour before, the rest against the next
+   hour — and an inherited shortfall is never carried further. The ledger
+   knows no model: box traffic is listed as model `unknown`.
 5. **The sums add up:** sources (`services` included) = days of this week =
    models, for cloud and local, tokens and list price, both scopes; the
    running week = those days. Proven with random data around midnight, the
    week change and both clock changes in Europe/Zurich, on SQLite and Postgres.
 6. **Fresh or stale:** `measured_at` is the last successful reading, also one
    that found nothing new: `usage_reads` (migration 0253) for `chats` and
-   `terminal`, written by `run_harvest`; the ledger state for the boxes.
-   `stale` after three missed rounds (harvest 150 s, ledger
-   `runtime_token_flush_interval`). A box whose host or every runtime is
-   switched off is not stale; a reader behind the switch is not in the answer.
+   `terminal`, written by `run_harvest` (a missing agent folder is no
+   reading); the ledger state for the boxes. Both keep their last two
+   intervals; `stale` = three of the source's own passes missed, the pass
+   being the longer of those two intervals (live 451–464 s for the harvest),
+   so nothing is hard coded and one quick extra pass does not shorten it.
+   Without a known rhythm nothing is stale. Turning the switch on arms the
+   terminal: it is not stale before its first due pass. A box whose host or
+   every runtime is switched off is not stale; a reader behind the switch is
+   not in the answer.
 7. **`complete_since`** (machine only): the first full day after both the
    oldest terminal row and the first box reading — derived, never written in.
 8. **Never in the answer:** a title, a folder, a session id or a source file.
+9. **One spelling per model** in `models[]` (no case, no `org/` prefix; the
+   spelling with the most tokens is shown). Rows dated after `now` are in no
+   day and no week.
 
 ## Consequences
 
@@ -63,10 +79,18 @@ behind an admin switch. The page needs one answer that respects that.
   and `playwright/readme-shots.mjs`. They still answer every account in full.
 - Box traffic before a box's first reading, and in hours the switch was off,
   is not known; such hours show no box traffic.
+- **Half-hour zones:** days end at midnight to the hour. Rows and box hours
+  are grouped by UTC hour (the box ledger books by the hour), so in a zone
+  with a 30 or 45 minute offset (Kolkata, Kathmandu) the first 30 or 45
+  minutes after midnight count to the day before. The sums still add up.
+- A model served by two boxes, or also by a cloud runtime, gets no box: its
+  rows are not subtracted, so if one of those boxes has a counter its box-only
+  traffic is too high by them. Live on 2026-12-28: 0 such rows (32 706 rows
+  placed, every local row).
 - Rows priced 0 in `model_prices` (the own boxes today) show a list price of
   0, not `null`.
 
 ## Way back
 
-Remove the endpoint and the module; migration 0253 drops `usage_reads`.
-Nothing else reads either.
+Remove the endpoint and the module; migration 0253 drops `usage_reads`,
+`box_host_id` and the two interval columns. Nothing else reads them.

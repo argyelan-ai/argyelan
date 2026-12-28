@@ -16,14 +16,16 @@ from tests.test_usage_overview import (  # noqa: F401 — collected again here, 
     test_boxes_are_the_counter_minus_every_local_row_per_hour,
     test_complete_since_on_midnight_is_that_day,
     test_days_end_at_midnight_in_the_asked_zone,
-    test_measured_at_and_stale,
+    test_a_later_change_to_a_runtime_changes_nothing_in_the_past,
+    test_a_row_gets_the_one_box_that_serves_its_model,
+    test_measured_at_and_stale_follow_the_real_rhythm,
     test_sources_days_and_models_add_up,
 )
 
 pytestmark = pytest.mark.postgres
 
 
-async def test_migration_0253_adds_the_reading_times_and_takes_them_back():
+async def test_migration_0253_places_existing_rows_and_takes_everything_back():
     import asyncpg
 
     base = os.environ["MC_TEST_DATABASE_URL"]
@@ -32,18 +34,49 @@ async def test_migration_0253_adds_the_reading_times_and_takes_them_back():
     admin = await asyncpg.connect(_admin_url(base))
     try:
         await admin.execute(f'CREATE DATABASE "{name}"')
-        _alembic(url, "upgrade", "0253_usage_reads")
+        _alembic(url, "upgrade", "0252_usage_origin")
         db = await asyncpg.connect(url.replace("+asyncpg", ""))
         try:
+            box_a, box_b = uuid.uuid4(), uuid.uuid4()
+            for host in (box_a, box_b):
+                await db.execute("INSERT INTO hosts (id, slug, display_name, kind, power_managed, enabled, ui_order, "
+                                 "autostart_enabled, created_at, updated_at) VALUES ($1, $2, 'h', 'agent', false, true, 0, "
+                                 "false, now(), now())", host, f"h-{host.hex[:6]}")
+            runtimes = [("one-box", box_a, False), ("two-boxes", box_a, True), ("two-boxes", box_b, True),
+                        ("box-and-cloud", box_a, True), ("box-and-cloud", None, True)]
+            for i, (model, host, enabled) in enumerate(runtimes):
+                await db.execute(
+                    "INSERT INTO runtimes (id, slug, display_name, runtime_type, endpoint, model_identifier, host_id, "
+                    "power_managed, autostart_supported, role_tags, supports_tools, supports_reasoning, "
+                    "supports_streaming, supports_vision, ui_order, enabled, single_instance, exclusive_memory, "
+                    "created_at, updated_at) VALUES ($1, $2, 'r', 'openai_compatible', 'http://x.invalid', $3, $4, "
+                    "false, false, '[]', false, false, true, false, 0, $5, false, false, now(), now())",
+                    uuid.uuid4(), f"rt-{i}", model, host, enabled)
+            rows = {"u1": ("Org/ONE-BOX", None), "u2": ("one-box", "cloud"), "u3": ("two-boxes", None),
+                    "u4": ("box-and-cloud", None), "u5": ("elsewhere", None)}
+            for uid, (model, locality) in rows.items():
+                await db.execute(
+                    "INSERT INTO model_usage_events (id, harness, model, session_id, message_uuid, input_tokens, "
+                    "output_tokens, cache_read_tokens, cache_write_tokens, ts, harvested_at, source_file, origin, "
+                    "locality) VALUES ($1, 'h', $2, 's', $3, 1, 2, 0, 0, now(), now(), 'f', 'chat', $4)",
+                    uuid.uuid4(), model, uid, locality)
+
+            _alembic(url, "upgrade", "0253_usage_reads")
+            got = {r["message_uuid"]: r["box_host_id"] for r in await db.fetch(
+                "SELECT message_uuid, box_host_id FROM model_usage_events")}
+            assert got == {"u1": box_a, "u2": None, "u3": None, "u4": None, "u5": None}
             await db.execute("INSERT INTO usage_reads (reader, measured_at) VALUES ('chats', now())")
             with pytest.raises(asyncpg.UniqueViolationError):
-                await db.execute("INSERT INTO usage_reads (reader, measured_at) VALUES ('chats', now())")
-            with pytest.raises(asyncpg.NotNullViolationError):
-                await db.execute("INSERT INTO usage_reads (reader) VALUES ('terminal')")
+                await db.execute("INSERT INTO usage_reads (reader) VALUES ('chats')")
+
             _alembic(url, "downgrade", "0252_usage_origin")
             assert await db.fetchval("SELECT to_regclass('usage_reads')") is None
+            columns = {r["column_name"] for r in await db.fetch(
+                "SELECT column_name FROM information_schema.columns WHERE table_name IN "
+                "('model_usage_events', 'model_usage_events_removed', 'runtime_token_counters')")}
+            assert not columns & {"box_host_id", "gap_s", "prev_gap_s"}
+            assert await db.fetchval("SELECT count(*) FROM model_usage_events") == len(rows)
             _alembic(url, "upgrade", "0253_usage_reads")
-            assert await db.fetchval("SELECT count(*) FROM usage_reads") == 0
         finally:
             await db.close()
     finally:

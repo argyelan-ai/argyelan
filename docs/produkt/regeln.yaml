@@ -535,17 +535,22 @@ rules:
     checked: 2026-12-28
 
   - id: R-usage-overview-one-answer
-    says: "The Insights page reads one answer (GET /api/v1/intelligence/overview): tokens are written (output) tokens everywhere; list_usd is null when no row has a price and is never added to paid money (paid_usd, paid_week_usd); scope machine (terminal rows and the boxes) only for an admin while the usage-scope switch is on, every other account gets argyelan (origin chat and service). Boxes are the box counter minus every local row that ran on that box, per hour, never below 0, one hour of slack at the hour edge. Sources (services included) = days of this week = models, cloud and local, tokens and list price. measured_at moves on every successful reading, also an empty one (usage_reads, the ledger state); stale after three missed rounds, never for a box switched off on purpose. No title, folder, session id or source file in the answer."
+    says: "The Insights page reads one answer (GET /api/v1/intelligence/overview): tokens are written (output) tokens everywhere; list_usd is null when no row has a price and is never added to paid money; paid money and the services set up (voice, dictation, Ollama Cloud) only for an admin; scope machine (terminal rows and the boxes) only for an admin while the usage-scope switch is on, every other account gets argyelan (origin chat and service). The box a row ran on is stored on the row when booked (box_host_id) and is the only thing the box calculation reads; boxes are the box counter minus those rows, per hour, never below 0, an hour's own shortfall used once (back, then forward). Sources (services included) = days of this week = models, cloud and local, tokens and list price; one spelling per model; rows dated in the future in no day. measured_at moves on every successful reading, also an empty one; stale after three of the source's own passes (longest of its last two intervals), never without a known rhythm, never before the first due pass after switching on, never for a box switched off on purpose. No title, folder, session id or source file in the answer."
     source: "docs/decisions/126-insights-overview-one-answer.md"
     owner: backend/app/services/usage_overview.py
-    applies_to: ["backend/app/services/usage_overview.py", "backend/app/services/token_harvester.py", "backend/app/routers/system.py", "backend/app/models/usage_read.py"]
+    applies_to: ["backend/app/services/usage_overview.py", "backend/app/services/usage_scope.py", "backend/app/services/token_harvester.py", "backend/app/services/runtime_token_ledger.py", "backend/app/routers/system.py", "backend/app/models/usage_read.py"]
     enforced_by:
       - {test: "backend/tests/test_usage_overview.py::test_sources_days_and_models_add_up"}
       - {test: "backend/tests/test_usage_overview.py::test_only_an_admin_sees_the_machine"}
+      - {test: "backend/tests/test_usage_overview.py::test_money_and_the_services_set_up_only_for_an_admin"}
       - {test: "backend/tests/test_usage_overview.py::test_boxes_are_the_counter_minus_every_local_row_per_hour"}
-      - {test: "backend/tests/test_usage_overview.py::test_an_answer_across_the_hour_edge_counts_once"}
+      - {test: "backend/tests/test_usage_overview.py::test_an_hours_own_shortfall_is_used_once"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_later_change_to_a_runtime_changes_nothing_in_the_past"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_row_gets_the_one_box_that_serves_its_model"}
       - {test: "backend/tests/test_usage_overview.py::test_no_price_is_null_and_part_price_is_the_known_part"}
       - {test: "backend/tests/test_usage_overview.py::test_paid_money_stays_apart_from_the_list_price"}
+      - {test: "backend/tests/test_usage_overview.py::test_measured_at_and_stale_follow_the_real_rhythm"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_source_just_switched_on_is_not_stale_before_its_first_due_pass"}
       - {test: "backend/tests/test_usage_overview.py::test_a_pass_with_nothing_new_still_moves_measured_at"}
       - {test: "backend/tests/test_usage_overview.py::test_a_box_switched_off_on_purpose_is_not_stale"}
       - {test: "backend/tests/test_usage_overview.py::test_the_answer_names_no_title_folder_session_or_file"}

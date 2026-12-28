@@ -40,12 +40,12 @@ CLOUD_MODEL = "cloud-model-x"
 def _row(ts: datetime, *, origin: str = "chat", model: str = CLOUD_MODEL, out: int = 10,
          inp: int = 1, cache_read: int = 0, cache_write: int = 0, cost: float | None = 0.5,
          locality: str | None = None, harness: str = "cli-bridge", source_file: str = "f",
-         session_id: str = "s") -> ModelUsageEvent:
+         session_id: str = "s", box: uuid.UUID | None = None) -> ModelUsageEvent:
     return ModelUsageEvent(
         harness=harness, model=model, session_id=session_id, message_uuid=uuid.uuid4().hex,
         input_tokens=inp, output_tokens=out, cache_read_tokens=cache_read,
         cache_write_tokens=cache_write, cost_usd=cost, ts=ts, source_file=source_file,
-        origin=origin, locality=locality,
+        origin=origin, locality=locality, box_host_id=box,
     )
 
 
@@ -70,6 +70,12 @@ async def _boxes(session, *, first_seen: datetime, host_enabled: bool = True,
     ])
     await session.commit()
     return read.id
+
+
+async def _other(session) -> uuid.UUID:
+    from sqlmodel import select
+
+    return (await session.exec(select(Host.id).where(Host.slug == "box-other"))).one()
 
 
 def _hour(session, host_id, at: datetime, generated: int, prompt: int = 0) -> None:
@@ -169,11 +175,12 @@ async def test_boxes_are_the_counter_minus_every_local_row_per_hour(session):
     h = datetime(2026, 12, 22, 8, tzinfo=UTC)
     _hour(session, host, h, generated=1000)
     session.add_all([
-        _row(h + timedelta(minutes=5), origin="chat", model=LOCAL_MODEL, out=100, cost=0.0),
-        _row(h + timedelta(minutes=6), origin="terminal", model=LOCAL_MODEL, out=200, cost=0.0),
-        _row(h + timedelta(minutes=7), origin="service", model=LOCAL_MODEL, out=50, cost=0.0),
+        _row(h + timedelta(minutes=5), origin="chat", model=LOCAL_MODEL, out=100, cost=0.0, box=host),
+        _row(h + timedelta(minutes=6), origin="terminal", model=LOCAL_MODEL, out=200, cost=0.0, box=host),
+        _row(h + timedelta(minutes=7), origin="service", model=LOCAL_MODEL, out=50, cost=0.0, box=host),
         # ran on the box without a counter: never taken from this box
-        _row(h + timedelta(minutes=8), origin="chat", model=LOCAL_ELSEWHERE, out=70, cost=0.0),
+        _row(h + timedelta(minutes=8), origin="chat", model=LOCAL_ELSEWHERE, out=70, cost=0.0,
+             box=await _other(session)),
     ])
     await session.commit()
 
@@ -193,7 +200,7 @@ async def test_boxes_never_below_zero(session):
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
     h = datetime(2026, 12, 22, 3, tzinfo=UTC)
     _hour(session, host, h, generated=10)
-    session.add(_row(h + timedelta(minutes=1), model=LOCAL_MODEL, out=500, cost=0.0))
+    session.add(_row(h + timedelta(minutes=1), model=LOCAL_MODEL, out=500, cost=0.0, box=host))
     await session.commit()
     assert _source(await _overview(session, "machine"), "boxes")["local"]["tokens"] == 0
 
@@ -203,16 +210,16 @@ async def test_an_answer_across_the_hour_edge_counts_once(session):
     way round): neighbouring hours net out, nothing is counted twice."""
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
     _hour(session, host, datetime(2026, 12, 22, 9, tzinfo=UTC), generated=300)
-    session.add(_row(datetime(2026, 12, 22, 8, 59, tzinfo=UTC), model=LOCAL_MODEL, out=300, cost=0.0))
+    session.add(_row(datetime(2026, 12, 22, 8, 59, tzinfo=UTC), model=LOCAL_MODEL, out=300, cost=0.0, box=host))
     _hour(session, host, datetime(2026, 12, 22, 4, tzinfo=UTC), generated=80)
-    session.add(_row(datetime(2026, 12, 22, 5, 1, tzinfo=UTC), model=LOCAL_MODEL, out=80, cost=0.0))
+    session.add(_row(datetime(2026, 12, 22, 5, 1, tzinfo=UTC), model=LOCAL_MODEL, out=80, cost=0.0, box=host))
     await session.commit()
     assert _source(await _overview(session, "machine"), "boxes")["local"]["tokens"] == 0
 
 
 async def test_a_deficit_does_not_eat_later_hours(session):
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
-    session.add(_row(datetime(2026, 12, 22, 1, 30, tzinfo=UTC), model=LOCAL_MODEL, out=500, cost=0.0))
+    session.add(_row(datetime(2026, 12, 22, 1, 30, tzinfo=UTC), model=LOCAL_MODEL, out=500, cost=0.0, box=host))
     _hour(session, host, datetime(2026, 12, 22, 5, tzinfo=UTC), generated=40)
     await session.commit()
     assert _source(await _overview(session, "machine"), "boxes")["local"]["tokens"] == 40
@@ -220,10 +227,131 @@ async def test_a_deficit_does_not_eat_later_hours(session):
 
 async def test_rows_before_the_first_box_reading_are_not_taken_from_it(session):
     host = await _boxes(session, first_seen=datetime(2026, 12, 22, 6, 30, tzinfo=UTC))
-    session.add(_row(datetime(2026, 12, 22, 5, 50, tzinfo=UTC), model=LOCAL_MODEL, out=60, cost=0.0))
+    session.add(_row(datetime(2026, 12, 22, 5, 50, tzinfo=UTC), model=LOCAL_MODEL, out=60, cost=0.0, box=host))
     _hour(session, host, datetime(2026, 12, 22, 6, tzinfo=UTC), generated=100)
     await session.commit()
     assert _source(await _overview(session, "machine"), "boxes")["local"]["tokens"] == 100
+
+
+@pytest.mark.parametrize("box,rows,want", [
+    ([0, 60, 60, 60], [100, 60, 60, 0], [0, 0, 0, 60]),   # an inherited shortfall goes no further
+    ([0, 300], [300, 0], [0, 0]),                         # row 08:59, box reading 09:00
+    ([80, 0], [0, 80], [0, 0]),                           # box read before the row was written
+    ([0] + [60] * 20 + [60], [100] + [60] * 20 + [0], [0] * 21 + [60]),
+    ([10], [500], [0]),
+])
+def test_an_hours_own_shortfall_is_used_once(box, rows, want):
+    assert usage_overview.net_hours(box, rows) == want
+
+
+async def test_a_later_change_to_a_runtime_changes_nothing_in_the_past(session):
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    h = datetime(2026, 12, 22, 8, tzinfo=UTC)
+    _hour(session, host, h, generated=1000)
+    session.add(_row(h + timedelta(minutes=5), model=LOCAL_MODEL, out=1000, cost=0.0))
+    await session.commit()
+    await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    before = await _overview(session, "machine")
+    assert _source(before, "boxes")["local"]["tokens"] == 0
+    assert before["days"][-1] == {"date": "2026-12-22", "cloud": {"tokens": 0, "list_usd": None},
+                                  "local": {"tokens": 1000, "list_usd": 0.0}}
+
+    rt = (await session.exec(select(Runtime).where(Runtime.slug == "rt-a"))).one()
+    rt.model_identifier = "something-else"                  # id replaced in place
+    session.add(Runtime(slug="rt-cloud-a", display_name="C2", runtime_type="anthropic",
+                        endpoint="https://cloud.invalid", model_identifier=LOCAL_MODEL))
+    await session.commit()
+    assert (await _overview(session, "machine"))["days"][-1] == before["days"][-1]
+    rt.host_id = await _other(session)                       # moved to another box
+    await session.commit()
+    assert (await _overview(session, "machine"))["days"][-1] == before["days"][-1]
+    await session.delete(rt)                                 # deleted
+    await session.commit()
+    after = await _overview(session, "machine")
+    assert after["days"][-1] == before["days"][-1]
+    assert _source(after, "boxes")["local"]["tokens"] == 0
+
+
+async def test_a_row_gets_the_one_box_that_serves_its_model(session):
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30), runtime_enabled=False)
+    other = await _other(session)
+    session.add_all([
+        Runtime(slug="rt-twice", display_name="T", runtime_type="openai_compatible",
+                endpoint="http://t.invalid/v1", model_identifier="on-two-boxes", host_id=host),
+        Runtime(slug="rt-twice-2", display_name="T2", runtime_type="openai_compatible",
+                endpoint="http://t2.invalid/v1", model_identifier="on-two-boxes", host_id=other),
+        Runtime(slug="rt-also-cloud", display_name="A", runtime_type="openai_compatible",
+                endpoint="http://a.invalid/v1", model_identifier="also-in-the-cloud", host_id=host),
+        Runtime(slug="rt-also-cloud-2", display_name="A2", runtime_type="anthropic",
+                endpoint="https://c.invalid", model_identifier="also-in-the-cloud"),
+    ])
+    rows = {
+        "plain": _row(NOW, model=LOCAL_MODEL),                 # the runtime is disabled: still its box
+        "spelled": _row(NOW, model="Some-Org/BOX-Model-A"),
+        "booked-cloud": _row(NOW, model=LOCAL_MODEL, locality="cloud"),
+        "two": _row(NOW, model="on-two-boxes"),
+        "cloud-too": _row(NOW, model="also-in-the-cloud"),
+        "cloud": _row(NOW, model=CLOUD_MODEL),
+        "old": _row(NOW, model=LOCAL_MODEL),
+        "placed": _row(NOW, model=LOCAL_MODEL, box=other),
+    }
+    session.add_all(rows.values())
+    await session.commit()
+    rows["old"].harvested_at = NOW - timedelta(days=3)
+    await session.commit()
+    assert await usage_scope.place_boxes(session, since=NOW - timedelta(days=1)) == 2
+    got = {name: (await session.exec(select(ModelUsageEvent.box_host_id)
+                                     .where(ModelUsageEvent.id == r.id))).one()
+           for name, r in rows.items()}
+    assert got == {"plain": host, "spelled": host, "booked-cloud": None, "two": None,
+                   "cloud-too": None, "cloud": None, "old": None, "placed": other}
+
+
+async def test_the_harvest_places_its_rows(session, tmp_path):
+    from sqlmodel import select
+
+    from app.services.token_harvester import run_harvest
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    path = tmp_path / "agents" / "rex" / "claude-config" / "projects" / "p" / "a.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "type": "assistant", "uuid": "line-1", "sessionId": "s", "timestamp": "2026-12-22T09:00:00.000Z",
+        "cwd": "/w", "message": {"id": "m1", "role": "assistant", "model": LOCAL_MODEL,
+                                 "usage": {"input_tokens": 1, "output_tokens": 7}},
+    }) + "\n")
+    await run_harvest(session, machine=False, agent_base_paths=[str(tmp_path / "agents")],
+                      boss_base_paths=[], grok_log_path=str(tmp_path / "g"),
+                      hermes_state_db_path=str(tmp_path / "h"), heads_root=str(tmp_path / "heads"),
+                      agent_slug_map={}, task_workspace_map={})
+    assert (await session.exec(select(ModelUsageEvent.box_host_id))).one() == host
+
+
+async def test_one_spelling_per_model(session):
+    session.add_all([
+        _row(NOW - timedelta(hours=1), model="Org/Cloud-Model-X", out=3, cost=0.1),
+        _row(NOW - timedelta(hours=1), model=CLOUD_MODEL, out=5, cost=0.2),
+        _row(NOW - timedelta(hours=1), model="CLOUD-MODEL-X", out=1, cost=None),
+    ])
+    await session.commit()
+    models = (await _overview(session))["models"]
+    assert len(models) == 1
+    assert models[0]["model"] == CLOUD_MODEL and models[0]["tokens"] == 9
+    assert models[0]["list_usd"] == pytest.approx(0.3)
+
+
+async def test_a_row_dated_in_the_future_is_in_no_day_and_no_week(session):
+    session.add(_row(NOW + timedelta(hours=3), out=100))
+    session.add(_row(NOW - timedelta(hours=1), out=5))
+    await session.commit()
+    ov = await _overview(session, tz="UTC")
+    assert ov["days"][-1]["cloud"]["tokens"] == 5
+    assert ov["weeks"][-1]["cloud"]["tokens"] == 5
+    assert _source(ov, "chats")["cloud"]["tokens"] == 5
 
 
 # ── the sums add up ───────────────────────────────────────────────────────
@@ -271,13 +399,17 @@ _NOWS = [
 async def test_sources_days_and_models_add_up(session, now, seed):
     rnd = random.Random(seed)
     host = await _boxes(session, first_seen=now - timedelta(days=20))
+    boxes = {LOCAL_MODEL: host, LOCAL_ELSEWHERE: await _other(session)}
     for _ in range(400):
-        ts = now - timedelta(minutes=rnd.randint(0, 60 * 24 * 12))
-        model = rnd.choice([CLOUD_MODEL, "unpriced-model", LOCAL_MODEL, LOCAL_ELSEWHERE])
+        # a few rows lie in the future: in no day and no week
+        ts = now - timedelta(minutes=rnd.randint(-120, 60 * 24 * 12))
+        model = rnd.choice([CLOUD_MODEL, "unpriced-model", LOCAL_MODEL, LOCAL_ELSEWHERE, "Org/Box-Model-A"])
         cost = None if model == "unpriced-model" or rnd.random() < 0.1 else round(rnd.random(), 3)
+        locality = rnd.choice([None, None, "local", "cloud"])
+        box = boxes.get(model) if locality != "cloud" and rnd.random() < 0.8 else None
         session.add(_row(ts, origin=rnd.choice(["chat", "terminal", "service", "chat"]),
                          model=model, out=rnd.randint(0, 900), inp=rnd.randint(0, 50), cost=cost,
-                         locality=rnd.choice([None, None, "local", "cloud"])))
+                         locality=locality, box=box))
     seen = set()
     for _ in range(120):
         at = (now - timedelta(hours=rnd.randint(0, 24 * 12))).replace(minute=0, second=0, microsecond=0)
@@ -297,41 +429,115 @@ async def test_sources_days_and_models_add_up(session, now, seed):
 # ── when each source last answered ────────────────────────────────────────
 
 
-async def test_measured_at_and_stale(session):
-    session.add(UsageRead(reader="chats", measured_at=NOW - timedelta(minutes=2)))
-    session.add(UsageRead(reader="terminal", measured_at=NOW - timedelta(minutes=30)))
+# The live rhythm (measured 28.12.): one harvest pass every 451-464 s.
+PASS = 455.0
+
+
+async def test_measured_at_and_stale_follow_the_real_rhythm(session):
+    session.add(UsageRead(reader="chats", measured_at=NOW - timedelta(seconds=3 * PASS - 30),
+                          gap_s=PASS, prev_gap_s=PASS - 4))
+    session.add(UsageRead(reader="terminal", measured_at=NOW - timedelta(seconds=3 * PASS + 30),
+                          gap_s=PASS, prev_gap_s=PASS))
     await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=4))
     ov = await _overview(session, "machine")
-    chats, terminal, boxes = (_source(ov, i) for i in ("chats", "terminal", "boxes"))
-    assert chats["measured_at"] == (NOW - timedelta(minutes=2)).isoformat() and not chats["stale"]
-    assert terminal["stale"] is True  # three passes (7.5 min) missed
-    assert boxes["measured_at"] == (NOW - timedelta(minutes=4)).isoformat() and not boxes["stale"]
+    chats, terminal = _source(ov, "chats"), _source(ov, "terminal")
+    assert chats["measured_at"] == (NOW - timedelta(seconds=3 * PASS - 30)).isoformat()
+    assert chats["stale"] is False  # two and a half passes late: not yet
+    assert terminal["stale"] is True  # three passes missed
 
 
-async def test_a_box_not_read_for_three_rounds_is_stale(session):
-    await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=16))
+async def test_one_quick_extra_pass_does_not_shorten_the_rhythm(session):
+    session.add(UsageRead(reader="chats", measured_at=NOW - timedelta(seconds=2 * PASS),
+                          gap_s=5, prev_gap_s=PASS))
+    assert _source(await _overview(session), "chats")["stale"] is False
+
+
+async def test_without_a_known_rhythm_nothing_is_stale(session):
+    session.add(UsageRead(reader="chats", measured_at=NOW - timedelta(days=2)))
+    ov = await _overview(session, "machine")
+    assert _source(ov, "chats")["stale"] is False
+    assert _source(ov, "terminal")["stale"] is False and _source(ov, "terminal")["measured_at"] is None
+    assert _source(ov, "boxes")["stale"] is False  # no box to read
+
+
+async def test_a_source_just_switched_on_is_not_stale_before_its_first_due_pass(session):
+    session.add(UsageRead(reader="chats", measured_at=NOW, gap_s=PASS, prev_gap_s=PASS))
+    session.add(UsageRead(reader="terminal", measured_at=NOW - timedelta(days=3),
+                          armed_at=NOW - timedelta(seconds=PASS)))
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "terminal")["stale"] is False
+    row = await session.get(UsageRead, "terminal")
+    row.armed_at = NOW - timedelta(seconds=3 * PASS + 1)
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "terminal")["stale"] is True
+
+
+async def test_turning_the_switch_on_arms_the_terminal(session):
+    await usage_scope.set_machine(session, True)
+    first = (await session.get(UsageRead, "terminal")).armed_at
+    assert first is not None
+    await usage_scope.set_machine(session, True)  # already on: no new start
+    assert (await session.get(UsageRead, "terminal")).armed_at == first
+
+
+async def test_each_reading_keeps_the_last_two_intervals(session):
+    at = NOW - timedelta(seconds=2 * PASS)
+    for k in range(3):
+        await usage_scope.mark_read(session, "chats", at + timedelta(seconds=k * PASS + k))
+    row = await session.get(UsageRead, "chats")
+    assert (row.gap_s, row.prev_gap_s) == (PASS + 1, PASS + 1)
+
+
+async def test_a_box_not_read_for_three_of_its_rounds_is_stale(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=16))
+    counter = (await session.exec(__import__("sqlmodel").select(RuntimeTokenCounter))).one()
+    counter.gap_s, counter.prev_gap_s = 300.0, 310.0
+    await session.commit()
     assert _source(await _overview(session, "machine"), "boxes")["stale"] is True
+    counter.gap_s = counter.prev_gap_s = 400.0  # a slower ledger: 16 min is not three rounds
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["stale"] is False
+    assert host
+
+
+async def test_the_ledger_keeps_its_last_two_intervals(session):
+    from app.services.runtime_token_ledger import book_counters
+
+    host = uuid.uuid4()
+    t0 = NOW - timedelta(hours=1)
+    for k, sec in enumerate((0, 300, 610)):
+        await book_counters(session, host_id=host, engine="vllm",
+                            counters={"prompt": 10.0 * k, "cached": 0.0, "generated": 5.0 * k},
+                            at=t0 + timedelta(seconds=sec))
+    c = (await session.exec(__import__("sqlmodel").select(RuntimeTokenCounter))).one()
+    assert (c.gap_s, c.prev_gap_s) == (310.0, 300.0)
 
 
 @pytest.mark.parametrize("off", ["host", "runtime"])
 async def test_a_box_switched_off_on_purpose_is_not_stale(session, off):
     await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(days=1),
                  host_enabled=off != "host", runtime_enabled=off != "runtime")
+    counter = (await session.exec(__import__("sqlmodel").select(RuntimeTokenCounter))).one()
+    counter.gap_s = counter.prev_gap_s = 300.0
+    await session.commit()
     boxes = _source(await _overview(session, "machine"), "boxes")
     assert boxes["stale"] is False
     assert boxes["measured_at"] == (NOW - timedelta(days=1)).isoformat()
 
 
-async def test_a_never_read_source_is_stale_only_when_it_should_answer(session):
-    ov = await _overview(session, "machine")
-    assert _source(ov, "chats")["stale"] is True and _source(ov, "chats")["measured_at"] is None
-    assert _source(ov, "terminal")["stale"] is True
-    assert _source(ov, "boxes")["stale"] is False  # no box to read
+async def test_a_missing_agent_folder_is_no_reading(session, tmp_path):
+    from app.services.token_harvester import run_harvest
+
+    await run_harvest(session, machine=False, agent_base_paths=[str(tmp_path / "nowhere")],
+                      boss_base_paths=[], grok_log_path=str(tmp_path / "g"), hermes_state_db_path=str(tmp_path / "h"),
+                      heads_root=str(tmp_path / "heads"), agent_slug_map={}, task_workspace_map={})
+    assert await session.get(UsageRead, "chats") is None
 
 
 async def test_a_pass_with_nothing_new_still_moves_measured_at(session, tmp_path):
     from app.services.token_harvester import run_harvest
 
+    (tmp_path / "agents").mkdir()
     empty = dict(agent_base_paths=[str(tmp_path / "agents")], boss_base_paths=[str(tmp_path / "none")],
                  grok_log_path=str(tmp_path / "g.jsonl"), hermes_state_db_path=str(tmp_path / "h.db"),
                  heads_root=str(tmp_path / "heads"), agent_slug_map={}, task_workspace_map={})
@@ -366,7 +572,7 @@ async def test_paid_money_stays_apart_from_the_list_price(session, monkeypatch):
                               last_seen_at=NOW - timedelta(days=3), duration_s=60, cost_usd=9.0))
     session.add(_row(NOW - timedelta(hours=1), cost=1.0, out=5))
     await session.commit()
-    ov = await _overview(session)
+    ov = await _overview(session, admin=True)
     assert ov["paid_week_usd"] == pytest.approx(0.42)
     voice = next(s for s in ov["services"] if s["id"] == "voice")
     assert voice["measured"] is True and voice["paid_usd"] == pytest.approx(0.42)
@@ -379,7 +585,7 @@ async def test_no_voice_set_up_means_paid_unknown(session, monkeypatch):
     from app.config import settings
 
     monkeypatch.setattr(settings, "voice_live_enabled", False)
-    ov = await _overview(session)
+    ov = await _overview(session, admin=True)
     assert ov["paid_week_usd"] is None
     assert all(s["id"] != "voice" for s in ov["services"])
 
@@ -388,7 +594,7 @@ async def test_a_service_nobody_can_measure_says_so(session, monkeypatch):
     from app.config import settings
 
     monkeypatch.setattr(settings, "ai_insights_provider", "ollama_cloud")
-    ov = await _overview(session)
+    ov = await _overview(session, admin=True)
     cloud = next(s for s in ov["services"] if s["id"] == "ollama_cloud")
     assert cloud == {"id": "ollama_cloud", "name": "Ollama Cloud", "measured": False,
                      "measured_at": None, "tokens": None, "list_usd": None, "paid_usd": None}
@@ -397,10 +603,10 @@ async def test_a_service_nobody_can_measure_says_so(session, monkeypatch):
 async def test_dictation_with_a_cloud_key_is_listed_as_not_measured(session):
     from app.models.secret import Secret
 
-    assert all(s["id"] != "dictation" for s in (await _overview(session))["services"])
+    assert all(s["id"] != "dictation" for s in (await _overview(session, admin=True))["services"])
     session.add(Secret(key="elevenlabs_api_key", encrypted_value="not-a-real-value"))
     await session.commit()
-    dictation = next(s for s in (await _overview(session))["services"] if s["id"] == "dictation")
+    dictation = next(s for s in (await _overview(session, admin=True))["services"] if s["id"] == "dictation")
     assert dictation["measured"] is False and dictation["tokens"] is None
 
 
@@ -537,3 +743,36 @@ async def test_the_endpoint_refuses_an_unknown_zone_and_needs_a_login(client, au
     assert (await auth_client.get("/api/v1/intelligence/overview?tz=Mars/Olympus")).status_code == 422
     client.headers.pop("Authorization", None)
     assert (await client.get("/api/v1/intelligence/overview")).status_code in (401, 403)
+
+
+async def _seed_money() -> None:
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from app.models.secret import Secret
+    from tests.conftest import test_engine
+
+    now = datetime.now(UTC)
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        s.add(VoiceLiveCall(ref_hash=uuid.uuid4().hex, model="realtime", started_at=now - timedelta(minutes=3),
+                            last_seen_at=now - timedelta(minutes=1), duration_s=60, cost_usd=12.34))
+        s.add(Secret(key="elevenlabs_api_key", encrypted_value="not-a-real-value"))
+        await s.commit()
+
+
+@pytest.mark.parametrize("role", ["viewer", "operator", "admin"])
+async def test_money_and_the_services_set_up_only_for_an_admin(client, role, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "voice_live_enabled", True)
+    monkeypatch.setattr(settings, "ai_insights_provider", "ollama_cloud")
+    await _seed_money()
+    await _login_as(client, role)
+    ov = (await client.get("/api/v1/intelligence/overview?days=7&weeks=2&tz=UTC")).json()
+    ids = {s["id"] for s in ov["services"]}
+    if role == "admin":
+        assert ov["paid_week_usd"] == pytest.approx(12.34)
+        assert {"voice", "dictation", "ollama_cloud"} <= ids
+    else:
+        assert ov["paid_week_usd"] is None
+        assert not ids & {"voice", "dictation", "ollama_cloud"}
+        assert "12.34" not in json.dumps(ov)

@@ -1224,7 +1224,9 @@ async def run_harvest(
     from app.services.claude_chat_runner import CHATS_DIRNAME
 
     # Which passes finished (usage_reads: the overview's measured_at/stale).
-    chats_read = outside_read = True
+    # A missing agent folder is no reading.
+    chats_read = any(Path(b).exists() for b in agent_base_paths)
+    outside_read = True
     try:
         for base_str in agent_base_paths:
             base = Path(base_str)
@@ -1367,6 +1369,20 @@ async def run_harvest(
         or Path(grok_log_path).exists()
         or Path(hermes_state_db_path).exists()
     )
+    # The box of every row booked since the last placement, from the runtimes
+    # of now (usage_scope.place_boxes) — bench rows written in between too.
+    try:
+        from app.models.usage_read import UsageRead
+
+        placing_at = datetime.now(timezone.utc)
+        last = await session.get(UsageRead, "placed")
+        since = last.measured_at if last is not None and last.measured_at else placing_at - timedelta(days=1)
+        await usage_scope.place_boxes(session, since)
+        await usage_scope.mark_read(session, "placed", placing_at)
+    except Exception as e:  # noqa: BLE001 — never fail the harvest over the box column
+        logger.warning("run_harvest: boxes not placed: %s", type(e).__name__)
+        await session.rollback()
+
     try:
         read_at = datetime.now(timezone.utc)
         if chats_read:

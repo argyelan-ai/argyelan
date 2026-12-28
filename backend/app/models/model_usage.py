@@ -93,6 +93,12 @@ class ModelUsageEvent(SQLModel, table=True):
     # Argyelan), "box" (reserved), "service" (Argyelan's own service calls).
     # NULL only for rows a migration could not place (see 0252).
     origin: str | None = Field(default=None, nullable=True)
+    # The box the answer ran on (hosts.id, no foreign key: a removed host keeps
+    # its history), fixed when the row is booked from the runtimes of that
+    # moment (usage_scope.place_boxes). NULL: not a box, or no single box
+    # serves the model. Renaming, moving or deleting a runtime later changes
+    # nothing here.
+    box_host_id: uuid.UUID | None = Field(default=None, nullable=True)
 
     __table_args__ = (
         # One row per answer, across all files and sources. Only Claude Code
@@ -190,6 +196,7 @@ class ModelUsageRemoved(SQLModel, table=True):
     )
     source_file: str
     origin: str | None = Field(default=None, nullable=True)
+    box_host_id: uuid.UUID | None = Field(default=None, nullable=True)
     # Why and what stayed instead.
     removed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     reason: str  # "transcript" (same message_id) | "window" (no transcript: 600 s rule)
