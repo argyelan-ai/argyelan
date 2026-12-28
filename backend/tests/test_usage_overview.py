@@ -335,7 +335,9 @@ async def test_a_pass_with_nothing_new_still_moves_measured_at(session, tmp_path
     empty = dict(agent_base_paths=[str(tmp_path / "agents")], boss_base_paths=[str(tmp_path / "none")],
                  grok_log_path=str(tmp_path / "g.jsonl"), hermes_state_db_path=str(tmp_path / "h.db"),
                  heads_root=str(tmp_path / "heads"), agent_slug_map={}, task_workspace_map={})
-    await run_harvest(session, machine=False, **empty)
+    (tmp_path / "outside").mkdir()
+    outside = {**empty, "boss_base_paths": [str(tmp_path / "outside")]}
+    await run_harvest(session, machine=False, **outside)
     first = await session.get(UsageRead, "chats")
     assert first is not None
     assert await session.get(UsageRead, "terminal") is None  # behind the switch: not read
@@ -344,8 +346,7 @@ async def test_a_pass_with_nothing_new_still_moves_measured_at(session, tmp_path
     await run_harvest(session, machine=True, **empty)
     assert await session.get(UsageRead, "terminal") is None
 
-    (tmp_path / "outside").mkdir()
-    await run_harvest(session, machine=True, **{**empty, "boss_base_paths": [str(tmp_path / "outside")]})
+    await run_harvest(session, machine=True, **outside)
     session.expire_all()
     assert await session.get(UsageRead, "terminal") is not None
     assert (await session.get(UsageRead, "chats")).measured_at >= first.measured_at
