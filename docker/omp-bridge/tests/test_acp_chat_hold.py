@@ -166,10 +166,13 @@ def test_taken_back_twice_from_two_devices_both_hear_the_same(tmp_path):
     assert held(sess, B)
     answers: list[dict] = []
     both = [threading.Thread(target=lambda: answers.append(sess.message_op("withdraw", B))) for _ in range(2)]
+    began = time.monotonic()
+    client.late = 0.2  # the first is still being taken when the second asks
     for t in both:
         t.start()
     for t in both:
         t.join(5)
+    assert time.monotonic() - began < 1.5, "the second hears it when the first does, not after its whole wait"
     assert [(a["ok"], a.get("text")) for a in answers] == [(True, "Blue."), (True, "Blue.")], answers
     assert sess.message_op("withdraw", B)["text"] == "Blue."
     assert [o["op"] for o in client.ops].count("withdraw") == 1
@@ -608,3 +611,50 @@ def test_held_after_all_and_given_before_the_withdraw_it_goes_in_once(tmp_path, 
     client.says("two")
     settled(sess, client, gate)
     assert client.model.count("Blue.") == 1
+
+
+
+# ── second reading: a Stop and the steers that are not with the agent ─────
+
+
+def test_a_stop_whose_order_does_not_go_still_takes_a_held_one_back(tmp_path):
+    client = Holding(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    send(sess, "Five files, red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    client.control = lambda op, timeout=2.0: False  # the pipe is closed or full
+    answer = sess.cancel(take_back=True)
+    assert [(w["messageId"], w["text"]) for w in answer["withdrawn"]] == [(B, "Blue.")], answer
+    assert sess.wait_idle(5)
+    sess.close()
+
+
+def test_a_stop_right_after_sending_takes_back_the_one_whose_hold_is_on_its_way(tmp_path):
+    client = Holding(turns=[{"chunks": ["one "], "block": True, "stopReason": "cancelled"}])
+    sess = start(tmp_path, client)
+    send(sess, "Five files, red.", A)
+    assert wait_for(lambda: "".join(sess._full_text) == "one ")
+    client.stall = 0.3  # "held" is on its way when Stop is pressed
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: client.ops)
+    answer = sess.cancel(take_back=True)
+    assert [(w["messageId"], w["text"]) for w in answer["withdrawn"]] == [(B, "Blue.")], answer
+    assert sess.wait_idle(5)
+    sess.close()
+    assert "Blue." not in client.model
+
+
+def test_two_given_back_in_one_step_run_in_the_order_they_were_sent(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    client.turns.extend([{"chunks": ["b"]}, {"chunks": ["c"]}])
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    send(sess, "Green.", C)
+    assert held(sess, C)
+    client.give_back()  # a step without a command ended
+    gate.set()
+    assert wait_for(lambda: len(prompts(client)) == 3, 5) and sess.wait_idle(5)
+    sess.close()
+    assert prompts(client)[1:] == ["Blue.", "Green."]

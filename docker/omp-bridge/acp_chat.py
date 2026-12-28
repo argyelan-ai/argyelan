@@ -728,6 +728,7 @@ class ChatSession:
         #: extension keeps it until the agent's next step (`_hold`), and
         #: `taking`: it is asked to give it back.
         self._steers: list[dict] = []
+        self._from_steers: set[str] = set()  # queued jobs that were steers, oldest first at the front
         #: What the extension answered to `withdraw` (by id) and to `stop`
         #: (None) (`_on_hold`).
         self._hold_said: dict[Optional[str], str] = {}
@@ -2762,6 +2763,7 @@ class ChatSession:
                     steer.update(phase="waits", tries=self.STEER_TRIES)
                     self._steers_wait_locked()  # the extension has let it go: it is ours again
                     return {"ok": False, "error": "not_recorded", "messageId": message_id, "detail": f"{exc}"}
+                steer["phase"] = "gone"  # whoever waits for it to be taken hears it now
                 self._steers.remove(steer)
                 acp_chat_delivery.taken_back.keep(self._state_dir, message_id, steer["text"])
                 self._journal_do("message_withdrawn", message_id)
@@ -2771,19 +2773,31 @@ class ChatSession:
         return self._given_back(message_id, acp_chat_delivery.public(row), steer["text"])
 
     def _recall_held(self) -> None:
-        """Before a Stop: what the extension holds comes back here, and from
-        now on it gives omp nothing of this run (`_take_back_locked` treats
-        them as messages that wait)."""
+        """Before a Stop. One rule: what the agent has not been given is ours
+        again, and the Stop takes it back like one that waits. The extension
+        is told to give back all it holds and to give nothing more into this
+        run; an order on its way is waited for (up to `HOLD_ANSWER_S`). What
+        it still holds after that, or holds where the order did not go, counts
+        as given back: no answer means it cannot hold (ADR-117 §9)."""
         with self._lock:
             client, sid = self._client, self._session_id
             if client is None or not self._prompt_out or getattr(client, "holds", False) is not True:
                 return
-            held = any(s["phase"] in ("held", "taking") for s in self._steers)
+            out = any(s["phase"] in ("sent", "held", "taking") for s in self._steers)
             self._hold_said.pop(None, None)
-        if client.control({"op": "stop", "session": sid}) and held:
-            with self._lock:
-                if not self._steer_moved.wait_for(lambda: None in self._hold_said or self._closed, self.HOLD_ANSWER_S):
-                    logger.warning("the extension does not say that it gave back what it held")
+        told = client.control({"op": "stop", "session": sid})
+        if not out:
+            return
+        with self._lock:
+            settled = self._steer_moved.wait_for(
+                lambda: self._closed or (None in self._hold_said if told
+                                         else not any(s["phase"] in ("sent", "taking") for s in self._steers)),
+                self.HOLD_ANSWER_S)
+            if not settled:
+                logger.warning("the extension does not say that it gave back what it held")
+            for steer in [s for s in self._steers if s["phase"] == "held"]:
+                self._deliveries.steer_refused(steer["id"])
+                steer.update(phase="waits", tries=self.STEER_TRIES)
 
     def _steer_arrived_locked(self, steer: dict) -> None:
         steer["phase"] = "arrived"
@@ -2801,7 +2815,11 @@ class ChatSession:
         jobs = [{"id": uuid.uuid4().hex[:12], **self._journal_accepted(
             _job("prompt", s["text"], ORIGIN_OPERATOR, context=s["context"], message_id=s["id"]), True), "at": s["at"]}
             for s in back]
-        self._queue[:0] = jobs
+        # Before everything sent later, after the steers that came back before them.
+        self._from_steers &= {j["id"] for j in self._queue}
+        first = next((i for i, j in enumerate(self._queue) if j["id"] not in self._from_steers), len(self._queue))
+        self._queue[first:first] = jobs
+        self._from_steers |= {j["id"] for j in jobs}
         if self._stop_requested or self._held_by_stop:
             self._held_jobs |= {j["id"] for j in jobs}
 

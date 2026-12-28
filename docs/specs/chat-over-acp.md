@@ -989,7 +989,10 @@ extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
   can still open it through `/proc/<pid>/fd`, as it can the report pipe and the chat socket: the boundary is the user.
 - **The ledger.** `steer.held` in the row; `delivery` says `held` while it is set. A restart while held: not in omp's
   own record = `lost` (it can be sent again or taken back), in it = arrived. Released is never sent again.
-- **Order.** Held ones go before the queue; nothing from the queue starts while one is held or is being taken back.
+- **A Stop.** One rule: what the agent has not been given is the daemon's again and is taken back like a message
+  that waits. The extension is told `stop`; a hold on its way is waited for (2 s), and one it still holds after that,
+  or holds where the order did not go, counts as given back.
+- **Order.** Held ones go before the queue, in the order they were sent, also when given back one by one; nothing from the queue starts while one is held or is being taken back.
 
 | Measured (omp 18.14.2, real model) | Consequence |
 |---|---|
