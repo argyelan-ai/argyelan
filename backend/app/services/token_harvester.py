@@ -80,7 +80,7 @@ from typing import Any, Callable
 
 from sqlalchemy import and_, bindparam, or_, update
 from sqlalchemy import inspect as sa_inspect
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -1365,30 +1365,31 @@ def _place_omp_session_files(places_root: Path) -> list[tuple[uuid.UUID, Path, P
     return found
 
 
-async def _mark_place_file_failed(session: AsyncSession, path: Path) -> None:
-    """Remember a failed file's mtime so an unchanged broken file is not read
-    again on every pass; keeps the stored line offset (0 when new), so a later
-    change continues from the last committed position."""
+async def _mark_place_file_failed(session: AsyncSession, path: Path, mtime: float) -> None:
+    """Remember the ``mtime`` a file had before it failed, so an unchanged
+    broken file is not read again on every pass; what is written later changes
+    it. Keeps the stored line offset (0 when new)."""
     from app.utils import utcnow
 
-    try:
-        st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode):
-            return
-        row = (await session.exec(select(ModelUsageHarvestState).where(
-            ModelUsageHarvestState.file_path == str(path)))).first()
-        if row is None:
-            row = ModelUsageHarvestState(
-                file_path=str(path), mtime=st.st_mtime,
-                processed_lines=0, updated_at=utcnow(),
-            )
-        else:
-            row.mtime = st.st_mtime
-            row.updated_at = utcnow()
-        session.add(row)
-        await session.commit()
-    except Exception:
-        await session.rollback()
+    row = (await session.exec(select(ModelUsageHarvestState).where(
+        ModelUsageHarvestState.file_path == str(path)))).first()
+    if row is None:
+        row = ModelUsageHarvestState(file_path=str(path), mtime=mtime, processed_lines=0)
+    row.mtime = mtime
+    row.updated_at = utcnow()
+    session.add(row)
+    await session.commit()
+
+
+async def _load_prices_and_state(
+    session: AsyncSession, all_prices: list[ModelPrice], state_map: dict[str, ModelUsageHarvestState],
+) -> None:
+    """Fill both in place. Needed again after every rollback: it expires the
+    loaded rows, and the next file that touches one would fail as well."""
+    all_prices[:] = (await session.exec(select(ModelPrice))).all()
+    states = (await session.exec(select(ModelUsageHarvestState))).all()
+    state_map.clear()
+    state_map.update({state.file_path: state for state in states})
 
 
 async def run_harvest(
@@ -1484,14 +1485,10 @@ async def run_harvest(
     hermes_agent_id = agent_slug_map.get("hermes")
 
     # Load prices once (for cost calculation)
-    prices_result = await session.exec(select(ModelPrice))
-    all_prices: list[ModelPrice] = list(prices_result.all())
-
-    # Load harvest state (all known files)
-    state_result = await session.exec(select(ModelUsageHarvestState))
-    state_map: dict[str, ModelUsageHarvestState] = {
-        s.file_path: s for s in state_result.all()
-    }
+    # and the harvest state (all known files)
+    all_prices: list[ModelPrice] = []
+    state_map: dict[str, ModelUsageHarvestState] = {}
+    await _load_prices_and_state(session, all_prices, state_map)
 
     stats = {
         "files_scanned": 0,
@@ -1673,6 +1670,10 @@ async def run_harvest(
         place_files = []
     for place_id, place_dir, jsonl_path in place_files:
         try:
+            before = os.lstat(jsonl_path).st_mtime
+        except OSError:
+            continue
+        try:
             await _process_jsonl_file(
                 session=session,
                 path=str(jsonl_path),
@@ -1687,10 +1688,20 @@ async def run_harvest(
             )
             await session.commit()
         except Exception as e:
-            await session.rollback()
             stats["source_errors"] += 1
             logger.error("run_harvest: place file failed: %s", type(e).__name__)
-            await _mark_place_file_failed(session, jsonl_path)
+            try:
+                await session.rollback()
+                # A database that was away says nothing about the file: it is
+                # read again the next time.
+                if not isinstance(e, SQLAlchemyError):
+                    await _mark_place_file_failed(session, jsonl_path, before)
+                await _load_prices_and_state(session, all_prices, state_map)
+            except Exception as again:  # noqa: BLE001 — the database is still away: the next pass goes on
+                logger.error("run_harvest: places stopped: %s", type(again).__name__)
+                await session.rollback()
+                chats_read = False
+                break
 
     # A pass that found nothing new still counts as an answer. The outside
     # sources answer only while the switch is on and one of them can be read

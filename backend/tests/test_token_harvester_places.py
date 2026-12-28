@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 
 from app.models.chat_place import ChatPlace
@@ -379,3 +380,98 @@ async def test_a_count_that_is_null_is_zero_and_the_answer_still_counts():
         "model": "claude-x", "usage": {"input_tokens": 3, "output_tokens": 5, "cache_read_input_tokens": None}}}
     rec = token_harvester.parse_transcript_line(json.dumps(claude))
     assert (rec["output_tokens"], rec["cache_read_tokens"], rec["cache_write_tokens"]) == (5, 0, 0)
+
+
+FIRST, SECOND, THIRD = (uuid.UUID(int=n) for n in (1, 2, 3))
+
+
+def _ids(rows):
+    return sorted(e.message_uuid.rsplit(":", 1)[-1] for e in rows)
+
+
+def _fails_once_in_the_middle(monkeypatch, place):
+    real, left = token_harvester._update_harvest_state, [1]
+
+    async def update(session, state_map, path, mtime, total):
+        if str(place) in path and left:
+            left.pop()
+            raise OperationalError("insert", {}, Exception("the database was away for a moment"))
+        return await real(session, state_map, path, mtime, total)
+
+    monkeypatch.setattr(token_harvester, "_update_harvest_state", update)
+
+
+async def _known_then_grown(session, tmp_path):
+    root = tmp_path / "places"
+    files = [_place_file(root, p, [_omp(f"old{n}")]) for n, p in enumerate((FIRST, SECOND, THIRD))]
+    await _harvest(session, root)
+    for n, f in enumerate(files):
+        with f.open("a") as fh:
+            fh.write(_omp(f"new{n}") + "\n")
+        os.utime(f, (f.stat().st_mtime + 5,) * 2)
+    return root
+
+
+async def test_the_files_after_a_failed_one_are_counted_in_the_same_pass(session, tmp_path, monkeypatch):
+    root = await _known_then_grown(session, tmp_path)
+    _fails_once_in_the_middle(monkeypatch, FIRST)
+    stats = await _harvest(session, root)
+    ids = _ids(await _events(session))
+    assert stats["source_errors"] == 1 and {"new1", "new2"} <= set(ids), (stats["source_errors"], ids)
+
+
+async def test_a_moments_failure_does_not_lose_a_finished_chat(session, tmp_path, monkeypatch):
+    root = await _known_then_grown(session, tmp_path)
+    _fails_once_in_the_middle(monkeypatch, FIRST)
+    await _harvest(session, root)
+    session.expunge_all()
+    await _harvest(session, root)  # the database is back, the files do not change any more
+    ids = _ids(await _events(session))
+    assert ids == ["new0", "new1", "new2", "old0", "old1", "old2"], ids
+
+
+async def test_lines_written_while_a_file_fails_are_read_the_next_time(session, tmp_path, monkeypatch):
+    """The mark of a broken file is the time from before the attempt."""
+    root = tmp_path / "places"
+    path = _place_file(root, FIRST, [_omp("a0")])
+    real, left = token_harvester.harvest_file, [1]
+
+    def read(p, *a, **kw):
+        if left:
+            left.pop()
+            with path.open("a") as fh:
+                fh.write(_omp("a1") + "\n")
+            os.utime(path, (path.stat().st_mtime + 5,) * 2)
+            raise ValueError("this content breaks it")
+        return real(p, *a, **kw)
+
+    monkeypatch.setattr(token_harvester, "harvest_file", read)
+    assert (await _harvest(session, root))["source_errors"] == 1
+    await _harvest(session, root)
+    assert _ids(await _events(session)) == ["a0", "a1"]
+
+
+async def test_a_database_that_was_away_before_the_booking_is_no_mark_on_the_file(session, tmp_path, monkeypatch):
+    root = tmp_path / "places"
+    _place_file(root, FIRST, [_omp("d0")])
+    real, left = token_harvester._harvest_state, [1]
+
+    async def state(*a, **kw):
+        if left:
+            left.pop()
+            raise OperationalError("select", {}, Exception("the database was away for a moment"))
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(token_harvester, "_harvest_state", state)
+    assert (await _harvest(session, root))["source_errors"] == 1
+    await _harvest(session, root)  # the file has not changed
+    assert _ids(await _events(session)) == ["d0"]
+
+
+async def test_a_helpers_folder_that_is_a_link_is_not_entered(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "h.jsonl").write_text(_omp("h1") + "\n")
+    own = _place_file(tmp_path / "places", FIRST, [_omp("o1")])
+    (own.parent / "session").symlink_to(outside, target_is_directory=True)
+    assert [path for _, _, path in _place_omp_session_files(tmp_path / "places")] == [own]
