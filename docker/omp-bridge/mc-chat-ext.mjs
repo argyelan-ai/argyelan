@@ -20,7 +20,7 @@
 // while the chat journal is on. Any failure here is silent: the chat goes on
 // and the journal says that the ids are missing.
 
-import { writeSync } from "node:fs";
+import { createReadStream, writeSync } from "node:fs";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 
 const LIMIT = 128 * 1024; // characters per text, as in the journal
@@ -179,7 +179,105 @@ async function stopNote(api, args, ctx) {
   }
 }
 
+// A message that steers the run, held here while the model thinks or writes
+// (`_give_steer` in acp_chat.py). omp reads such a message only at the next
+// step anyway, unless a command runs (measured, 18.14.2: 3 to 24 s, and 0 ms),
+// and once omp has it nobody can take it back. So it stays here until the
+// step's command begins or the step that called one ends; then it goes to omp
+// as a message that steers. A step that ends without a command gives it back
+// to the daemon, which sends it as the next message: never this one, since
+// omp would begin a run of its own with it. Taking back is decided here, on
+// one thread: "withdrawn" means omp never had it.
+//
+// Orders, one JSON line each, on MC_CHAT_CONTROL_FD: `hold` {session, id,
+// text}, `withdraw` {session, id}, `stop` {session}. Answers on the report's
+// pipe, `{type: "hold", session, id, state}`: `held`, `refused` (no run of that
+// session, a command runs, or a Stop came: the daemon steers as before),
+// `released`, `back`, `withdrawn`, `unheld` (not here, or not any more), and
+// `stopped` (id null) after the last `back` of a Stop. Nothing is held across
+// a run: its end gives everything back.
+const holders = new Set(); // one for each session this process runs
+let ordered = null; // the orders can come (true), or not (false)
+
+function orders() {
+  if (ordered !== null) return ordered;
+  ordered = false;
+  const fd = Number.parseInt(process.env.MC_CHAT_CONTROL_FD || "", 10);
+  if (!Number.isInteger(fd) || fd < 3) return ordered;
+  let rest = "";
+  try {
+    const stream = createReadStream(null, { fd, encoding: "utf8" });
+    stream.on("data", (piece) => {
+      rest += piece;
+      for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
+        const line = rest.slice(0, end);
+        rest = rest.slice(end + 1);
+        try { obey(JSON.parse(line)); } catch (_e) { /* a broken line costs that order */ }
+      }
+    });
+    stream.on("error", () => {});
+    ordered = true;
+    send({ type: "holds" });
+  } catch (_e) { /* then nothing is held: the daemon steers as before */ }
+  return ordered;
+}
+
+function obey(order) {
+  if (!order || typeof order !== "object") return;
+  for (const holder of holders) if (holder(order)) return;
+  // Nobody runs that session here: as if nothing were held.
+  const state = { hold: "refused", withdraw: "unheld", stop: "stopped" }[order.op];
+  if (state) send({ type: "hold", session: order.session, id: order.op === "stop" ? null : order.id, state });
+}
+
+function holder(api) {
+  const held = []; // {id, text}, in the order they came
+  let session = null, running = false, stopped = false, commands = 0;
+  const say = (id, state) => send({ type: "hold", session, id, state });
+  const release = () => {
+    while (held.length) {
+      const { id, text } = held.shift();
+      try { api.sendUserMessage(text, { deliverAs: "steer" }); say(id, "released"); } catch (_e) { say(id, "back"); }
+    }
+  };
+  const giveBack = () => { while (held.length) say(held.shift().id, "back"); };
+  holders.add((order) => {
+    if (session === null || order.session !== session) return false;
+    if (order.op === "hold") {
+      const may = running && !stopped && commands === 0 && typeof order.id === "string" && typeof order.text === "string"
+        && typeof api.sendUserMessage === "function";
+      if (may) held.push({ id: order.id, text: order.text });
+      say(order.id, may ? "held" : "refused");
+    } else if (order.op === "withdraw") {
+      const at = held.findIndex((h) => h.id === order.id);
+      if (at >= 0) held.splice(at, 1);
+      say(order.id, at >= 0 ? "withdrawn" : "unheld");
+    } else if (order.op === "stop") {
+      stopped = true;
+      giveBack();
+      say(null, "stopped");
+    }
+    return true;
+  });
+  const quiet = (fn) => (event, ctx) => { try { fn(event, ctx); } catch (_e) { /* never omp's problem */ } return undefined; };
+  api.on("tool_execution_start", quiet(() => { commands += 1; if (!stopped) release(); }));
+  api.on("tool_execution_end", quiet(() => { commands = Math.max(0, commands - 1); }));
+  api.on("turn_end", quiet((event) => {
+    if (event && event.message && event.message.stopReason === "toolUse" && !stopped) release();
+    else giveBack();
+  }));
+  api.on("agent_end", quiet(() => { running = false; commands = 0; giveBack(); }));
+  // A run begins (`agent_start`, which the reports listen to as well).
+  return (ctx) => {
+    session = ctx.sessionManager.getSessionId();
+    running = true;
+    stopped = false;
+    commands = 0;
+  };
+}
+
 export default function mcChatExtension(api) {
+  const begins = orders() ? holder(api) : null;
   if (typeof api.registerCommand === "function") {
     api.registerCommand(NOTE, { description: "MC: tells the model of a Stop", handler: (args, ctx) => stopNote(api, String(args || ""), ctx) });
   }
@@ -189,6 +287,7 @@ export default function mcChatExtension(api) {
   let status; // HTTP status of the last attempt that failed
   api.on("agent_start", (_event, ctx) => {
     run = `${boot}-${++runs}`;
+    try { if (begins) begins(ctx); } catch (_e) { /* then this run holds nothing */ }
     try { if (ctx.sessionManager.getBranch().some(isNote)) keepPlace(api); } catch (_e) { /* none is there */ }
     return undefined;
   });
