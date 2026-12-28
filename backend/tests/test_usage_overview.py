@@ -704,16 +704,76 @@ async def test_prompt_only_hours_are_in_the_estimate(session):
                                  "unpriced_tokens": 1_000_000}
 
 
-async def test_the_answer_says_since_when_box_models_are_measured(session):
+async def test_the_answer_says_since_which_full_day_box_models_are_known(session):
+    """The first whole day (in the asked zone) on which every box hour has a
+    model read when booking; nothing more is promised."""
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
     _box_hour(session, host, NOW - timedelta(days=9), source="near", generated=1)
     await session.commit()
-    assert (await _overview(session, "machine"))["box_models_measured_since"] is None
+    assert (await _overview(session, "machine"))["box_models_known_since"] is None
+    # 20.12.: engine from 23:30 UTC (= 21.12. 00:30 Zurich), but 21.12. 08:00 UTC still from the chats
     _box_hour(session, host, datetime(2026, 12, 20, 23, 30, tzinfo=UTC), source="engine", generated=1)
+    _box_hour(session, host, datetime(2026, 12, 21, 8, tzinfo=UTC), source="near", generated=1)
+    _box_hour(session, host, datetime(2026, 12, 21, 9, tzinfo=UTC), model=None, source=None, generated=1)
     _box_hour(session, host, NOW - timedelta(hours=2), source="runtime", generated=1)
     await session.commit()
-    assert (await _overview(session, "machine", tz=ZRH))["box_models_measured_since"] == "2026-12-21"
-    assert (await _overview(session, "argyelan"))["box_models_measured_since"] is None
+    ov = await _overview(session, "machine", tz=ZRH)
+    assert "box_models_measured_since" not in ov
+    assert ov["box_models_known_since"] == "2026-12-22"
+    assert (await _overview(session, "argyelan"))["box_models_known_since"] is None
+
+
+async def test_no_path_is_shown_as_a_model_name(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _box_hour(session, host, NOW - timedelta(hours=2), model="models/y/" + LOCAL_MODEL, generated=10)
+    _box_hour(session, host, NOW - timedelta(hours=3), model="C:\\weights\\m-win", generated=10)
+    session.add(_row(NOW - timedelta(hours=1), model="/srv/secret/m-chat", out=10_000, locality="local"))
+    await session.commit()
+    for scope in ("argyelan", "machine"):
+        shown = {m["model"] for m in (await _overview(session, scope))["models"]}
+        assert not any("/" in m and m.count("/") > 1 or "\\" in m or m.startswith("/") for m in shown), shown
+    shown = {m["model"] for m in (await _overview(session, "machine"))["models"]}
+    assert {LOCAL_MODEL, "m-win", "m-chat"} <= shown
+
+
+async def test_cache_reported_above_the_box_is_dropped_not_moved(session):
+    """The rows report more cache than the box for their model: the surplus
+    is dropped, never taken from the other model or the next hour."""
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    at = NOW - timedelta(hours=2)
+    _price(session, LOCAL_MODEL, inp=1.0, cache_read=0.1)
+    _price(session, "model-b", inp=1.0, cache_read=0.1)
+    _box_hour(session, host, at, prompt=1_000_000, cached=100_000)
+    _box_hour(session, host, at, model="model-b", prompt=1_000_000, cached=900_000)
+    session.add(_row(at + timedelta(minutes=1), model=LOCAL_MODEL, out=0, inp=0, cache_read=1_000_000,
+                     cost=0.1, box=host))
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["local"]["list_usd"] == pytest.approx(0.1 + 0.09)  # model-b untouched
+
+
+async def test_a_week_lends_its_ratio_on_a_tie_the_earlier(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, inp=1.0, cache_read=0.1)
+    _box_hour(session, host, NOW - timedelta(days=15), prompt=1_000_000, cached=500_000)  # week 7.12.
+    _box_hour(session, host, NOW - timedelta(days=8), prompt=1_000_000, cached=0)         # week 14.12.
+    _box_hour(session, host, NOW - timedelta(hours=2), prompt=1_000_000, cached=900_000)  # week 21.12.
+    await session.commit()
+    week = (await _overview(session, "machine"))["weeks"][-2]
+    assert week["local"]["list_usd"] == pytest.approx(0.5 + 0.05)
+
+
+async def test_a_ratio_comes_only_from_the_same_box(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    other = await _other(session)
+    session.add(RuntimeTokenCounter(host_id=other, engine="vllm", first_seen_at=NOW - timedelta(days=30),
+                                    updated_at=NOW))
+    _price(session, LOCAL_MODEL, inp=1.0, cache_read=0.1)
+    _box_hour(session, other, NOW - timedelta(hours=3), prompt=1_000_000, cached=900_000)
+    _box_hour(session, host, NOW - timedelta(hours=2), prompt=1_000_000, cached=0, generated=1)
+    await session.commit()
+    ov = await _overview(session, "machine")
+    assert _source(ov, "boxes")["estimate"]["unpriced_tokens"] == 1_000_001
 
 
 async def test_a_prefixed_model_name_finds_its_price(session):
@@ -1131,7 +1191,7 @@ async def test_the_endpoint_answers_the_whole_shape(auth_client):
     resp = await auth_client.get("/api/v1/intelligence/overview?days=371&weeks=12&tz=Europe/Zurich")
     assert resp.status_code == 200
     ov = resp.json()
-    assert set(ov) == {"generated_at", "tz", "scope", "complete_since", "paid_week_usd", "box_models_measured_since", "days",
+    assert set(ov) == {"generated_at", "tz", "scope", "complete_since", "paid_week_usd", "box_models_known_since", "days",
                        "weeks", "sources", "services", "models"}
     assert len(ov["days"]) == 371 and len(ov["weeks"]) == 12
     assert set(ov["days"][0]) == {"date", "cloud", "local"}

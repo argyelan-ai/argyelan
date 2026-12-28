@@ -225,6 +225,50 @@ async def test_unchanged_file_with_plain_path_state_loses_the_path_too(session, 
     assert await _rows(session) == {}
 
 
+async def test_a_plain_path_state_left_beside_the_hashed_one_is_removed(session, home, tmp_path):
+    import os
+
+    f = _private_file(home)
+    _append(f, _line("old-1", str(home / "Private" / MARKER)))
+    session.add_all([
+        ModelUsageHarvestState(file_path=str(f), mtime=0.0, processed_lines=1),
+        ModelUsageHarvestState(file_path=usage_scope.file_key(str(f)), mtime=os.path.getmtime(f), processed_lines=1),
+    ])
+    await session.commit()
+
+    await usage_scope.set_machine(session, True)
+    await _harvest(session, home, tmp_path)
+    assert [s.file_path for s in await _states(session)] == [usage_scope.file_key(str(f))]
+
+
+async def test_grok_and_hermes_look_up_their_rows_in_pieces(session, home, tmp_path, monkeypatch):
+    """A statement takes at most 32,767 parameters: the booked-row lookups go
+    in pieces of ``_LOOKUP_CHUNK`` (here 1, so two keys per record need two)."""
+    from sqlalchemy import event
+
+    from app.services import token_harvester
+
+    _grok(tmp_path)
+    _hermes(tmp_path)
+    monkeypatch.setattr(token_harvester, "_LOOKUP_CHUNK", 1)
+    widest = []
+
+    def count(conn, cursor, statement, parameters, context, executemany):
+        if "message_uuid IN" in statement and not executemany:
+            widest.append(statement.split("message_uuid IN", 1)[1].split(")", 1)[0].count("?")
+                          + statement.split("message_uuid IN", 1)[1].split(")", 1)[0].count("$"))
+
+    engine = session.bind.sync_engine if hasattr(session.bind, "sync_engine") else session.bind
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        await usage_scope.set_machine(session, True)
+        stats = await _harvest(session, home, tmp_path)
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert stats["new_events"] == 2
+    assert widest and max(widest) == 1
+
+
 def _omp_line() -> str:
     from tests.test_token_harvester import _make_omp_line
 
