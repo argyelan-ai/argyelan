@@ -506,30 +506,39 @@ class _Channel:
 
     async def _read(self, proc: Proc) -> tuple[str, bool]:
         good = False
+        failed: str | None = None
         width = height = page = None
         while True:
             try:
                 kind, body = await read_message(proc.stdout)
             except Ended:
-                return "ended", good
+                return (failed or "ended"), good
             except Broken as exc:
                 return exc.code, good
             except OSError:  # the pipe itself broke
                 return "torn", good
-            good = True
             if kind == "F":
                 self._show(body)
+                good = True
+                failed = None
             elif body["type"] == "pointer":
                 self._point(body)
+                good = True
             elif body["type"] == "refused":
                 for w in self.watchers:
                     w._offer(note=body)
+                good = True
             else:
                 if body["screen"] == "off":
                     self._forget()  # no picture of a browser that is gone
                 width, height, page = body["width"], body["height"], body["page"]
                 self._say({**_state(body["screen"], body["reason"], width=width, height=height, page=page),
                            "control": body["control"]})
+                if body["screen"] == "failed":
+                    failed = body["reason"] or "failed"
+                else:
+                    good = True
+                    failed = None
 
 
 # ── the hub ─────────────────────────────────────────────────────────────
