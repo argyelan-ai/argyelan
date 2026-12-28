@@ -1863,3 +1863,49 @@ async def test_the_door_says_cut_failed_until_a_cut_works_or_it_opens(monkeypatc
 async def _agent_after_open(keeper):
     keeper.open_door()
     return await _agent(keeper)
+
+
+async def test_a_browser_that_ends_while_the_next_one_starts_is_let_go_first(monkeypatch):
+    """The pipe is closed, the exit is known, and before the one that follows
+    it wakes, a request at the door starts the next browser: what was of the
+    one that ended must not stay, and the agent's model hears of it."""
+    keeper = keeper_mod.Keeper()
+    screen = keeper_mod.Screen(keeper, run_dir=tempfile.gettempdir())
+    monkeypatch.setattr(screen, "_again", lambda: asyncio.sleep(0))
+    woken = asyncio.Event()
+
+    class Proc:
+        returncode = None
+
+        def kill(self):
+            pass
+
+        async def wait(self):
+            await woken.wait()
+            return self.returncode
+
+    old = Proc()
+    screen.browser = old
+    FakeBrowser(keeper)  # attaches itself
+    keeper.set_screen("live")
+    await _agent(keeper)
+    reader = asyncio.StreamReader()
+    follow = asyncio.get_running_loop().create_task(screen._follow(old, reader, open(os.devnull, "wb")))
+    old.returncode = -9
+    reader.feed_eof()
+    await asyncio.sleep(0.05)  # it waits for the exit to be told
+
+    async def start_browser():  # what `_start_browser` does when it gets that far
+        screen.browser = Proc()
+        screen._attach_browser(lambda data: None)
+
+    monkeypatch.setattr(screen, "_start_display", lambda: asyncio.sleep(0))
+    monkeypatch.setattr(screen, "_start_browser", start_browser)
+    await screen.ensure()
+    told = keeper.untold
+    assert told["kind"] == "started_anew"
+    assert not keeper.clients, "nothing of the browser that ended"
+    new = keeper.transport
+    woken.set()
+    await asyncio.wait_for(follow, WAIT)
+    assert keeper.transport is new and keeper.untold is told, "the new browser stays, it ended once"
