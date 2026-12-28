@@ -1443,3 +1443,21 @@ async def test_an_untold_hand_back_does_not_outlive_its_closed_page(rig):
     await asyncio.sleep(0.05)
     await rig.ask({"op": "done"})
     assert await _said(rig.port) != "handed_back"
+
+
+async def test_the_address_bar_has_the_cursor_before_it_is_emptied(rig):
+    """Ctrl+L goes through the page first; a Backspace right after it went to
+    the page, and so did the first letter."""
+    await _only_blank(rig)
+    await rig.ask({"op": "take"})
+    at, ask = [], rig.x.ask
+
+    async def timed(req):
+        at.append((req.get("sym"), req.get("down"), asyncio.get_running_loop().time()))
+        return await ask(req)
+
+    rig.x.ask = timed
+    await rig.put({"type": "text", "text": "w"})
+    l_up = next(t for sym, down, t in at if sym == "Control_L" and down is False)
+    back = next(t for sym, down, t in at if sym == "BackSpace" and down)
+    assert back - l_up >= keeper_mod.READY_SETTLE_S * 0.9

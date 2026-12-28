@@ -162,6 +162,10 @@ HOLD_S = 900.0
 #: One input event may take so long in the browser; a page that hangs (an
 #: open dialog) does not hold the events after it for ever.
 INPUT_WAIT_S = 5.0
+#: Ctrl+L reaches the address bar only after the page in front has passed the
+#: key on: what is pressed sooner goes to the page (measured on Chromium's new
+#: tab page: the Backspace and the first letter were lost).
+READY_SETTLE_S = 0.15
 #: Text of one ``text`` event, as in interface A.
 MAX_TEXT = 4000
 MAX_WHEEL = 2000.0
@@ -1987,6 +1991,7 @@ class Hand:
             return
         self._ready.add(tab)
         await self._press(["Control_L", "l"])
+        await asyncio.sleep(READY_SETTLE_S)
         await self._press(["BackSpace"])
 
     def _point(self, x: float, y: float) -> tuple[int, int]:
