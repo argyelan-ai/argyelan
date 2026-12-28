@@ -368,6 +368,46 @@ async def test_local_rows_left_without_a_box_are_reported(session, caplog):
     assert "2 local row" in text and "nobody-serves-this" not in text
 
 
+async def test_a_box_model_from_an_unknown_provider_is_warned_not_dropped(session, caplog):
+    """A provider name that is neither local nor a known cloud gets no box
+    (it cannot be told), but it is counted in the warning when its model is
+    on a box: it would otherwise count twice in silence."""
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    rows = {p: _row(NOW, model=LOCAL_MODEL) for p in ("lm-studio", "some-new-engine", "anthropic")}
+    for p, r in rows.items():
+        r.provider = p
+    session.add_all(rows.values())
+    await session.commit()
+    with caplog.at_level("WARNING", logger="app.services.usage_scope"):
+        await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    got = {p: (await session.exec(select(ModelUsageEvent.box_host_id).where(ModelUsageEvent.id == r.id))).one()
+           for p, r in rows.items()}
+    assert got == {"lm-studio": host, "some-new-engine": None, "anthropic": None}
+    assert "1 local row" in "\n".join(m.getMessage() for m in caplog.records)
+
+
+def test_the_provider_lists_are_the_same_in_the_code_and_the_migration():
+    import ast
+    from pathlib import Path
+
+    src = (Path(__file__).parents[1] / "alembic/versions/0253_usage_reads.py").read_text()
+    tree = ast.parse(src)
+    lists = {t.id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+             for t in n.targets if isinstance(t, ast.Name) and t.id in ("_LOCAL",)}
+    in_migration = {x.strip().strip("'") for x in lists["_LOCAL"].split(",")}
+    assert in_migration == set(usage_scope.LOCAL_PROVIDERS)
+
+
+async def test_the_terminal_without_chats_follows_the_harvest_rhythm(session):
+    """No agent folder, so the chats are never read: the terminal is judged by
+    the pass itself (the "placed" mark is set on every pass)."""
+    session.add(_read("placed", NOW, PASS, PASS, PASS))
+    session.add(_read("terminal", NOW - timedelta(days=10)))
+    assert _source(await _overview(session, "machine"), "terminal")["stale"] is True
+
+
 async def test_bench_rows_get_their_box_when_booked(session):
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
     assert await usage_scope.box_for(session, LOCAL_MODEL, provider="vllm", locality=None) == host
