@@ -2619,7 +2619,7 @@ class ChatSession:
                     self._steers_wait_locked()
                 return False
             steer.update(phase="sent", tries=steer["tries"] + 1, session=sid)
-            holds = getattr(client, "holds", False) is True and steer.get("hold") != "refused"
+            holds = getattr(client, "holds", False) is True and not steer.get("hold")
         if holds and self._hold(client, sid, steer):
             return True
         took: Optional[bool] = None
@@ -2654,22 +2654,26 @@ class ChatSession:
         """While the model thinks or writes, our extension holds the message:
         omp would read it at the next step anyway (measured, 18.14.2), and
         until then it can be taken back. While a command runs the extension
-        refuses, and it goes in as before (False). True: the extension has it,
-        or it may have it: then it never goes in another way, and the end of
-        its turn says what became of it (`_settle_steers`)."""
-        if not client.control({"op": "hold", "session": sid, "id": steer["id"], "text": steer["text"]}):
+        refuses, and it goes in as before (False), and so it does when the
+        extension does not answer in time. True: the extension has it, and the
+        end of its turn says what became of it (`_settle_steers`)."""
+        # Read after `by` the extension refuses it, and that is long before
+        # the daemon stops waiting: no answer means it does not have it.
+        by = chat_journal.now_ms() + int(1000 * self.HOLD_ANSWER_S / 2)
+        if not client.control({"op": "hold", "session": sid, "id": steer["id"], "text": steer["text"], "by": by}):
             return False  # the order did not go
         with self._lock:
-            answered = self._steer_moved.wait_for(
+            self._steer_moved.wait_for(
                 lambda: self._closed or steer["phase"] != "sent" or steer.get("hold") == "refused", self.HOLD_ANSWER_S)
             if steer["phase"] != "sent" or self._closed:
                 return True
-            if steer.get("hold") == "refused":
-                return False
-            if not answered:
-                logger.warning("message %s: the extension does not say whether it holds it", steer["id"])
-                steer["phase"] = "held"  # no button: the ledger and the journal do not say held
-        return True
+            if steer.get("hold") != "refused":
+                logger.warning("message %s: the extension does not answer; it steers as before", steer["id"])
+                steer["hold"] = "late"  # what it says of this one from now on counts for nothing
+        if steer["hold"] == "late":
+            # Should it have it after all, it gives it back (orders keep their order).
+            client.control({"op": "withdraw", "session": sid, "id": steer["id"]})
+        return False
 
     def _on_hold(self, report: dict) -> None:
         """What the extension did with a message, in the order it did it: on
@@ -2684,8 +2688,10 @@ class ChatSession:
                 self._steer_moved.notify_all()
                 return
             steer = next((s for s in self._steers if s["id"] == message_id), None)
-            if steer is None:
-                return  # its turn has decided already
+            if steer is None or steer.get("hold") == "late":
+                if steer is not None and state == "released":
+                    logger.error("message %s: the extension gave it to the agent after it went the other way", message_id)
+                return  # its turn has decided already, or it went the way of today
             if state == "held" and steer["phase"] == "sent":
                 steer["phase"] = "held"
                 self._deliveries.steer_held(message_id)

@@ -190,7 +190,7 @@ async function stopNote(api, args, ctx) {
 // one thread: "withdrawn" means omp never had it.
 //
 // Orders, one JSON line each, on MC_CHAT_CONTROL_FD: `hold` {session, id,
-// text}, `withdraw` {session, id}, `stop` {session}. Answers on the report's
+// text, by (ms; read later, it is refused)}, `withdraw` {session, id}, `stop` {session}. Answers on the report's
 // pipe, `{type: "hold", session, id, state}`: `held`, `refused` (no run of that
 // session, a command runs, or a Stop came: the daemon steers as before),
 // `released`, `back`, `withdrawn`, `unheld` (not here, or not any more), and
@@ -224,6 +224,11 @@ function orders() {
 
 function obey(order) {
   if (!order || typeof order !== "object") return;
+  if (order.op === "hold" && typeof order.by === "number" && Date.now() > order.by) {
+    // Read after its time: the daemon has stopped waiting and steers it as before.
+    send({ type: "hold", session: order.session, id: order.id, state: "refused" });
+    return;
+  }
   for (const holder of holders) if (holder(order)) return;
   // Nobody runs that session here: as if nothing were held.
   const state = { hold: "refused", withdraw: "unheld", stop: "stopped" }[order.op];

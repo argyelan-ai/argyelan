@@ -967,7 +967,7 @@ extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
   `{"type":"holds"}` once when it reads orders; only then does the daemon send any (`acp_client.holds`). A slash command
   as a prompt cannot carry an order: during a turn it ends the turn, and `_session/steering` refuses an extension's
   command.
-- **Orders:** `{"op":"hold","session","id","text"}` · `{"op":"withdraw","session","id"}` · `{"op":"stop","session"}`.
+- **Orders:** `{"op":"hold","session","id","text","by"}` (`by`: ms since 1970; read later, it is `refused`) · `{"op":"withdraw","session","id"}` · `{"op":"stop","session"}`.
   **Answers** `{"type":"hold","session","id","state"}`: `held` · `refused` (no turn of that session, a command runs,
   or after a Stop: the daemon steers as before) · `released` (given to omp as a steer, at the start of a command or
   at the end of a step with one) · `back` (a step without a command ended, or a Stop came: the daemon starts it as the
@@ -976,8 +976,14 @@ extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
 - **Who decides.** A take back of a held message asks the extension; only `withdrawn` takes it back, and then the
   files come back too. Released or back first: as for any message (`already_running`, or taken back from the queue).
   No answer within 2 s: `hold_unknown`, the surface says it could not reach the agent.
-- **No answer to `hold`** within 2 s: the message is held without the word `held` (no button), it is never steered a
-  second way, and the end of the turn decides (the record check of ADR-117 §9).
+- **No answer to `hold`** within 2 s: the extension cannot hold it. The message steers as before, a `withdraw` follows
+  (orders keep their order, so one it held after all comes back), and what the extension says of it later counts for
+  nothing. `by` is 1 s after the order: the extension refuses an order it reads later, so a hold it answered in time
+  is the only one it can have.
+- **The pipe.** It is not passed on to the agent's own commands (measured: a bash command of the agent has neither the
+  order pipe nor the report pipe). Full, or closed by the extension: the order does not go within 2 s, no order goes
+  any more (`acp_client.control` ends the channel), and every message steers as before. A process of the same user
+  can still open it through `/proc/<pid>/fd`, as it can the report pipe and the chat socket: the boundary is the user.
 - **The ledger.** `steer.held` in the row; `delivery` says `held` while it is set. A restart while held: not in omp's
   own record = `lost` (it can be sent again or taken back), in it = arrived. Released is never sent again.
 - **Order.** Held ones go before the queue; nothing from the queue starts while one is held or is being taken back.
@@ -992,6 +998,7 @@ extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
 | a step without a command: given back, runs once as the next message (5 of 5) | the adapter starts it, once |
 | a file line along with it: held, given, read (2 of 2); the daemon and omp killed while held: `lost`, can be taken back (2 of 2) | the record check of ADR-117 §9 holds |
 | `session/prompt` with a slash command during a turn ends the turn; `_session/steering` with one is refused | a pipe of its own |
+| a bash command of the agent lists its descriptors: 0–3 and its script, neither the order pipe nor the report pipe (3 of 3) | omp does not pass them on |
 
 ### CLI shim `acp_chat_ctl.py`
 

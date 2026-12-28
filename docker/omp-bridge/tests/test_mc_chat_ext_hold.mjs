@@ -2,7 +2,8 @@
 // writes (ADR-117 §9, `hold`), against a stand-in for omp. Its orders come on
 // MC_CHAT_CONTROL_FD, a pipe whose other end is MC_TEST_ORDERS_FD; its answers
 // go on MC_CHAT_REPORT_FD. Run by test_acp_chat_hold.py, which makes the pipe.
-import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, mkdtempSync, openSync, readFileSync, readlinkSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,6 +12,8 @@ const file = join(dir, "reports.jsonl");
 writeFileSync(file, "");
 process.env.MC_CHAT_REPORT_FD = String(openSync(file, "a"));
 const orders = Number.parseInt(process.env.MC_TEST_ORDERS_FD, 10);
+const control = Number.parseInt(process.env.MC_CHAT_CONTROL_FD, 10);
+const pipe = (() => { try { return readlinkSync(`/proc/self/fd/${control}`); } catch (_e) { return ""; } })();
 const { default: extension } = await import("../mc-chat-ext.mjs");
 
 const reports = () => readFileSync(file, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -33,14 +36,25 @@ const main = make("s1"), helper = make("s9");
 await sleep(30);
 check("it says that it can hold, once", reports().filter((r) => r.type === "holds").length === 1);
 
+// What the agent's own commands start never has the orders' pipe: not under
+// its number, and (where /proc tells) not under another one.
+const child = spawnSync("/bin/sh", ["-c",
+  "for fd in $(seq 3 63); do (: <&$fd) 2>/dev/null && echo \"$fd $(readlink /proc/self/fd/$fd 2>/dev/null)\"; done; true"],
+  { encoding: "utf-8", stdio: ["ignore", "pipe", "inherit"], timeout: 5000 });
+const open = child.stdout.split("\n").filter(Boolean).map((l) => l.split(" "));
+const reach = open.filter(([fd, to]) => Number(fd) === control || (pipe && to === pipe));
+check("a command it starts cannot read or write the orders' pipe", child.status === 0 && reach.length === 0, JSON.stringify(reach));
+
 await order({ op: "hold", session: "s1", id: "m1", text: "blue" });
 check("no run: it does not hold, the daemon steers as before", holds().join() === "m1 refused", holds());
 
 main.fire("agent_start");
 helper.fire("agent_start");
+await order({ op: "hold", session: "s1", id: "m0", text: "late", by: Date.now() - 1 });
+check("an order read after its time: not held, the daemon has stopped waiting", holds().at(-1) === "m0 refused", holds());
 await order({ op: "hold", session: "s1", id: "m2", text: "blue" });
 await order({ op: "hold", session: "s1", id: "m3", text: "green" });
-check("while the model thinks: held, in order, nothing given to omp", holds().slice(1).join() === "m2 held,m3 held" && sent.length === 0, holds());
+check("while the model thinks: held, in order, nothing given to omp", holds().slice(2).join() === "m2 held,m3 held" && sent.length === 0, holds());
 check("each answer names its session", reports().filter((r) => r.type === "hold").every((r) => r.session === "s1"));
 helper.fire("tool_execution_start", { toolName: "bash" });
 helper.fire("turn_end", { message: { stopReason: "toolUse" } });

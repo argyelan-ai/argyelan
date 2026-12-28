@@ -524,6 +524,15 @@ adapter says so only where the extension answered that it holds it; elsewhere
 everything is as before. After a restart a held message is one that the agent
 never got (`lost`), unless the harness's own record has it.
 
+**[T] The order pipe.** Orders go from the adapter to the extension on a pipe of
+their own, one JSON line each, and the answers come back on the report pipe; the
+agent's own commands do not inherit it (measured, omp 18.14.2). A full or closed
+pipe ends the orders within 2 s, and every message steers as before without
+holding up a turn. An extension that does not answer a hold within 2 s counts as
+unable to hold: the message steers as before, the extension refuses an order it
+reads after the order's own deadline (1 s), and a withdraw follows it, so it never
+goes in twice.
+
 **[T]** Measured on the ACP harness (omp 18.14.2), see the table in
 `docs/specs/chat-over-acp.md` ("Held until the agent's next step"): a message
 given at the end of a step with a command is read before the next command; one

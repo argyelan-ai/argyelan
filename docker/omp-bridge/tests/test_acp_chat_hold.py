@@ -140,7 +140,7 @@ def test_while_the_model_thinks_it_is_held_and_taken_back_the_agent_never_sees_i
     assert send(sess, "Blue instead.", B)["ok"]
     assert held(sess, B)
     assert journal_states(tmp_path, B) == ["accepted", "held"]
-    assert client.ops[0] == {"op": "hold", "session": "sid-1", "id": B, "text": "Blue instead."}
+    assert {k: v for k, v in client.ops[0].items() if k != "by"} == {"op": "hold", "session": "sid-1", "id": B, "text": "Blue instead."}
     back = sess.message_op("withdraw", B)
     assert back["ok"] and back["text"] == "Blue instead.", back
     assert back["delivery"]["state"] == "ended" and back["delivery"]["reason"] == "withdrawn"
@@ -349,19 +349,53 @@ def test_an_image_without_it_steers_as_before(tmp_path):
     settled(sess, client, gate)
 
 
-def test_an_extension_that_does_not_answer_loses_nothing_and_shows_no_button(tmp_path, monkeypatch):
+def test_an_extension_that_does_not_answer_cannot_hold_it_steers_as_before(tmp_path, monkeypatch):
     monkeypatch.setattr(acp_chat.ChatSession, "HOLD_ANSWER_S", 0.1)
     sess, client, gate = holding(tmp_path, answers=False)
-    client.turns.append({"chunks": ["blue it is"]})
     send(sess, "Blue.", B)
-    assert wait_for(lambda: client.ops)
-    assert not held(sess, B)
-    assert "held" not in journal_states(tmp_path, B)
-    assert steered_with(client) == [], "it may still have it: never a second way in"
-    gate.set()
-    assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
-    sess.close()
-    assert prompts(client) == ["Five files, red.", "Blue."], "once, after the turn"
+    assert wait_for(lambda: steered_with(client) == ["Blue."]), "counted as cannot hold: the way of today"
+    assert [o["op"] for o in client.ops] == ["hold", "withdraw"], "and what it may still get comes back"
+    assert "held" not in journal_states(tmp_path, B) and row(sess, B)["state"] != "held"
+    client.says("two")
+    settled(sess, client, gate)
+    assert client.model.count("Blue.") == 1
+
+
+def test_a_hold_order_goes_stale_before_the_daemon_stops_waiting(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    before = chat_journal.now_ms()
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    by = client.ops[0]["by"]
+    assert before < by <= chat_journal.now_ms() + 1000 * acp_chat.ChatSession.HOLD_ANSWER_S / 2, \
+        "later than this the extension refuses it, and the daemon still waits"
+    client.says("two")
+    settled(sess, client, gate)
+
+
+def test_an_answer_that_comes_too_late_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp_chat.ChatSession, "HOLD_ANSWER_S", 0.1)
+    sess, client, gate = holding(tmp_path)
+    client.late = 0.3
+    client.on_steer = lambda text: time.sleep(0.6)  # its late "held" comes while it steers the way of today
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: steered_with(client) == ["Blue."])
+    assert wait_for(lambda: [o["op"] for o in client.ops] == ["hold", "withdraw"] and not client.kept)
+    time.sleep(0.5)  # the late "held" and "withdrawn" are read now
+    assert "held" not in journal_states(tmp_path, B) and row(sess, B)["state"] != "held"
+    client.says("two")
+    settled(sess, client, gate)
+    assert client.model.count("Blue.") == 1 and released_with(client) == []
+
+
+def test_an_order_that_does_not_go_steers_as_before(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    client.control = lambda op, timeout=2.0: False  # a full or closed pipe (`ACPClient.control`)
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: steered_with(client) == ["Blue."])
+    client.says("two")
+    settled(sess, client, gate)
+    assert client.model.count("Blue.") == 1
 
 
 def test_held_when_the_agents_process_ends_it_never_arrived_and_can_go_again(tmp_path):
@@ -474,5 +508,27 @@ def test_without_the_extension_there_is_no_pipe_for_orders(tmp_path):
     code = "import os,sys\nprint(os.environ.get('MC_CHAT_CONTROL_FD','none'), file=sys.stderr)\nsys.stdin.read()\n"
     client = acp_client.ACPClient(command=[sys.executable, "-c", code], cwd=str(tmp_path))
     client._ensure_process()
+    assert client.holds is False and client.control({"op": "stop", "session": "s"}) is False
+    client.close()
+
+
+@pytest.mark.parametrize("child", ["reads nothing", "closes its end"])
+def test_a_full_or_closed_pipe_never_holds_up_a_turn(tmp_path, child):
+    """The order does not go within its time: none goes any more, and
+    every message steers as before (`_hold` returns False)."""
+    import acp_client
+    end = "pass" if child == "reads nothing" else "os.close(int(os.environ['MC_CHAT_CONTROL_FD']))"
+    code = ("import os,sys,time\n"
+            f"{end}\n"
+            "os.write(int(os.environ['MC_CHAT_REPORT_FD']), b'{\"type\":\"holds\"}\\n')\n"
+            "sys.stdin.read()\n")
+    client = acp_client.ACPClient(command=[sys.executable, "-c", code], cwd=str(tmp_path), report_hook="ignored.mjs")
+    client.on_report(lambda r: None)
+    client._ensure_process()
+    assert wait_for(lambda: client.holds is True)
+    started = time.monotonic()
+    went = [client.control({"op": "hold", "session": "s", "id": f"m{n}", "text": "x" * 40_000}, timeout=0.3)
+            for n in range(4)]
+    assert False in went and time.monotonic() - started < 1.5, "a full pipe waits its time once, and no longer"
     assert client.holds is False and client.control({"op": "stop", "session": "s"}) is False
     client.close()
