@@ -49,7 +49,11 @@ Idempotent: can run over the same files any number of times.
 Offset resume: harvest_state stores processed_lines → only reads new lines.
 
 Scope (services/usage_scope.py): the agent folders and head runs are
-Argyelan's own traffic and always read (``origin`` "chat"). The host sources
+Argyelan's own traffic and always read (``origin`` "chat"). Chats with a place
+of their own (ADR-121) are Argyelan's own chats as well: only omp's own session
+files directly in ``~/.mc/places/<place id>/omp/<cwd>/`` are read — below the
+place folder without following links — booked as ``origin`` chat with harness
+``omp``. The host sources
 — ~/.claude/projects, Grok, Hermes — are outside Argyelan: read only while
 "count everything on this machine" is on, every line of them, booked with
 ``origin`` "terminal" under keyed hashes instead of file paths and session
@@ -59,12 +63,14 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import io
 import json
 import logging
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import tempfile
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -329,7 +335,9 @@ def split_omp_context(input_tokens: int, prev_input_tokens: int) -> tuple[int, i
     return fresh, cached
 
 
-def harvest_file(path: str, processed_lines: int = 0) -> list[dict[str, Any]]:
+def harvest_file(
+    path: str, processed_lines: int = 0, *, root: Path | None = None
+) -> list[dict[str, Any]]:
     """Reads a JSONL file from `processed_lines` onward and returns parsed records.
 
     Lines filtered out by parse_transcript_line (user, synthetic, etc.) are
@@ -339,6 +347,8 @@ def harvest_file(path: str, processed_lines: int = 0) -> list[dict[str, Any]]:
     Args:
         path: Absolute path to the JSONL file.
         processed_lines: Number of lines already read (offset resume).
+        root: when the file belongs to a place, its place folder; the file is
+            opened with ``open_below`` (no link followed).
 
     Returns:
         List of parsed records (may contain duplicate uuids → DB does the dedup).
@@ -376,7 +386,13 @@ def harvest_file(path: str, processed_lines: int = 0) -> list[dict[str, Any]]:
     # baseline for the first emitted record).
     omp_prev_input = 0
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        if root is not None:
+            from app.services.open_below import open_below
+
+            f = io.TextIOWrapper(open_below(root, Path(path)), encoding="utf-8", errors="replace")
+        else:
+            f = open(path, "r", encoding="utf-8", errors="replace")
+        with f:
             for i, line in enumerate(f):
                 line = line.strip()
                 if not line:
@@ -1110,6 +1126,57 @@ def _dispatch_task_for_rec(
     return task["task_id"]
 
 
+_PLACE_SKIP_FOLDERS = frozenset({".mc", "journal", "previews"})
+
+
+def _place_omp_session_files(places_root: Path) -> list[tuple[uuid.UUID, Path, Path]]:
+    """The omp session files of places: ``(place id, place folder, file)`` for
+    regular ``*.jsonl`` files directly in ``omp/<cwd>/``. Links are never
+    followed and ``.mc/``, ``journal/``, ``previews/`` and ``work/`` are never
+    entered (ADR-121 §7). Sorted for a stable pass."""
+    found: list[tuple[uuid.UUID, Path, Path]] = []
+    try:
+        with os.scandir(places_root) as it:
+            places = sorted(it, key=lambda entry: entry.name)
+    except OSError:
+        return found
+    for place_entry in places:
+        try:
+            if not place_entry.is_dir(follow_symlinks=False):
+                continue
+            place_id = uuid.UUID(place_entry.name)
+        except (OSError, ValueError):
+            continue
+        place_dir = Path(place_entry.path)
+        omp_dir = place_dir / "omp"
+        try:
+            if not stat.S_ISDIR(os.lstat(omp_dir).st_mode):
+                continue
+            with os.scandir(omp_dir) as it:
+                folders = sorted(it, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for folder_entry in folders:
+            try:
+                if (folder_entry.name in _PLACE_SKIP_FOLDERS
+                        or not folder_entry.is_dir(follow_symlinks=False)):
+                    continue
+                with os.scandir(folder_entry.path) as it:
+                    files = sorted(it, key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for file_entry in files:
+                if not file_entry.name.endswith(".jsonl"):
+                    continue
+                try:
+                    if not file_entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                found.append((place_id, place_dir, Path(file_entry.path)))
+    return found
+
+
 async def run_harvest(
     session: AsyncSession,
     *,
@@ -1121,6 +1188,7 @@ async def run_harvest(
     grok_sessions_path: str | None = None,
     hermes_state_db_path: str | None = None,
     heads_root: str | None = None,
+    places_root: str | None = None,
     boss_checkout_path: str | None = None,
     machine: bool | None = None,
 ) -> dict[str, int]:
@@ -1142,6 +1210,8 @@ async def run_harvest(
     - hermes_state_db_path: Hermes sqlite ledger (default:
       settings.hermes_state_db_path, expanduser)
     - heads_root: head run folders (default: settings.heads_root)
+    - places_root: places folder (default: places.place_root()), whose
+      ``omp/<cwd>/*.jsonl`` sessions are Argyelan's own chats
     - machine: read the sources outside Argyelan (boss_base_paths, Grok,
       Hermes)? Default: the saved usage-scope switch, off on a fresh install.
 
@@ -1174,6 +1244,18 @@ async def run_harvest(
 
     if heads_root is None:
         heads_root = str(getattr(app_settings, "heads_root", _host_home() / ".mc" / "heads"))
+    if places_root is None:
+        from app.services.places import place_root
+
+        places_root = str(place_root())
+    from app.models.chat_record import Chat
+
+    place_agents = {
+        place_id: legacy_agent_id
+        for place_id, legacy_agent_id in (await session.exec(
+            select(Chat.place_id, Chat.legacy_agent_id).where(Chat.place_id.is_not(None))
+        )).all()
+    }
 
     if agent_slug_map is None:
         # Default: attribution from the agents table (slug = name-based)
@@ -1224,9 +1306,13 @@ async def run_harvest(
     from app.services.claude_chat_runner import CHATS_DIRNAME
 
     # Which passes finished (usage_reads: the overview's measured_at/stale).
-    # The chats are read from the agent folders and the head runs; neither
-    # folder there is no reading.
-    chats_read = any(Path(b).exists() for b in agent_base_paths) or Path(heads_root).is_dir()
+    # The chats are read from the agent folders, the head runs and the places'
+    # own omp folders; none of them there is no reading.
+    chats_read = (
+        any(Path(b).exists() for b in agent_base_paths)
+        or Path(heads_root).is_dir()
+        or Path(places_root).is_dir()
+    )
     outside_read = True
     try:
         for base_str in agent_base_paths:
@@ -1362,6 +1448,28 @@ async def run_harvest(
         stats["source_errors"] += 1
         chats_read = False
 
+    # ── Chats with a place of their own: places/<id>/omp/<cwd>/*.jsonl ──
+    try:
+        for place_id, place_dir, jsonl_path in _place_omp_session_files(Path(places_root)):
+            await _process_jsonl_file(
+                session=session,
+                path=str(jsonl_path),
+                agent_id=place_agents.get(place_id),
+                harness="omp",
+                outside=False,
+                all_prices=all_prices,
+                state_map=state_map,
+                stats=stats,
+                task_workspace_map=task_workspace_map,
+                root=place_dir,
+            )
+        await session.commit()
+    except Exception as e:
+        logger.error("run_harvest: places source failed: %s", type(e).__name__)
+        await session.rollback()
+        stats["source_errors"] += 1
+        chats_read = False
+
     # A pass that found nothing new still counts as an answer. The outside
     # sources answer only while the switch is on and one of them can be read
     # at all (on a fresh install nothing is mounted: that is no answer).
@@ -1422,6 +1530,7 @@ async def _process_jsonl_file(
     task_workspace_map: dict[str, list[dict[str, Any]]] | None = None,
     cwd_translate_slug: str | None = None,
     head: dict[str, Any] | None = None,
+    root: Path | None = None,
 ) -> None:
     """Processes a single JSONL file (offset resume, batch insert).
 
@@ -1433,11 +1542,19 @@ async def _process_jsonl_file(
     keyed hashes (usage_scope), in the rows and in the harvest state.
     head: attribution of a head run ({task_id, head_run_id, locality}) —
     taken as given; no cwd matching, no backfill.
+    root: a place's own folder: the file is read below it without following
+    links (``open_below``).
     """
     stats["files_scanned"] += 1
 
     try:
-        current_mtime = os.path.getmtime(path)
+        if root is not None:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                return
+            current_mtime = st.st_mtime
+        else:
+            current_mtime = os.path.getmtime(path)
     except OSError:
         return
 
@@ -1451,10 +1568,10 @@ async def _process_jsonl_file(
 
     # Counted BEFORE reading: a line written in between is read again next time
     # (harmless, answers are keyed). Counted after, it would never be booked.
-    total_lines = _count_lines(path)
+    total_lines = _count_lines(path, root=root)
 
     # Read lines (from offset)
-    records = harvest_file(path, processed_lines)
+    records = harvest_file(path, processed_lines, root=root)
     if cwd_translate_slug:
         for rec in records:
             rec["cwd"] = _translate_agent_cwd(rec.get("cwd", ""), cwd_translate_slug)
@@ -1934,12 +2051,19 @@ async def _update_harvest_state(
         session.add(state)
 
 
-def _count_lines(path: str) -> int:
+def _count_lines(path: str, *, root: Path | None = None) -> int:
     """Counts the finished lines of a file (for offset state). A last line
     without a line break may still be in the middle of being written: it is
-    left for the next read."""
+    left for the next read. ``root``: a place folder, opened with
+    ``open_below`` (no link followed)."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        if root is not None:
+            from app.services.open_below import open_below
+
+            f = io.TextIOWrapper(open_below(root, Path(path)), encoding="utf-8", errors="replace")
+        else:
+            f = open(path, "r", encoding="utf-8", errors="replace")
+        with f:
             return sum(1 for line in f if line.endswith("\n"))
     except OSError:
         return 0
