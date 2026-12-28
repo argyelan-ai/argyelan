@@ -17,6 +17,11 @@ export interface LineDiff {
   truncated: boolean;
 }
 
+/** How much work `compare` did: scan positions plus matched lines. */
+export interface LineDiffWork {
+  steps: number;
+}
+
 /** Like `splitlines`: a last line break ends a line, it begins none. */
 const linesOf = (text: string): string[] => {
   const lines = text.split(/\r?\n/);
@@ -26,7 +31,7 @@ const linesOf = (text: string): string[] => {
 
 type Op = { t: "ctx" | "add" | "del"; text: string };
 
-function compare(a: string[], b: string[]): Op[] | null {
+function compare(a: string[], b: string[], work?: LineDiffWork): Op[] | null {
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
@@ -40,8 +45,12 @@ function compare(a: string[], b: string[]): Op[] | null {
   for (let d = 0; d <= limit && edits < 0; d++) {
     trace.push(new Map(v));
     for (let k = -d; k <= d; k += 2) {
+      if (work) work.steps++;
       let i = k === -d || (k !== d && v.get(k - 1)! < v.get(k + 1)!) ? v.get(k + 1)! : v.get(k - 1)! + 1;
-      while (i < x.length && i - k < y.length && x[i] === y[i - k]) i++;
+      while (i < x.length && i - k < y.length && x[i] === y[i - k]) {
+        if (work) work.steps++;
+        i++;
+      }
       v.set(k, i);
       if (i >= x.length && i - k >= y.length) {
         edits = d;
@@ -72,7 +81,7 @@ function compare(a: string[], b: string[]): Op[] | null {
 }
 
 /** `null`: the texts are the same, or too different to compare here. */
-export function lineDiff(change: FileDiff): LineDiff | null {
+export function lineDiff(change: FileDiff, work?: LineDiffWork): LineDiff | null {
   const { path } = change;
   const truncated = change.truncated === true;
   if (change.lines) return { path, lines: change.lines, additions: change.lines.filter((l) => l.t === "add").length, deletions: change.lines.filter((l) => l.t === "del").length, truncated };
@@ -84,7 +93,7 @@ export function lineDiff(change: FileDiff): LineDiff | null {
     const lines: ToolDiffLine[] = [{ t: "hunk", text: "@@ -1 +1 @@" }, ...added.slice(0, MAX_NEW).map((text): ToolDiffLine => ({ t: "add", text }))];
     return { path, lines, additions: added.length, deletions: 0, truncated: truncated || added.length > MAX_NEW };
   }
-  const ops = compare(linesOf(change.oldText), linesOf(change.newText ?? ""));
+  const ops = compare(linesOf(change.oldText), linesOf(change.newText ?? ""), work);
   if (!ops || ops.every((o) => o.t === "ctx")) return null;
   const near = new Set<number>();
   ops.forEach((o, n) => {

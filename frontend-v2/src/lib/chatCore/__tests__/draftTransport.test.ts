@@ -162,6 +162,17 @@ describe("a chat that is not made yet", () => {
     expect(real.send).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["project_unknown", 409],
+    ["branch_unknown", 409],
+    ["no_computer", 409],
+    ["projects_off", 404],
+  ] as const)("keeps the server's refusal %s", async (reason, status) => {
+    const t = make();
+    create.mockRejectedValueOnce(new Error(`API ${status}: {"detail":{"reason":"${reason}"}}`));
+    await expect(t.send(msg())).rejects.toMatchObject({ status, reason });
+  });
+
   it("shows what was chosen and gives it to the chat before the first line", async () => {
     const t = make();
     await t.newest();

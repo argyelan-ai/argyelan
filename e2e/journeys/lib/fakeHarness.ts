@@ -45,6 +45,8 @@ export class FakeAgent {
       board_id: boardId,
       agent_runtime: "manual",
       is_board_lead: opts.lead ?? false,
+      // PATCH /boards/{id}/tasks/{id} and POST /tasks/current/ask.
+      scopes: ["tasks:write", "chat:write"],
     });
     if (!/^[0-9a-f-]{36}$/.test(agent.id)) throw new Error(`unexpected agent id ${agent.id}`);
     sql(`update agents set comm_v2 = true where id = '${agent.id}'`);
