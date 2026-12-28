@@ -341,8 +341,8 @@ SCREEN_KEY_COMBOS: frozenset[tuple[str, tuple[str, ...]]] = frozenset(
 SCREEN_TEXT_CHARS = 4000
 SCREEN_WHEEL = 2000
 #: Reasons of interface A for a refused take, done or input.
-_REFUSED = frozenset({"not_allowed", "other_has_control", "no_browser", "cut_unconfirmed", "door_taken",
-                      "too_fast", "failed"})
+_REFUSED = frozenset({"not_allowed", "other_has_control", "not_in_control", "no_browser", "cut_unconfirmed",
+                      "door_taken", "too_fast", "failed"})
 #: Close codes after the socket was accepted; the close reason is the code
 #: of ``docs/specs/chat-commands.md``.
 SCREEN_CLOSE = {"chat_gone": 4404, "chat_record_disabled": 4404, "no_computer": 4409}

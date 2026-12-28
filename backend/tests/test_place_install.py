@@ -264,6 +264,27 @@ async def test_operator_turn_off_during_a_turn_leaves_the_install(rig):
     await _settle(manager)
 
 
+async def test_turn_off_during_the_disk_check_keeps_the_end_note(rig):
+    manager, docker, daemon, clock, fake, pid = rig
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_disk(*args):
+        entered.set()
+        await release.wait()
+        return None
+
+    manager.installs._disk = slow_disk
+    starting = asyncio.create_task(manager.installs.start(pid, ["jq"]))
+    await asyncio.wait_for(entered.wait(), 2)
+    assert (await _t(manager.turn_off(pid, operator=True))).status == "done"
+    release.set()
+    await asyncio.wait_for(starting, 2)
+    await _settle(manager)
+    status = await manager.installs.status(pid)
+    assert (status["state"], status["reason"]) == ("ended", "turned_off")
+
+
 async def test_operator_turn_off_with_a_deaf_daemon_ends_the_install_first(rig):
     manager, docker, daemon, clock, fake, pid = rig
     await _running(manager, fake, pid)

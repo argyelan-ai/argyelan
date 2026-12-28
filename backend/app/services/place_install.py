@@ -191,13 +191,19 @@ class Installer:
                     doc = await self._m._inspect(place_id) if row is not None and row.state == "on" else None
                     if ((doc or {}).get("State") or {}).get("Status") != "running":
                         return refuse("place_not_on")
+                    # An end note from before this run (what _end_leftover
+                    # made) is not this install's; one made during the disk
+                    # check after this lock is released stays and wins.
+                    try:
+                        await (await self._m._redis()).delete(self._end_key(place_id))
+                    except Exception:  # noqa: BLE001 — a result nobody can ask for is no install
+                        return refuse("status_unreachable")
                 name = self._m.name(place_id)
                 problem = await self._disk(self._m._docker, name, self._m._root)
                 if problem:
                     return refuse(problem)
                 status = {"state": RUNNING, "packages": packages, "startedAt": self._m._clock().isoformat()}
                 try:
-                    await (await self._m._redis()).delete(self._end_key(place_id))
                     await self._store(place_id, status)
                 except Exception:  # noqa: BLE001 — a result nobody can ask for is no install
                     return refuse("status_unreachable")

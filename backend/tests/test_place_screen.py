@@ -414,6 +414,35 @@ async def test_a_helper_that_dies_comes_back_and_numbers_go_on(rig):
         assert rig.spawner.alive() == [again]
 
 
+async def test_no_keeper_keeps_its_reason_and_the_wait_between_tries_grows(rig, monkeypatch):
+    delays: list[float] = []
+    gates: list[asyncio.Event] = []
+    real_sleep = asyncio.sleep
+
+    class Proxy:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        async def sleep(self, delay):
+            delays.append(delay)
+            gates.append(asyncio.Event())
+            await gates[-1].wait()
+
+    monkeypatch.setattr(place_screen, "asyncio", Proxy())
+    rig.hub._retry_s = (0.01, 0.05, 0.2)
+    async with rig.hub.watching(rig.place) as w:
+        for n in range(3):
+            helper = await rig.spawner.nth(n)
+            helper.json({"type": "state", "screen": "failed", "reason": "no_keeper"})
+            helper.die(3)
+            while len(delays) < n + 1:
+                await real_sleep(0.001)
+            got = await _state(w, "failed")
+            assert got["reason"] == "no_keeper"
+            gates[n].set()
+    assert delays[:3] == [0.01, 0.05, 0.2]
+
+
 async def test_a_helper_that_cannot_be_started_is_tried_again(rig):
     calls = []
 
