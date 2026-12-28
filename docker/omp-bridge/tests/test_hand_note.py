@@ -34,8 +34,8 @@ def test_the_image_has_it():
                      (ROOT / "Dockerfile").read_text(), re.M)
 
 
-def command_of(tmp_path, monkeypatch, env: dict) -> list[str]:
-    """What the client starts, with `env`, the journal off."""
+def command_of(tmp_path, monkeypatch, env: dict, **kw) -> list[str]:
+    """What the client starts, with `env`; without `kw` the journal is off."""
     started = []
 
     def popen(command, **_kw):
@@ -43,7 +43,9 @@ def command_of(tmp_path, monkeypatch, env: dict) -> list[str]:
         raise OSError("not started in a test")
 
     monkeypatch.setattr(acp_client.subprocess, "Popen", popen)
-    client = acp_client.ACPClient(cwd=str(tmp_path), command=["omp", "acp"], env=env)
+    client = acp_client.ACPClient(cwd=str(tmp_path), command=["omp", "acp"], env=env, **kw)
+    if kw:
+        client.on_report(lambda _line: None)
     with pytest.raises(OSError):
         client._ensure_process()
     return started[0]
@@ -56,3 +58,12 @@ def test_loaded_in_a_place_only_and_without_the_journal(tmp_path, monkeypatch):
     assert command_of(tmp_path, monkeypatch, {**env, "MC_PLACE": ""}) == ["omp", "acp"]
     assert command_of(tmp_path, monkeypatch, {**env, "MC_SEAL_PROFILE": "x"}) == ["omp", "acp"]
     assert command_of(tmp_path, monkeypatch, {**env, "OMP_HAND_NOTE_FILE": hook + ".gone"}) == ["omp", "acp"]
+
+
+def test_loaded_after_the_report_extension(tmp_path, monkeypatch):
+    """Both change what the model reads: the Stop's words are put in order
+    first, the note goes into what came out of that."""
+    hook = str(ROOT / "mc-hand-note.mjs")
+    command = command_of(tmp_path, monkeypatch, {"MC_PLACE": "1", "OMP_HAND_NOTE_FILE": hook},
+                         report_hook="/x/mc-chat-ext.mjs")
+    assert command == ["omp", "acp", "--hook", "/x/mc-chat-ext.mjs", "--hook", hook]

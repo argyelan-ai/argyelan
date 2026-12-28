@@ -1325,3 +1325,15 @@ def test_background_work_that_ends_with_the_process_is_told(tmp_path, how):
     assert sess.wait_idle(5)
     sess.close()
     assert client.notes or any("called off" in m for m in client.model)
+
+
+def test_a_turn_that_ran_out_of_time_is_no_stop_to_tell(tmp_path):
+    """The process is ended for it, and nobody has pressed Stop."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, sess._end_child = "jobs", lambda: None
+    sess._end_background_jobs = lambda: "it does not say"
+    assert sess._settle_stop(time_is_up=True)["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()

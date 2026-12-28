@@ -63,7 +63,8 @@ s = session(); run = omp(s); untold = "h2";
 const step = [user(1, "work"), reply(2, "calls"), result(3, "a"), result(3, "b")];
 out = await run(step);
 check("in a running turn: after the last result, only the note", shape(out) === "user:work | assistant:calls | toolResult:done | toolResult:done | NOTE");
-check("two results of one millisecond: still once", notes(await run([...step, reply(4, "ok"), user(5, "next")])) === 1);
+check("two results of one millisecond: still once, behind the one it stood behind",
+  shape(await run([...step, reply(4, "ok"), user(5, "next")])) === "user:work | assistant:calls | toolResult:done | toolResult:done | NOTE | assistant:ok | user:next");
 
 // A message that steers is the next thing the model reads.
 s = session(); run = omp(s); untold = "h3";
@@ -82,6 +83,13 @@ check("after a compaction that took its place: not repeated", notes(out) === 0 &
 
 // A new conversation after the note was told.
 check("another conversation hears nothing of a told one", notes(await omp(session("/s/other.jsonl"))([user(1, "hi")])) === 0);
+
+// The keeper did not hear that it was told: the same id comes again.
+s = session(); run = omp(s); untold = "h8";
+await run([user(1, "hi")]);
+untold = "h8";
+check("an id that comes again is no second note", notes(await run([user(1, "hi"), reply(2, "ok"), user(3, "more")])) === 1
+  && s.branch.length === 1 && untold === null);
 
 // Not stored: the keeper keeps it, the next request brings it.
 s = session(); untold = "h5";
