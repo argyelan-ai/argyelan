@@ -111,15 +111,15 @@ describe("a file the agent wrote whole", () => {
 
   it("counts every line of a long file without comparing it", () => {
     const newText = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join("\n");
-    const whole = lineDiff({ path: "a", oldText: null, newText })!;
+    const work = { steps: 0 };
+    const whole = lineDiff({ path: "a", oldText: null, newText }, work)!;
     expect(whole).toMatchObject({ additions: 5000, deletions: 0, truncated: true });
     expect(whole.lines).toHaveLength(401);
-    expect(lineDiff({ path: "a", oldText: null, newText: "one\ntwo\n" })).toMatchObject({ additions: 2, truncated: false });
-    expect(lineDiff({ path: "a", oldText: null, newText: "" })).toBeNull();
-    // Fast enough to do for every written file while drawing: the comparison took over 100 ms each.
-    const began = performance.now();
-    for (let i = 0; i < 20; i++) lineDiff({ path: "a", oldText: null, newText });
-    expect(performance.now() - began).toBeLessThan(400);
+    expect(lineDiff({ path: "a", oldText: null, newText: "one\ntwo\n" }, work)).toMatchObject({ additions: 2, truncated: false });
+    expect(lineDiff({ path: "a", oldText: null, newText: "" }, work)).toBeNull();
+    // A long new file is read without running the line comparison: no clock needed.
+    for (let i = 0; i < 20; i++) lineDiff({ path: "a", oldText: null, newText }, work);
+    expect(work.steps).toBe(0);
   });
 });
 
