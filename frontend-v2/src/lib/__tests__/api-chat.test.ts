@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { api } from "../api";
+import { chooseProject, projectChoice } from "../chatCore/project";
 
 // Pattern from api-agents-lifecycle.test.ts: spy on fetch + stub localStorage
 // (request()'s getToken() reads it).
@@ -146,5 +147,16 @@ describe("api.chat", () => {
     expect(bodies[0]).toEqual({ agentId: "a1", core: true, id: "i", project: { id: "p1", branch: "main" } });
     expect(bodies[1]).toEqual({ agentId: "a1", core: true, id: "i" });
     expect(bodies[2]).toEqual({ agentId: "a1", core: true });
+  });
+
+  // The server takes exactly `id` and `branch` and refuses a project with
+  // anything else in it (422); what is chosen also carries its name for the chip.
+  it("createChat sends of the chosen project only what the server takes", async () => {
+    fetchSpy.mockImplementation(async () => new Response(JSON.stringify({ id: "c" }), { status: 201, headers: { "Content-Type": "application/json" } }));
+    chooseProject({ id: "p1", name: "website", branch: "main" });
+    await api.chatRecord.createChat("a1", { core: true, project: projectChoice() });
+    chooseProject(null);
+    const [, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string).project).toEqual({ id: "p1", branch: "main" });
   });
 });

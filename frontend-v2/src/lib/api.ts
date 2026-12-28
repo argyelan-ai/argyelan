@@ -503,7 +503,9 @@ export const api = {
         // `core_is_not_on` while the core does not run).
         // `id`: made by the caller; asking again with it gives the chat
         // that exists (an answer that was lost never makes a second chat).
-        body: JSON.stringify({ agentId, ...(options.core ? { core: true } : {}), ...(options.id ? { id: options.id } : {}), ...(options.project ? { project: options.project } : {}) }),
+        // `project`: only these two, the server refuses anything more in it
+        // (what is chosen also carries the name its chip shows).
+        body: JSON.stringify({ agentId, ...(options.core ? { core: true } : {}), ...(options.id ? { id: options.id } : {}), ...(options.project ? { project: { id: options.project.id, branch: options.project.branch } } : {}) }),
       }),
     /** Messages of every chat the viewer can see — one best hit per chat
      *  (concept "Suche", P3/P5). Flag off: `{hits: [], enabled: false}`. */
