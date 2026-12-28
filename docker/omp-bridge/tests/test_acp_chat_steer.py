@@ -993,18 +993,19 @@ def record(tmp_path, name: str, *, at: int, words: dict | None = None) -> None:
 
 def killed_after_sending(tmp_path, *, answered: bool, texts=((B, STEER),)):
     """The daemon dies when the message is out: before the agent's answer was
-    read, or right after it."""
+    read, or right after it. Returns a time when it was out (ms): what omp
+    records of it is written later."""
     hold = threading.Event()
     sess, client, gate = at_work(tmp_path, on_steer=None if answered else lambda _t: hold.wait(5))
-    before = chat_journal.now_ms()
     for message_id, text in texts:
         send(sess, text, message_id)
     assert wait_for(lambda: all(said(tmp_path, m) for m, _ in texts) if answered else steered_with(client))
+    sent = chat_journal.now_ms()
     sess._journal.do("write_open")
     kill(sess)
     hold.set()
     gate.set()
-    return before
+    return sent
 
 
 def after_the_restart(tmp_path):
