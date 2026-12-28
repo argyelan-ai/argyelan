@@ -26,7 +26,7 @@ from app.models.voice_live_call import VoiceLiveCall
 from app.services import usage_overview, usage_scope
 
 UTC = timezone.utc
-ZRH = "Europe/Zurich"
+ZRH = "Europe/Berlin"
 MARKER = "Qx8PrivateTitleZ3"
 
 # Tuesday 2026-12-22, 10:00 UTC — the week began Monday 2026-12-21.
@@ -153,7 +153,7 @@ async def test_window_every_day_oldest_first_and_running_week_last(session):
 
 
 async def test_days_end_at_midnight_in_the_asked_zone(session):
-    # 23:30 UTC on the 21st is already the 22nd in Zurich.
+    # 23:30 UTC on the 21st is already the 22nd in Berlin.
     session.add(_row(datetime(2026, 12, 21, 23, 30, tzinfo=UTC), out=5))
     await session.commit()
     utc = {d["date"]: d["cloud"]["tokens"] for d in (await _overview(session))["days"]}
@@ -706,8 +706,8 @@ async def test_prompt_only_hours_are_in_the_estimate(session):
 
 @pytest.mark.parametrize("hours, known", [
     ([], None),                                                    # only hours from the chats
-    ([(datetime(2026, 12, 21, 6, tzinfo=UTC), "engine")], "2026-12-22"),   # 07:00 Zurich: 21.12. not whole
-    ([(datetime(2026, 12, 20, 23, tzinfo=UTC), "engine"),                  # 00:00 Zurich: whole day ...
+    ([(datetime(2026, 12, 21, 6, tzinfo=UTC), "engine")], "2026-12-22"),   # 07:00 Berlin: 21.12. not whole
+    ([(datetime(2026, 12, 20, 23, tzinfo=UTC), "engine"),                  # 00:00 Berlin: whole day ...
       (datetime(2026, 12, 21, 8, tzinfo=UTC), "near")], "2026-12-22"),     # ... but one hour from the chats
     ([(datetime(2026, 12, 20, 23, tzinfo=UTC), "engine"),
       (datetime(2026, 12, 21, 9, tzinfo=UTC), "runtime")], "2026-12-21"),
@@ -788,7 +788,7 @@ async def test_a_prefixed_model_name_finds_its_price(session):
     assert _source(await _overview(session, "machine"), "boxes")["local"]["list_usd"] == pytest.approx(1.0)
 
 
-# Around midnight and a week change in Zurich, on the autumn clock change
+# Around midnight and a week change in Berlin, on the autumn clock change
 # (Sunday 2026-10-25, 03:00 CEST -> 02:00 CET) and the spring one (2026-03-29).
 _NOWS = [
     datetime(2026, 10, 25, 22, 50, tzinfo=UTC),   # Sunday 23:50 CET, last minutes of the week
@@ -1192,7 +1192,7 @@ async def test_an_admin_sees_the_machine_only_while_the_switch_is_on(client):
 
 
 async def test_the_endpoint_answers_the_whole_shape(auth_client):
-    resp = await auth_client.get("/api/v1/intelligence/overview?days=371&weeks=12&tz=Europe/Zurich")
+    resp = await auth_client.get("/api/v1/intelligence/overview?days=371&weeks=12&tz=Europe/Berlin")
     assert resp.status_code == 200
     ov = resp.json()
     assert set(ov) == {"generated_at", "tz", "scope", "complete_since", "paid_week_usd", "box_models_known_since", "days",
