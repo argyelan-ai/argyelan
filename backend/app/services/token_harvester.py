@@ -51,8 +51,9 @@ Offset resume: harvest_state stores processed_lines → only reads new lines.
 Scope (services/usage_scope.py): the agent folders and head runs are
 Argyelan's own traffic and always read (``origin`` "chat"). Chats with a place
 of their own (ADR-121) are Argyelan's own chats as well: only omp's own session
-files directly in ``~/.mc/places/<place id>/omp/<cwd>/`` are read — below the
-place folder without following links — booked as ``origin`` chat with harness
+files directly in ``~/.mc/places/<place id>/omp/<cwd>/`` and one level deeper
+for a helper's session in ``<cwd>/<session>/`` are read — below the place
+folder without following links — booked as ``origin`` chat with harness
 ``omp``. The host sources
 — ~/.claude/projects, Grok, Hermes — are outside Argyelan: read only while
 "count everything on this machine" is on, every line of them, booked with
@@ -77,7 +78,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from sqlalchemy import and_, bindparam, or_, text, update
+from sqlalchemy import and_, bindparam, or_, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
@@ -126,6 +127,96 @@ _MC_BRANCH_PREFIX = "task/"
 
 # ── Pure helper functions (testable without a DB) ─────────────────────────
 
+#: Token columns are 32-bit integers; anything larger is hostile garbage.
+_MAX_TOKEN_COUNT = 10**9
+#: Plain text fields a transcript line must fit into (further bound below).
+_MAX_TEXT = 1024
+_MAX_CWD_TEXT = 4096
+_MAX_TIMESTAMP_TEXT = 64
+#: Timestamps outside this range are not a real session's time.
+_MIN_TS_YEAR = 2000
+_MAX_TS_YEAR = 2100
+
+
+def _plain_text(value: Any, max_len: int = _MAX_TEXT, *, allow_empty: bool = False) -> bool:
+    """A string of sane length without NUL/control or lone surrogates."""
+    if not isinstance(value, str) or len(value) > max_len:
+        return False
+    if not value and not allow_empty:
+        return False
+    for ch in value:
+        code = ord(ch)
+        if code < 32 or code == 127 or 0xD800 <= code <= 0xDFFF:
+            return False
+    return True
+
+
+def _token_count(value: Any) -> bool:
+    """A whole number from 0 to the 32-bit token bound (never a bool/float)."""
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and 0 <= value <= _MAX_TOKEN_COUNT
+    )
+
+
+def _usage_token(usage: dict[str, Any], key: str) -> int | None:
+    """The count under ``key``; not there or ``null`` is 0, anything else that
+    is no sane whole number is None (the line is skipped)."""
+    value = usage.get(key)
+    if value is None:
+        return 0
+    return value if _token_count(value) else None
+
+
+def _valid_timestamp(value: Any) -> bool:
+    if not _plain_text(value, _MAX_TIMESTAMP_TEXT, allow_empty=True):
+        return False
+    if not value:
+        return True
+    try:
+        text = value[:-1] + "+00:00" if value.endswith("Z") else value
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        utc = dt.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return False
+    return _MIN_TS_YEAR <= utc.year <= _MAX_TS_YEAR
+
+
+def _valid_record(rec: dict[str, Any]) -> bool:
+    """Every field the harvester writes is of the expected, bounded shape."""
+    if not isinstance(rec, dict):
+        return False
+    if not _plain_text(rec.get("uuid"), 2048):
+        return False
+    if not _plain_text(rec.get("session_id", ""), _MAX_TEXT, allow_empty=True):
+        return False
+    if not _plain_text(rec.get("model"), _MAX_TEXT):
+        return False
+    provider = rec.get("provider")
+    if provider is not None and provider != "" and not _plain_text(provider, _MAX_TEXT):
+        return False
+    if not _valid_timestamp(rec.get("timestamp", "")):
+        return False
+    cwd = rec.get("cwd")
+    if cwd is not None and not _plain_text(cwd, _MAX_CWD_TEXT, allow_empty=True):
+        return False
+    branch = rec.get("git_branch")
+    if branch is not None and not _plain_text(branch, _MAX_TEXT, allow_empty=True):
+        return False
+    msg_id = rec.get("msg_id")
+    if msg_id is not None and not _plain_text(msg_id, _MAX_TEXT, allow_empty=True):
+        return False
+    message_key = rec.get("message_key")
+    if message_key is not None and not _plain_text(message_key, 2048, allow_empty=True):
+        return False
+    for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"):
+        if not _token_count(rec.get(key)):
+            return False
+    return True
+
 
 def parse_transcript_line(line: str, session_id: str | None = None) -> dict[str, Any] | None:
     """Parses one JSONL line from either a Claude Code or an omp transcript.
@@ -151,18 +242,21 @@ def parse_transcript_line(line: str, session_id: str | None = None) -> dict[str,
     """
     try:
         d = json.loads(line)
-    except (json.JSONDecodeError, ValueError):
+        if not isinstance(d, dict):
+            return None
+        msg_type = d.get("type")
+        if msg_type == "assistant":
+            rec = _parse_claude_line(d)
+        elif msg_type == "message":
+            rec = _parse_omp_line(d, session_id)
+        elif msg_type == "model_usage":
+            # A call of omp's own beside the conversation: the line is the message.
+            rec = _parse_omp_line({**d, "message": {**d, "role": "assistant"}}, session_id)
+        else:
+            return None
+        return rec if rec is not None and _valid_record(rec) else None
+    except (ValueError, TypeError, AttributeError, KeyError, RecursionError, OverflowError):
         return None
-
-    msg_type = d.get("type")
-    if msg_type == "assistant":
-        return _parse_claude_line(d)
-    if msg_type == "message":
-        return _parse_omp_line(d, session_id)
-    if msg_type == "model_usage":
-        # A call of omp's own beside the conversation: the line is the message.
-        return _parse_omp_line({**d, "message": {**d, "role": "assistant"}}, session_id)
-    return None
 
 
 def message_key(message_id: Any, request_id: Any) -> str | None:
@@ -171,8 +265,14 @@ def message_key(message_id: Any, request_id: Any) -> str | None:
     (measured: minimax and GLM never do, Claude always does)."""
     if not message_id or not isinstance(message_id, str):
         return None
+    if not _plain_text(message_id, _MAX_TEXT):
+        return None
     if request_id and isinstance(request_id, str):
+        if not _plain_text(request_id, _MAX_TEXT):
+            return None
         return f"{message_id}|{request_id}"
+    if request_id is not None and not isinstance(request_id, str) and request_id != "":
+        return None
     return message_id
 
 
@@ -189,23 +289,24 @@ def _parse_claude_line(d: dict[str, Any]) -> dict[str, Any] | None:
         return None
 
     message = d.get("message")
-    if not message:
+    if not isinstance(message, dict):
         return None
 
     usage = message.get("usage")
-    if not usage:
+    if not isinstance(usage, dict):
         return None
 
     model = message.get("model")
-    if not model:
+    if not isinstance(model, str) or not model:
         return None
     if "<synthetic>" in model:
         return None
-
-    # Cache tokens (optional, default 0)
-    cache_read = usage.get("cache_read_input_tokens", 0) or 0
-    # cache_creation sums ephemeral_5m + ephemeral_1h if present
-    cache_write = usage.get("cache_creation_input_tokens", 0) or 0
+    cache_read = _usage_token(usage, "cache_read_input_tokens")
+    cache_write = _usage_token(usage, "cache_creation_input_tokens")
+    input_tokens = _usage_token(usage, "input_tokens")
+    output_tokens = _usage_token(usage, "output_tokens")
+    if None in (cache_read, cache_write, input_tokens, output_tokens):
+        return None
 
     return {
         "uuid": msg_uuid,
@@ -218,8 +319,8 @@ def _parse_claude_line(d: dict[str, Any]) -> dict[str, Any] | None:
         "git_branch": d.get("gitBranch"),
         "model": model,
         "harness": "claude",
-        "input_tokens": usage.get("input_tokens", 0) or 0,
-        "output_tokens": usage.get("output_tokens", 0) or 0,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
         "cache_read_tokens": cache_read,
         "cache_write_tokens": cache_write,
     }
@@ -265,23 +366,44 @@ def _parse_omp_line(d: dict[str, Any], session_id: str | None) -> dict[str, Any]
     price row → cost_usd stays NULL, same as any other unlisted model.
     """
     message = d.get("message")
-    if not message:
+    if not isinstance(message, dict):
         return None
     if message.get("role") != "assistant":
         return None
 
     usage = message.get("usage")
-    if not usage:
+    if not isinstance(usage, dict):
         return None
 
-    model = message.get("model") or d.get("model")
-    if not model:
+    model = message.get("model")
+    if model is None or model == "":
+        model = d.get("model")
+    if not _plain_text(model, _MAX_TEXT):
         return None
 
     short_id = d.get("id")
-    if not short_id:
+    if not _plain_text(short_id, _MAX_TEXT):
         return None
-    dedup_id = message.get("responseId") or short_id
+    response_id = message.get("responseId")
+    if response_id not in (None, ""):
+        if not _plain_text(response_id, _MAX_TEXT):
+            return None
+    dedup_id = response_id or short_id
+
+    provider = message.get("provider")
+    if provider is None or provider == "":
+        provider = d.get("provider")
+    if provider in (None, ""):
+        provider = None
+    elif not _plain_text(provider, _MAX_TEXT):
+        return None
+
+    input_tokens = _usage_token(usage, "input")
+    output_tokens = _usage_token(usage, "output")
+    cache_read = _usage_token(usage, "cacheRead")
+    cache_write = _usage_token(usage, "cacheWrite")
+    if None in (input_tokens, output_tokens, cache_read, cache_write):
+        return None
 
     sess = session_id or ""
     msg_uuid = f"{sess}:{dedup_id}"
@@ -295,11 +417,11 @@ def _parse_omp_line(d: dict[str, Any], session_id: str | None) -> dict[str, Any]
         "git_branch": d.get("gitBranch"),
         "model": model,
         "harness": "omp",
-        "provider": message.get("provider") or d.get("provider"),
-        "input_tokens": usage.get("input", 0) or 0,
-        "output_tokens": usage.get("output", 0) or 0,
-        "cache_read_tokens": usage.get("cacheRead", 0) or 0,
-        "cache_write_tokens": usage.get("cacheWrite", 0) or 0,
+        "provider": provider,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": cache_write,
     }
 
 
@@ -333,6 +455,27 @@ def split_omp_context(input_tokens: int, prev_input_tokens: int) -> tuple[int, i
     fresh = max(0, input_tokens - prev_input_tokens)
     cached = min(input_tokens, prev_input_tokens)
     return fresh, cached
+
+
+def _open_place_text(root: Path, path: str) -> io.TextIOWrapper | None:
+    """Open a place file through ``open_below`` and hold the size cap on the
+    opened descriptor (the file may have grown since the search). A file over
+    the cap is skipped, logging the place id only."""
+    from app.services.open_below import open_below
+
+    raw = open_below(root, Path(path))
+    try:
+        if os.fstat(raw.fileno()).st_size > _PLACE_FILE_MAX_BYTES:
+            raw.close()
+            logger.warning(
+                "token_harvester: place %s session file exceeds %d bytes; skipped",
+                root.name, _PLACE_FILE_MAX_BYTES,
+            )
+            return None
+    except BaseException:
+        raw.close()
+        raise
+    return io.TextIOWrapper(raw, encoding="utf-8", errors="replace")
 
 
 def harvest_file(
@@ -387,9 +530,9 @@ def harvest_file(
     omp_prev_input = 0
     try:
         if root is not None:
-            from app.services.open_below import open_below
-
-            f = io.TextIOWrapper(open_below(root, Path(path)), encoding="utf-8", errors="replace")
+            f = _open_place_text(root, path)
+            if f is None:
+                return records
         else:
             f = open(path, "r", encoding="utf-8", errors="replace")
         with f:
@@ -397,40 +540,50 @@ def harvest_file(
                 line = line.strip()
                 if not line:
                     continue
-                # Always evaluate the header line — also on offset resume,
-                # where i < processed_lines would otherwise skip it unread.
-                if not header_cwd and '"type":"session"' in line:
-                    try:
-                        head = json.loads(line)
-                        if head.get("type") == "session":
-                            header_cwd = head.get("cwd") or ""
-                    except (json.JSONDecodeError, ValueError):
-                        pass
-                if line_may_name_task(line):
-                    try:
-                        obj = json.loads(line)
-                    except (json.JSONDecodeError, ValueError):
-                        obj = None
-                    marked = task_marker_role(obj) if isinstance(obj, dict) else None
-                    if marked:
-                        task_id, role = marked
-                        current_task = task_id if role == ROLE_WORK else None
-                rec = parse_transcript_line(line, session_id=session_id)
-                if rec is None:
+                try:
+                    # Always evaluate the header line — also on offset resume,
+                    # where i < processed_lines would otherwise skip it unread.
+                    if not header_cwd and '"type":"session"' in line:
+                        try:
+                            head = json.loads(line)
+                        except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
+                            head = None
+                        if isinstance(head, dict) and head.get("type") == "session":
+                            cwd = head.get("cwd")
+                            if cwd is None:
+                                cwd = ""
+                            if _plain_text(cwd, _MAX_CWD_TEXT, allow_empty=True):
+                                header_cwd = cwd
+                    if line_may_name_task(line):
+                        try:
+                            obj = json.loads(line)
+                        except (json.JSONDecodeError, ValueError, TypeError, RecursionError):
+                            obj = None
+                        try:
+                            marked = task_marker_role(obj) if isinstance(obj, dict) else None
+                        except (TypeError, ValueError, AttributeError, RecursionError):
+                            marked = None
+                        if marked:
+                            task_id, role = marked
+                            current_task = task_id if role == ROLE_WORK else None
+                    rec = parse_transcript_line(line, session_id=session_id)
+                    if rec is None:
+                        continue
+                    if rec.get("harness") == "omp":
+                        raw_input = rec["input_tokens"]
+                        fresh, cached = split_omp_context(raw_input, omp_prev_input)
+                        rec["input_tokens"] = fresh
+                        rec["cache_read_tokens"] = cached
+                        omp_prev_input = raw_input
+                        rec["session_id"] = chat_session_id
+                    if i < processed_lines:
+                        continue
+                    if not rec.get("cwd"):
+                        rec["cwd"] = header_cwd
+                    rec["dispatch_task_id"] = current_task
+                    records.append(rec)
+                except Exception:  # noqa: BLE001 — one hostile line never stops the file
                     continue
-                if rec.get("harness") == "omp":
-                    raw_input = rec["input_tokens"]
-                    fresh, cached = split_omp_context(raw_input, omp_prev_input)
-                    rec["input_tokens"] = fresh
-                    rec["cache_read_tokens"] = cached
-                    omp_prev_input = raw_input
-                    rec["session_id"] = chat_session_id
-                if i < processed_lines:
-                    continue
-                if not rec.get("cwd"):
-                    rec["cwd"] = header_cwd
-                rec["dispatch_task_id"] = current_task
-                records.append(rec)
     except OSError as e:
         # No path: it may name a folder outside Argyelan (usage_scope).
         logger.warning("harvest_file: OS error: %s", e.strerror)
@@ -1127,15 +1280,46 @@ def _dispatch_task_for_rec(
 
 
 _PLACE_SKIP_FOLDERS = frozenset({".mc", "journal", "previews"})
-#: A place may write what it likes: a larger file is not read (one line without
-#: an end would be held in memory whole). omp's own sessions stay far below.
+#: No place session file above this size is read (a place can grow one forever).
 _PLACE_FILE_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _place_jsonl_entries(
+    folder_path: str, place_id: uuid.UUID, place_dir: Path,
+    found: list[tuple[uuid.UUID, Path, Path]], entries: list[Any] | None = None,
+) -> None:
+    """Append the regular ``*.jsonl`` files directly in a session folder,
+    skipping links and files over the cap. A skipped file logs the place id
+    only (never a path or content)."""
+    if entries is None:
+        try:
+            with os.scandir(folder_path) as it:
+                entries = sorted(it, key=lambda entry: entry.name)
+        except OSError:
+            return
+    for entry in entries:
+        if not entry.name.endswith(".jsonl"):
+            continue
+        try:
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            size = entry.stat(follow_symlinks=False).st_size
+        except OSError:
+            continue
+        if size > _PLACE_FILE_MAX_BYTES:
+            logger.warning(
+                "token_harvester: place %s session file exceeds %d bytes; skipped",
+                place_id, _PLACE_FILE_MAX_BYTES,
+            )
+            continue
+        found.append((place_id, place_dir, Path(entry.path)))
 
 
 def _place_omp_session_files(places_root: Path) -> list[tuple[uuid.UUID, Path, Path]]:
     """The omp session files of places: ``(place id, place folder, file)`` for
-    regular ``*.jsonl`` files directly in ``omp/<cwd>/``. Links are never
-    followed and ``.mc/``, ``journal/``, ``previews/`` and ``work/`` are never
+    regular ``*.jsonl`` files directly in ``omp/<cwd>/`` and one level deeper
+    in ``omp/<cwd>/<session>/`` (a helper's own session). Links are never
+    followed; ``.mc/``, ``journal/``, ``previews/`` and ``work/`` are never
     entered (ADR-121 §7). Sorted for a stable pass."""
     found: list[tuple[uuid.UUID, Path, Path]] = []
     try:
@@ -1165,22 +1349,46 @@ def _place_omp_session_files(places_root: Path) -> list[tuple[uuid.UUID, Path, P
                         or not folder_entry.is_dir(follow_symlinks=False)):
                     continue
                 with os.scandir(folder_entry.path) as it:
-                    files = sorted(it, key=lambda entry: entry.name)
+                    entries = sorted(it, key=lambda entry: entry.name)
             except OSError:
                 continue
-            for file_entry in files:
-                if not file_entry.name.endswith(".jsonl"):
+            _place_jsonl_entries(folder_entry.path, place_id, place_dir, found, entries=entries)
+            for entry in entries:
+                if entry.name in _PLACE_SKIP_FOLDERS:
                     continue
                 try:
-                    if not file_entry.is_file(follow_symlinks=False):
-                        continue
-                    if file_entry.stat(follow_symlinks=False).st_size > _PLACE_FILE_MAX_BYTES:
-                        logger.warning("run_harvest: a session file of place %s is too large, not read", place_id)
+                    if not entry.is_dir(follow_symlinks=False):
                         continue
                 except OSError:
                     continue
-                found.append((place_id, place_dir, Path(file_entry.path)))
+                _place_jsonl_entries(entry.path, place_id, place_dir, found)
     return found
+
+
+async def _mark_place_file_failed(session: AsyncSession, path: Path) -> None:
+    """Remember a failed file's mtime so an unchanged broken file is not read
+    again on every pass; keeps the stored line offset (0 when new), so a later
+    change continues from the last committed position."""
+    from app.utils import utcnow
+
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return
+        row = (await session.exec(select(ModelUsageHarvestState).where(
+            ModelUsageHarvestState.file_path == str(path)))).first()
+        if row is None:
+            row = ModelUsageHarvestState(
+                file_path=str(path), mtime=st.st_mtime,
+                processed_lines=0, updated_at=utcnow(),
+            )
+        else:
+            row.mtime = st.st_mtime
+            row.updated_at = utcnow()
+        session.add(row)
+        await session.commit()
+    except Exception:
+        await session.rollback()
 
 
 async def run_harvest(
@@ -1454,9 +1662,17 @@ async def run_harvest(
         stats["source_errors"] += 1
         chats_read = False
 
-    # ── Chats with a place of their own: places/<id>/omp/<cwd>/*.jsonl ──
+    # ── Chats with a place of their own: places/<id>/omp/<cwd>[/<session>]/*.jsonl ──
     try:
-        for place_id, place_dir, jsonl_path in _place_omp_session_files(Path(places_root)):
+        place_files = _place_omp_session_files(Path(places_root))
+    except Exception as e:
+        logger.error("run_harvest: places source failed: %s", type(e).__name__)
+        await session.rollback()
+        stats["source_errors"] += 1
+        chats_read = False
+        place_files = []
+    for place_id, place_dir, jsonl_path in place_files:
+        try:
             await _process_jsonl_file(
                 session=session,
                 path=str(jsonl_path),
@@ -1469,12 +1685,12 @@ async def run_harvest(
                 task_workspace_map=task_workspace_map,
                 root=place_dir,
             )
-        await session.commit()
-    except Exception as e:
-        logger.error("run_harvest: places source failed: %s", type(e).__name__)
-        await session.rollback()
-        stats["source_errors"] += 1
-        chats_read = False
+            await session.commit()
+        except Exception as e:
+            await session.rollback()
+            stats["source_errors"] += 1
+            logger.error("run_harvest: place file failed: %s", type(e).__name__)
+            await _mark_place_file_failed(session, jsonl_path)
 
     # A pass that found nothing new still counts as an answer. The outside
     # sources answer only while the switch is on and one of them can be read
@@ -1558,6 +1774,12 @@ async def _process_jsonl_file(
             st = os.lstat(path)
             if not stat.S_ISREG(st.st_mode):
                 return
+            if st.st_size > _PLACE_FILE_MAX_BYTES:
+                logger.warning(
+                    "token_harvester: place %s session file exceeds %d bytes; skipped",
+                    root.name, _PLACE_FILE_MAX_BYTES,
+                )
+                return
             current_mtime = st.st_mtime
         else:
             current_mtime = os.path.getmtime(path)
@@ -1574,10 +1796,14 @@ async def _process_jsonl_file(
 
     # Counted BEFORE reading: a line written in between is read again next time
     # (harmless, answers are keyed). Counted after, it would never be booked.
-    total_lines = _count_lines(path, root=root)
+    total_lines = _count_lines(path, root=root) if root is not None else _count_lines(path)
 
     # Read lines (from offset)
-    records = harvest_file(path, processed_lines, root=root)
+    records = (
+        harvest_file(path, processed_lines, root=root)
+        if root is not None
+        else harvest_file(path, processed_lines)
+    )
     if cwd_translate_slug:
         for rec in records:
             rec["cwd"] = _translate_agent_cwd(rec.get("cwd", ""), cwd_translate_slug)
@@ -2064,9 +2290,9 @@ def _count_lines(path: str, *, root: Path | None = None) -> int:
     ``open_below`` (no link followed)."""
     try:
         if root is not None:
-            from app.services.open_below import open_below
-
-            f = io.TextIOWrapper(open_below(root, Path(path)), encoding="utf-8", errors="replace")
+            f = _open_place_text(root, path)
+            if f is None:
+                return 0
         else:
             f = open(path, "r", encoding="utf-8", errors="replace")
         with f:

@@ -8,13 +8,14 @@ An orphan place (its chat is gone) still counts as a chat.
 """
 from __future__ import annotations
 
+import json
+import os
 import uuid
 from pathlib import Path
 
 import pytest
 from sqlmodel import select
 
-from app.models.agent import Agent
 from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
 from app.models.model_usage import ModelUsageEvent
@@ -118,19 +119,20 @@ async def test_only_omp_direct_folder_files_and_never_work_or_mc_subfolders(sess
     base = _place_file(root, place_id, [_omp("own")])
     folder = base.parent
 
-    # Files in subfolders (MC's copy/journal/previews) are not omp's own.
-    for sub in (".mc", "journal", "previews", "deeper"):
+    # Subfolders named .mc/journal/previews are never session folders; a
+    # helper session sits one level deeper and is read; two levels deeper is not.
+    for sub in (".mc", "journal", "previews", "helper"):
         d = folder / sub
         d.mkdir(parents=True, exist_ok=True)
         (d / "2026-12-22T09-00-00-000Z_x.jsonl").write_text(
             _omp(f"sub-{sub}") + "\n")
-    # Not directly under omp/: a file at omp/ level and deeper than one folder.
-    (folder.parent / "2026-12-22T09-00-00-000Z_root.jsonl").write_text(
-        _omp("root") + "\n")
-    deeper = folder.parent / "sub" / "deep"
+    deeper = folder / "helper" / "deeper"
     deeper.mkdir(parents=True)
     (deeper / "2026-12-22T09-00-00-000Z_deep.jsonl").write_text(
         _omp("deep") + "\n")
+    # Not directly under omp/: a file at omp/ level is ignored.
+    (folder.parent / "2026-12-22T09-00-00-000Z_root.jsonl").write_text(
+        _omp("root") + "\n")
     # The user's project may contain any .jsonl and is never scanned.
     work = root / str(place_id) / "work" / "folder"
     work.mkdir(parents=True)
@@ -138,8 +140,8 @@ async def test_only_omp_direct_folder_files_and_never_work_or_mc_subfolders(sess
         _omp("work") + "\n")
 
     await _harvest(session, root)
-    ids = [e.message_uuid.rsplit(":", 1)[-1] for e in await _events(session)]
-    assert ids == ["own"]
+    ids = sorted(e.message_uuid.rsplit(":", 1)[-1] for e in await _events(session))
+    assert ids == ["own", "sub-helper"]
 
 
 async def test_place_symlinks_are_never_followed_and_bad_lines_do_not_stop_it(session, tmp_path):
@@ -226,3 +228,154 @@ async def test_a_file_too_large_is_left_alone(tmp_path, monkeypatch):
     _place_file(root, uuid.uuid4(), [_omp("b1")] * 9)
     monkeypatch.setattr(token_harvester, "_PLACE_FILE_MAX_BYTES", small.stat().st_size)
     assert [path for _, _, path in _place_omp_session_files(root)] == [small]
+
+
+# ── hostile lines in one place must not stop the next place ──────────────
+
+
+def _line(**kw):
+    d = json.loads(_omp("evil"))
+    for k, v in kw.items():
+        if k in ("id", "timestamp", "cwd", "provider"):
+            d[k] = v
+            if k == "provider":
+                d["message"][k] = v
+        elif k in ("usage", "model", "message"):
+            (d if k == "message" else d["message"])[k] = v
+        else:
+            d["message"]["usage"][k] = v
+    return json.dumps(d)
+
+
+CASES = {
+    "plain": _omp("fine"), "a list": "[1]", "a number": "5", "null": "null",
+    "deep": "[" * 200000, "huge digits": '{"type":' + "9" * 5000 + "}",
+    "message is text": _line(message="x"), "usage is a list": _line(usage=[1]),
+    "input is text": _line(input="12"), "output is a list": _line(output=[1]),
+    "output inf": _line(output=float("inf")), "output too large": _line(output=2**80),
+    "output over int4": _line(output=2**40), "negative": _line(output=-5),
+    "bool": _line(output=True), "model is a list": _line(model=["m"]),
+    "model is an object": _line(model={"a": 1}), "NUL in the model": _line(model="m\0x"),
+    "lone surrogate": _line(model="m\ud800"), "id is a list": _line(id=[1]),
+    "provider is an object": _line(provider={"a": 1}), "time is a number": _line(timestamp=5),
+    "time far away": _line(timestamp="9999-12-31T23:59:59-14:00"),
+    "header cwd is a list": '{"type":"session","cwd":[1]}\n' + _omp("c1"),
+    "header is a list": '["type",{"type":"session"}]\n' + _omp("c2"),
+}
+
+
+@pytest.mark.parametrize("name", CASES)
+async def test_the_next_place_is_counted_all_the_same(session, tmp_path, name):
+    root = tmp_path / "places"
+    bad, good = uuid.UUID(int=1), uuid.UUID(int=2)
+    _place_file(root, bad, CASES[name] + "\n")
+    _place_file(root, good, [_omp("good")])
+    stats = await _harvest(session, root)
+    ids = [e.message_uuid.rsplit(":", 1)[-1] for e in await _events(session)]
+    assert "good" in ids and stats["source_errors"] == 0, (stats["source_errors"], ids)
+
+
+async def test_a_file_error_is_isolated_logged_without_content_and_not_reread(session, tmp_path, monkeypatch, caplog):
+    from app.services import token_harvester
+
+    root = tmp_path / "places"
+    bad, good = uuid.UUID(int=3), uuid.UUID(int=4)
+    _place_file(root, bad, [_omp("before-bad")], name="2026-12-22T09-00-00-000Z_bad.jsonl")
+    _place_file(root, good, [_omp("good-next")])
+    original = token_harvester.harvest_file
+    calls = []
+
+    def flaky(path, processed_lines=0, *, root=None):
+        calls.append(path)
+        if "bad.jsonl" in path:
+            raise RuntimeError("secret-content " + str(path))
+        return original(path, processed_lines, root=root)
+
+    monkeypatch.setattr(token_harvester, "harvest_file", flaky)
+    with caplog.at_level("ERROR"):
+        stats = await _harvest(session, root)
+    assert stats["source_errors"] == 1
+    assert caplog.records and "secret-content" not in caplog.records[-1].getMessage()
+    ids = [e.message_uuid.rsplit(":", 1)[-1] for e in await _events(session)]
+    assert ids == ["good-next"]
+    # Unchanged bad file: the next pass does not read it in full again.
+    before = len(calls)
+    stats2 = await _harvest(session, root)
+    assert stats2["source_errors"] == 0
+    assert len(calls) == before
+    assert [e.message_uuid.rsplit(":", 1)[-1] for e in await _events(session)] == ["good-next"]
+
+    # Once the file changes, its good lines are read again and booked once.
+    monkeypatch.setattr(token_harvester, "harvest_file", original)
+    bad_line = _omp("before-bad")
+    _place_file(root, bad, [bad_line, _omp("after-fix")], name="2026-12-22T09-00-00-000Z_bad.jsonl")
+    os.utime(root / str(bad) / "omp" / "--workspace--" / "2026-12-22T09-00-00-000Z_bad.jsonl", (1, 1))
+    await _harvest(session, root)
+    await _harvest(session, root)
+    ids = sorted(e.message_uuid.rsplit(":", 1)[-1] for e in await _events(session))
+    assert ids == ["after-fix", "before-bad", "good-next"]
+
+
+async def test_helper_sessions_one_level_deeper_are_counted_with_own_ids(session, tmp_path):
+    root = tmp_path / "places"
+    place_id = uuid.uuid4()
+    parent_sid = uuid.uuid4()
+    helper_sid = uuid.uuid4()
+    base = _place_file(root, place_id, [_omp("same-short")], name=f"2026-12-22T09-00-00-000Z_{parent_sid}.jsonl")
+    helper_dir = base.parent / str(parent_sid)
+    helper_dir.mkdir()
+    helper_file = helper_dir / f"2026-12-22T09-00-01-000Z_{helper_sid}.jsonl"
+    helper_file.write_text(_omp("same-short") + "\n")
+    # Reserved folders and links one level deeper stay out.
+    for sub in (".mc", "journal", "previews"):
+        d = base.parent / sub
+        d.mkdir()
+        (d / f"2026-12-22T09-00-02-000Z_{uuid.uuid4()}.jsonl").write_text(_omp("reserved") + "\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / f"2026-12-22T09-00-03-000Z_{uuid.uuid4()}.jsonl").write_text(_omp("linked") + "\n")
+    (base.parent / "linked").symlink_to(outside, target_is_directory=True)
+    deeper = helper_dir / "deeper"
+    deeper.mkdir()
+    (deeper / f"2026-12-22T09-00-04-000Z_{uuid.uuid4()}.jsonl").write_text(_omp("deeper") + "\n")
+
+    await _harvest(session, root)
+    rows = await _events(session)
+    by_session = {e.session_id: e for e in rows}
+    assert set(by_session) == {str(parent_sid), str(helper_sid)}
+    assert len({e.message_uuid for e in rows}) == 2
+    assert all(e.origin == "chat" and e.harness == "omp" for e in rows)
+    # Second pass books nothing twice.
+    stats = await _harvest(session, root)
+    assert stats["new_events"] == 0
+    assert len(await _events(session)) == 2
+
+
+async def test_place_file_size_limit_at_search_and_at_open(session, tmp_path, monkeypatch, caplog):
+    from app.services import token_harvester
+
+    root = tmp_path / "places"
+    place_id = uuid.uuid4()
+    monkeypatch.setattr(token_harvester, "_PLACE_FILE_MAX_BYTES", 1024)
+    big = _place_file(root, place_id, ["x" * 2048], name="2026-12-22T09-00-00-000Z_big.jsonl")
+    _place_file(root, place_id, [_omp("small")], name="2026-12-22T09-00-00-000Z_small.jsonl")
+    with caplog.at_level("WARNING"):
+        stats = await _harvest(session, root)
+    assert stats["new_events"] == 1
+    assert any(str(place_id) in r.getMessage() for r in caplog.records)
+    assert not any(str(big) in r.getMessage() or "big.jsonl" in r.getMessage() for r in caplog.records)
+    # At open: harvest_file and _count_lines refuse a file over the cap too.
+    assert token_harvester.harvest_file(str(big), root=big.parents[2]) == []
+    assert token_harvester._count_lines(str(big), root=big.parents[2]) == 0
+    assert [e.message_uuid.rsplit(":", 1)[-1] for e in await _events(session)] == ["small"]
+
+
+async def test_a_count_that_is_null_is_zero_and_the_answer_still_counts():
+    """Both parsers: a program may write ``null`` for what it did not measure."""
+    omp = json.loads(_omp("n1"))
+    omp["message"]["usage"]["cacheRead"] = None
+    assert token_harvester.parse_transcript_line(json.dumps(omp), session_id="s")["cache_read_tokens"] == 0
+    claude = {"type": "assistant", "uuid": "u1", "timestamp": TS, "sessionId": "s", "message": {
+        "model": "claude-x", "usage": {"input_tokens": 3, "output_tokens": 5, "cache_read_input_tokens": None}}}
+    rec = token_harvester.parse_transcript_line(json.dumps(claude))
+    assert (rec["output_tokens"], rec["cache_read_tokens"], rec["cache_write_tokens"]) == (5, 0, 0)
