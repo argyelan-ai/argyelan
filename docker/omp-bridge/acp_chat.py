@@ -3319,6 +3319,11 @@ class ChatSession:
                 "via": via, "at": _now_iso(), **({"detail": problem} if problem else {})}
         with self._lock:
             self._last_stop, self._stop_is_over = stop, True
+            # What only ended with the process was at work, too: `/jobs` did not
+            # say. An opening that hung had been given nothing.
+            if via == STOP_VIA_PROCESS and self._stop_requested and self._stop_to_tell() is None \
+                    and not (hung and hung.get("opening")):
+                self._remember_stop()
             if problem is None and (kept := self._stop_to_tell()) is not None:
                 self._choose(stopped={**kept, "ended": True})
         opening = bool(hung and hung.get("opening"))

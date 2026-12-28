@@ -1084,3 +1084,76 @@ def test_two_keepers_do_not_count_their_takes_alike():
     """A line of the keeper before must not pass in the first take of the next."""
     first, second = (keeper_mod.Hand(None, None, None, x=object()).takes for _ in range(2))
     assert first != second
+
+
+# ── what the agent is told after a hand-back ────────────────────────────
+
+
+async def _handed(port: int, told: str | None = None) -> str | None:
+    """The agent's own question at its door: was the browser just given back?"""
+    path = "/mc/hand-back" + (f"?told={told}" if told else "")
+    got = await _http(port, f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    head, body = got.split(b"\r\n\r\n", 1)
+    assert head.split(b" ", 2)[1] == b"200", head
+    return json.loads(body)["id"]
+
+
+async def test_a_hand_back_is_said_at_the_door_until_the_agent_has_it(rig):
+    assert await _handed(rig.port) is None
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    first = await _handed(rig.port)
+    assert first and await _handed(rig.port) == first  # asking does not take it
+    assert await _handed(rig.port, told="another") == first
+    assert await _handed(rig.port, told=first) is None
+    assert await _handed(rig.port) is None
+
+
+async def test_no_hand_back_where_nobody_had_control(rig):
+    await rig.ask({"op": "done"})
+    await rig.ask({"op": "door", "open": True})
+    assert await _handed(rig.port) is None
+
+
+async def test_a_second_done_is_no_second_hand_back(rig):
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    first = await _handed(rig.port)
+    await rig.ask({"op": "done"})
+    assert await _handed(rig.port) == first
+    assert await _handed(rig.port, told=first) is None
+    await rig.ask({"op": "done"})
+    assert await _handed(rig.port) is None
+
+
+async def test_two_take_overs_before_the_agent_asks_are_one_hand_back(rig):
+    ids = []
+    for _ in range(2):
+        await rig.ask({"op": "take"})
+        await rig.ask({"op": "done"})
+        ids.append(await _handed(rig.port))
+    assert ids[0] != ids[1]
+    assert await _handed(rig.port, told=ids[1]) is None
+
+
+async def test_control_that_runs_out_is_a_hand_back_too():
+    r = await _rig(hold_s=0.05)
+    try:
+        await r.ask({"op": "take"})
+        await asyncio.sleep(0.3)
+        assert await _handed(r.port)
+    finally:
+        await _end(r)
+
+
+async def test_a_browser_that_ends_takes_the_page_and_the_hand_back_with_it(rig):
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    rig.keeper.detach()
+    assert await _handed(rig.port) is None
+
+
+async def test_the_question_starts_no_browser(rig):
+    started = rig.control.screen.started
+    await _handed(rig.port)
+    assert rig.control.screen.started == started

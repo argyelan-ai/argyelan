@@ -1301,3 +1301,27 @@ def test_answered_is_what_comes_after_the_agent_has_read_it(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+@pytest.mark.parametrize("how", ["timeout", "not offered"])
+def test_background_work_that_ends_with_the_process_is_told(tmp_path, how):
+    """The reply is there, only a command in the background runs; /jobs does
+    not say, so the Stop ends the agent's process, and the command with it."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, real = "jobs", sess._ask_quietly
+
+    def ask(c, sid, command):
+        if command.startswith("/jobs"):
+            raise acp_client.ACPTimeout("no answer")
+        return real(c, sid, command)
+
+    sess._ask_quietly, client.end_hard, sess._end_child = ask, lambda: None, lambda: None
+    sess._set_commands([{"name": n} for n in (("jobs",) if how == "timeout" else ()) + (acp_chat.STOP_NOTE_COMMAND,)])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.notes or any("called off" in m for m in client.model)

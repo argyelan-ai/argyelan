@@ -62,7 +62,7 @@ import sys
 import tempfile
 import time
 from typing import Any, Callable
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 logger = logging.getLogger("place-screen-keeper")
 
@@ -422,6 +422,10 @@ class Keeper:
         self.front: str | None = None  # the tab last opened, shown or changed
         self.door_open = True
         self.person = False  # a person has control (:class:`Hand`)
+        #: A person had the browser and gave it back, and the agent's model has
+        #: not been told yet (``/mc/hand-back`` at the door). Kept here: the
+        #: page it is about lives exactly as long as this browser.
+        self.handed_back: str | None = None
         self.door_taken = False
         self.cut_failed = False  # the last cut was not confirmed: nobody may be let in
         self.agent_queued = 0  # bytes waiting for all agent connections together
@@ -454,6 +458,7 @@ class Keeper:
         """The browser ended: every waiting call fails, every agent
         connection is closed (its sessions are gone with the browser)."""
         self.transport = None
+        self.handed_back = None
         for client, waiter in list(self._pending.values()):
             if client is None and not waiter.done():
                 waiter.set_exception(CdpError("browser_ended"))
@@ -1510,6 +1515,9 @@ class Door:
             await self._http(writer, 403, "text/plain", b"refused")
             return
         path = urlsplit(target)
+        if path.path == "/mc/hand-back":  # asked before every model request: starts no browser
+            await self._hand_back(writer, path.query)
+            return
         if path.path.startswith("/devtools/"):
             await self._websocket(reader, writer, headers, path.path)
             return
@@ -1522,6 +1530,14 @@ class Door:
             await self._http(writer, 503, "application/json", json.dumps({"error": PERSON_HAS_CONTROL}).encode())
             return
         await self._json(writer, verb, path.path, path.query)
+
+    async def _hand_back(self, writer: asyncio.StreamWriter, query: str) -> None:
+        """``{"id"}`` of the last hand-back the model has not heard of, else
+        null. ``?told=<id>``: it has it now, so that it hears of it once, in
+        this conversation or another."""
+        if parse_qs(query).get("told") == [self.keeper.handed_back]:
+            self.keeper.handed_back = None
+        await self._http(writer, 200, "application/json", json.dumps({"id": self.keeper.handed_back}).encode())
 
     async def _json(self, writer, verb: str, path: str, query: str) -> None:
         k = self.keeper
@@ -1854,12 +1870,14 @@ class Hand:
     async def done(self) -> None:
         """Input shut first, everything let go and menus closed, then the door
         open; also when nobody had control."""
-        self.keeper.person = False  # from here no event passes
+        had, self.keeper.person = self.keeper.person, False  # from here no event passes
         async with self._lock:
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
             await self._let_go(close_menus=True, forget=True)
+            if had:  # before the door opens: the agent's next call may come at once
+                self.keeper.handed_back = secrets.token_hex(8)
             await self._open()
             logger.info("control_given_back")
 

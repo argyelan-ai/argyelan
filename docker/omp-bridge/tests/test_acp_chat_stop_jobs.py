@@ -377,6 +377,7 @@ def test_stop_ends_a_hanging_opening_and_the_conversation_stays(cannot_open):
     assert chat.sess.state()["lastStop"]["outcome"] == "stopped" and chat.end_of_turn() == "aborted"
     assert cards(chat.sess.transcript_path) == [] and _notices(chat) == [], "his wish, no failure"
     assert chat.sess._deliveries.get("m-1")["reason"] == "cancelled"
+    assert chat.sess._stop_to_tell() is None, "nothing had been given to it: nothing to call off"
     assert [j["text"] for j in chat.sess.state()["queue"]] == ["waits"] and chat.asked() == []
     (chat.work / "hang-load").unlink()
     chat.sess.prompt("next")
