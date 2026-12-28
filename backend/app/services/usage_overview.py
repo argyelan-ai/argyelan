@@ -224,13 +224,12 @@ async def _box_only(session: AsyncSession, rows, local_of, start: datetime, now:
             continue
         p = root(next(iter(hosts)))
         at = _hour_at(r.hour)
-        if at < pool_start[p]:
-            continue
         taken[(p, at)] = taken.get((p, at), 0) + int(r.out or 0)
 
     now_hour = now.replace(minute=0, second=0, microsecond=0)
     out: dict[datetime, int] = {}
     for p, begin in pool_start.items():
+        # Nothing before the pool's first reading is taken from it.
         hour = max(begin, start.replace(minute=0, second=0, microsecond=0))
         hours = []
         while hour <= now_hour:
