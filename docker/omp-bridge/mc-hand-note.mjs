@@ -31,7 +31,7 @@ export const WORDS = "[Browser handed back] The person had your browser and has 
 // of its own a real model read a note and the message behind it as one.
 const HEARD = "Understood. I will attach to the page as it is, look first and not reload it.";
 
-// One per session: it remembers whether the door hangs.
+// It remembers whether the door hung.
 function asker() {
   let wait = ASK_MS;
   return async (query = "") => {
