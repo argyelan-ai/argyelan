@@ -1,19 +1,16 @@
 // The chat extension holds a message that steers while the model thinks or
 // writes (ADR-117 §9, `hold`), against a stand-in for omp. Its orders come on
-// MC_CHAT_CONTROL_FD (here a named pipe), its answers go on MC_CHAT_REPORT_FD.
-// Run by test_acp_chat_hold.py.
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+// MC_CHAT_CONTROL_FD, a pipe whose other end is MC_TEST_ORDERS_FD; its answers
+// go on MC_CHAT_REPORT_FD. Run by test_acp_chat_hold.py, which makes the pipe.
+import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const dir = mkdtempSync(join(tmpdir(), "mc-hold-"));
-const file = join(dir, "reports.jsonl"), fifo = join(dir, "control");
+const file = join(dir, "reports.jsonl");
 writeFileSync(file, "");
-execFileSync("mkfifo", [fifo]);
 process.env.MC_CHAT_REPORT_FD = String(openSync(file, "a"));
-process.env.MC_CHAT_CONTROL_FD = String(openSync(fifo, "r+"));
-const orders = openSync(fifo, "w");
+const orders = Number.parseInt(process.env.MC_TEST_ORDERS_FD, 10);
 const { default: extension } = await import("../mc-chat-ext.mjs");
 
 const reports = () => readFileSync(file, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -94,4 +91,6 @@ explodes.fire("agent_start");
 process.env.MC_CHAT_REPORT_FD = "";
 check("no failure of its own reaches omp", (() => { try { explodes.fire("turn_end", { message: { stopReason: "toolUse" } }); return true; } catch (_e) { return false; } })());
 
+closeSync(orders); // the pipe ends, and so does the reading
+await sleep(30);
 process.exit(failed ? 1 : 0);

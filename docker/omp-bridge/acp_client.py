@@ -511,6 +511,11 @@ class ACPClient:
         self.can_close = False
         #: It takes a message while it works (`steer`). It says so itself.
         self.can_steer = False
+        # Orders for the extension (`control`): the write end of its pipe, and
+        # whether the extension of this process has said that it holds.
+        self._control_fd: Optional[int] = None
+        self._control_lock = threading.Lock()
+        self._holds_said = False
         self._withdrawn_cb: Optional[Callable[[Any], None]] = None
         self._cwd = cwd
         self._fs_jail: Optional[str] = None  # realpath(cwd) — fs/* restricted here (Review #464 Major)
@@ -560,13 +565,15 @@ class ACPClient:
             return self._proc
         if self._closed:
             raise ACPError("client is closed")
-        command, options, report_pipe = self._command, {}, None
+        command, options, report_pipe, control_pipe = self._command, {}, None, None
         env = {**(os.environ if self._env is None else self._env), CHILD_TAG: self._tag}
+        self._end_control()
         if self._report_hook and self._report_cb is not None:
-            report_pipe = os.pipe()
+            report_pipe, control_pipe = os.pipe(), os.pipe()
             command = [*command, "--hook", self._report_hook]
-            options = {"pass_fds": (report_pipe[1],)}
+            options = {"pass_fds": (report_pipe[1], control_pipe[0])}
             env["MC_CHAT_REPORT_FD"] = str(report_pipe[1])
+            env["MC_CHAT_CONTROL_FD"] = str(control_pipe[0])
         if (note := place_note_hook(env)) is not None:
             command = [*command, "--hook", note]  # after the report's: it reads what that one made
         try:
@@ -584,10 +591,15 @@ class ACPClient:
         except BaseException:
             if report_pipe is not None:
                 os.close(report_pipe[0])
+                os.close(control_pipe[1])
             raise
         finally:
             if report_pipe is not None:
                 os.close(report_pipe[1])
+                os.close(control_pipe[0])
+        if control_pipe is not None:
+            os.set_blocking(control_pipe[1], False)
+            self._control_fd = control_pipe[1]
         if report_pipe is not None:
             threading.Thread(target=self._read_reports, args=(report_pipe[0], self._proc),
                              name="acp-reports", daemon=True).start()
@@ -622,6 +634,8 @@ class ACPClient:
                         report = json.loads(raw)
                         if isinstance(report, dict):
                             self._tapped("ext", report)
+                            if report.get("type") == "holds" and proc is self._proc:
+                                self._holds_said = True
                             self._report_cb(report)
                     except Exception:  # noqa: BLE001 — a bad report costs an id, not the chat
                         logger.exception("chat extension report failed")
@@ -1169,9 +1183,53 @@ class ACPClient:
         self._elicitation_cb = cb
         self._elicitation_complete_cb = on_complete
 
+    @property
+    def holds(self) -> bool:
+        """Our extension runs in it and holds a message that steers until the
+        agent's next step (`mc-chat-ext.mjs`): it has said so itself."""
+        return self._holds_said and self._control_fd is not None
+
+    #: An order is one line: omp reads it at once (measured, 18.14.2). A
+    #: process that does not read for this long reads none any more.
+    CONTROL_S = 2.0
+
+    def control(self, order: dict, timeout: float = CONTROL_S) -> bool:
+        """One order for the extension, whole or not at all. False: it did
+        not go, and none goes any more: half a line would spoil the next."""
+        data = (json.dumps(order, ensure_ascii=False) + "\n").encode("utf-8", "surrogatepass")
+        with self._control_lock:
+            fd = self._control_fd
+            if fd is None:
+                return False
+            deadline = time.monotonic() + timeout
+            try:
+                while data:
+                    left = deadline - time.monotonic()
+                    if left <= 0 or not select.select([], [fd], [], left)[1]:
+                        raise TimeoutError("the extension does not read its orders")
+                    data = data[os.write(fd, data):]
+            except (OSError, ValueError) as exc:
+                logger.warning("no more orders for the extension: %s", exc)
+                self._end_control_locked()
+                return False
+        return True
+
+    def _end_control(self) -> None:
+        with self._control_lock:
+            self._end_control_locked()
+
+    def _end_control_locked(self) -> None:
+        fd, self._control_fd, self._holds_said = self._control_fd, None, False
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
     def close(self, timeout: float = 5.0) -> None:
         """Terminate the child process cleanly."""
         self._closed = True
+        self._end_control()
         proc = self._proc
         if proc is None:
             return

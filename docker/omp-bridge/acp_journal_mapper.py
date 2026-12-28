@@ -346,6 +346,16 @@ class JournalMapper:
 
     # -- messages that steer the turn that runs ------------------------------
 
+    def message_held(self, message_id: str) -> None:
+        """Held by our extension until the agent's next step: ``accepted`` once
+        more, with ``held``. It can still be taken back."""
+        facts = self.accepted.get(message_id)
+        if facts is None or not facts.get("steering"):
+            return
+        facts["held"] = True
+        self.journal.write({"type": "message", "id": message_id, "status": "accepted", **facts}, sync=True)
+        self._touch(True)
+
     def message_steered(self, message_id: str, **more: Any) -> None:
         """The agent has it: from here on it stands in its turn. Said twice
         (by its answer and by the report) it is one."""

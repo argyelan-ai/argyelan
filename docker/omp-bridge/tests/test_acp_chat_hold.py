@@ -46,6 +46,7 @@ class Holding(Steered):
         self.command_runs = False
         self.stopped = False
         self.running = False
+        self.dies = False  # omp's process ends with this turn
         self._out: "queue.Queue" = queue.Queue()
         threading.Thread(target=self._tell, daemon=True).start()
 
@@ -102,7 +103,10 @@ class Holding(Steered):
         try:
             return super().prompt(session_id, text, timeout)
         finally:
-            self.give_back()  # `agent_end`
+            if self.dies:
+                self.kept = []  # the extension is gone with omp
+            else:
+                self.give_back()  # `agent_end`
             self.running = False
 
 
@@ -187,10 +191,12 @@ def test_it_goes_in_at_the_agents_next_step_and_then_it_is_too_late(tmp_path, mo
     late = sess.message_op("withdraw", B)
     assert late["ok"] is False and late["error"] == "already_running"
     client.says("two")
-    settled(sess, client, gate)
+    gate.set()
+    assert sess.wait_idle(5)
+    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
+    sess.close()
     assert client.model == ["Five files, red.", "Blue."] and prompts(client) == ["Five files, red."], "once, in the turn"
     assert steered_with(client) == [] and released_with(client) == ["Blue."]
-    assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
     assert said(tmp_path, B)[0]["steered"] is True
 
 
@@ -215,8 +221,8 @@ def test_a_step_without_a_command_gives_it_back_and_it_runs_once_as_the_next_mes
     assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
     assert prompts(client) == ["Five files, red.", "Blue."] and steered_with(client) == [] and released_with(client) == []
     assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
-    assert "steered" not in said(tmp_path, B)[-1], "a message like any other"
     sess.close()
+    assert "steered" not in said(tmp_path, B)[-1], "a message like any other"
 
 
 def test_what_is_held_goes_before_what_waits_for_the_end(tmp_path):
@@ -330,7 +336,7 @@ def test_an_extension_that_does_not_answer_loses_nothing_and_shows_no_button(tmp
 
 def test_held_when_the_agents_process_ends_it_never_arrived_and_can_go_again(tmp_path):
     sess, client, gate = holding(tmp_path)
-    client.fails = RuntimeError("the agent's process has ended")
+    client.fails, client.dies = RuntimeError("the agent's process has ended"), True
     send(sess, "Blue.", B)
     assert held(sess, B)
     sess._client_alive = lambda: False
@@ -393,5 +399,46 @@ def test_the_extension_holds_gives_and_gives_back():
     import subprocess
     if shutil.which("node") is None:
         pytest.skip("node is not installed")
-    r = subprocess.run(["node", str(HERE / "test_mc_chat_ext_hold.mjs")], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0, r.stdout + r.stderr
+    import os
+    read, write = os.pipe()
+    env = {**os.environ, "MC_CHAT_CONTROL_FD": str(read), "MC_TEST_ORDERS_FD": str(write)}
+    try:
+        node = subprocess.Popen(["node", str(HERE / "test_mc_chat_ext_hold.mjs")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=env, pass_fds=(read, write), stdin=subprocess.DEVNULL)
+    finally:
+        os.close(read)
+        os.close(write)  # only the test has it now: its end is the end of the pipe
+    out, _ = node.communicate(timeout=60)
+    assert node.returncode == 0, out
+
+
+def test_the_orders_have_a_pipe_of_their_own_and_the_answers_come_on_the_reports(tmp_path):
+    import acp_client
+    import time
+    code = ("import os,sys,json\n"
+            "out=int(os.environ['MC_CHAT_REPORT_FD']); inp=os.fdopen(int(os.environ['MC_CHAT_CONTROL_FD']),'rb')\n"
+            "os.write(out,b'{\"type\":\"holds\"}\\n')\n"
+            "for line in inp:\n"
+            "    o=json.loads(line); os.write(out,(json.dumps({'type':'hold','id':o['id'],'state':'held','n':len(o['text'])})+'\\n').encode())\n")
+    got, client = [], acp_client.ACPClient(command=[sys.executable, "-c", code], cwd=str(tmp_path),
+                                           report_hook="ignored.mjs")
+    assert client.holds is False
+    client.on_report(got.append)
+    client._ensure_process()
+    assert wait_for(lambda: client.holds is True), "it said so itself"
+    big = "x" * 300_000
+    assert client.control({"op": "hold", "session": "s", "id": "m1", "text": "blue"}) is True
+    assert client.control({"op": "hold", "session": "s", "id": "m2", "text": big}) is True
+    assert wait_for(lambda: [(r["id"], r["n"]) for r in got if r.get("type") == "hold"] == [("m1", 4), ("m2", 300_000)])
+    client.close()
+    assert client.holds is False and client.control({"op": "stop", "session": "s"}) is False
+    time.sleep(0.05)
+
+
+def test_without_the_extension_there_is_no_pipe_for_orders(tmp_path):
+    import acp_client
+    code = "import os,sys\nprint(os.environ.get('MC_CHAT_CONTROL_FD','none'), file=sys.stderr)\nsys.stdin.read()\n"
+    client = acp_client.ACPClient(command=[sys.executable, "-c", code], cwd=str(tmp_path))
+    client._ensure_process()
+    assert client.holds is False and client.control({"op": "stop", "session": "s"}) is False
+    client.close()
