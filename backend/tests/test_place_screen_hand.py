@@ -1157,3 +1157,21 @@ async def test_the_question_starts_no_browser(rig):
     started = rig.control.screen.started
     await _handed(rig.port)
     assert rig.control.screen.started == started
+
+
+async def test_a_browser_that_ends_while_a_person_has_it_is_no_hand_back(rig):
+    """The page the person worked on is gone with the browser: the agent must
+    not be told it is as they left it."""
+    await rig.ask({"op": "take"})
+    rig.keeper.detach()
+    await rig.ask({"op": "done"})
+    assert await _handed(rig.port) is None
+
+
+async def test_after_such_a_browser_the_next_take_over_is_a_hand_back_again(rig):
+    await rig.ask({"op": "take"})
+    rig.keeper.detach()
+    await rig.ask({"op": "done"})
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    assert await _handed(rig.port)

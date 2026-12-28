@@ -823,7 +823,8 @@ def test_who_writes_on_uses_up_no_tries(outage, monkeypatch):
         assert _soon(lambda: not opening.anew), "it has heard of it"
     assert len(outage.clients) == 1, "not a start for each of them"
     later[0] = 2.0
-    assert _soon(lambda: len(outage.clients) == 2 and outage.clients[1].closed) and outage.pool._opening
+    assert _soon(lambda: len(outage.clients) == 2 and outage.clients[1].closed)
+    assert list(outage.pool._opening.values()) == [opening], "the same opening tried again"
     assert opening.tries == 0
     stopped.clear()  # the clock runs again, for the next try
     DeadClient.broken = False

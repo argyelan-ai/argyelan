@@ -426,6 +426,9 @@ class Keeper:
         #: not been told yet (``/mc/hand-back`` at the door). Kept here: the
         #: page it is about lives exactly as long as this browser.
         self.handed_back: str | None = None
+        #: The browser ended while a person had it: what they did there is gone,
+        #: so giving it back is no hand-back of a page.
+        self.lost_while_held = False
         self.door_taken = False
         self.cut_failed = False  # the last cut was not confirmed: nobody may be let in
         self.agent_queued = 0  # bytes waiting for all agent connections together
@@ -459,6 +462,7 @@ class Keeper:
         connection is closed (its sessions are gone with the browser)."""
         self.transport = None
         self.handed_back = None
+        self.lost_while_held = self.lost_while_held or self.person
         for client, waiter in list(self._pending.values()):
             if client is None and not waiter.done():
                 waiter.set_exception(CdpError("browser_ended"))
@@ -1839,7 +1843,7 @@ class Hand:
                 raise CdpError(CUT_UNCONFIRMED)
             await self._let_go(close_menus=False, forget=True)  # nothing pressed, nothing copied from before
             self.takes += 1
-            k.person = True
+            k.person, k.lost_while_held = True, False
             self._hold()
             logger.info("control_taken")
             k._changed()
@@ -1876,7 +1880,7 @@ class Hand:
                 self._timer.cancel()
                 self._timer = None
             await self._let_go(close_menus=True, forget=True)
-            if had:  # before the door opens: the agent's next call may come at once
+            if had and not self.keeper.lost_while_held:  # before the door opens: the agent's next call may come at once
                 self.keeper.handed_back = secrets.token_hex(8)
             await self._open()
             logger.info("control_given_back")
