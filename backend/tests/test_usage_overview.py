@@ -354,13 +354,18 @@ async def test_only_rows_booked_as_local_get_a_box(session):
 
 async def test_local_rows_left_without_a_box_are_reported(session, caplog):
     await _boxes(session, first_seen=NOW - timedelta(days=30))
-    r = _row(NOW, model="nobody-serves-this", locality="local")
-    session.add(r)
+    other = await _other(session)
+    session.add(Runtime(slug="rt-a-twice", display_name="A2", runtime_type="openai_compatible",
+                        endpoint="http://a2.invalid/v1", model_identifier=LOCAL_MODEL, host_id=other))
+    cloud = _row(NOW, model="vendor/" + LOCAL_MODEL)
+    cloud.provider = "openrouter"
+    session.add_all([_row(NOW, model="nobody-serves-this", locality="local"),
+                     _row(NOW, model=LOCAL_MODEL), cloud])  # booked local, on a box, two boxes
     await session.commit()
     with caplog.at_level("WARNING", logger="app.services.usage_scope"):
         await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
     text = "\n".join(m.getMessage() for m in caplog.records)
-    assert "1 local row" in text and "nobody-serves-this" not in text
+    assert "2 local row" in text and "nobody-serves-this" not in text
 
 
 async def test_bench_rows_get_their_box_when_booked(session):
