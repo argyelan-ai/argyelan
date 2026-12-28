@@ -31,6 +31,7 @@ Origins (``model_usage_events.origin``):
 """
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime
 from pathlib import Path
@@ -39,6 +40,8 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.app_setting import AppSetting
+
+logger = logging.getLogger(__name__)
 
 MACHINE_KEY = "usage_count_machine"
 
@@ -85,7 +88,7 @@ async def set_machine(session: AsyncSession, enabled: bool) -> bool:
 async def mark_read(session: AsyncSession, reader: str, at: datetime) -> None:
     """A reader (``chats``, ``terminal``) finished a pass, also one that found
     nothing new: the Insights overview tells a quiet day from a broken reader
-    by this, and judges "stale" by the last two intervals (``usage_reads``)."""
+    by this, and judges "stale" by the last three intervals (``usage_reads``)."""
     from app.models.usage_read import UsageRead
     from app.utils import ensure_aware
 
@@ -93,6 +96,7 @@ async def mark_read(session: AsyncSession, reader: str, at: datetime) -> None:
     if row is None:
         row = UsageRead(reader=reader)
     elif row.measured_at is not None and at > ensure_aware(row.measured_at):
+        row.prev2_gap_s = row.prev_gap_s
         row.prev_gap_s = row.gap_s
         row.gap_s = (at - ensure_aware(row.measured_at)).total_seconds()
     row.measured_at = at
@@ -116,49 +120,85 @@ def model_key(model: str | None) -> str:
     return (model or "").rsplit("/", 1)[-1].lower()
 
 
+#: Providers of an engine on an own box. A row is booked as local when its
+#: locality says so, or when it has no locality and one of these (or none) as
+#: provider; only such rows get a box. Same list in migration 0253.
+LOCAL_PROVIDERS = frozenset({"mc-openai", "lmstudio", "vllm", "local", "custom", "unknown", "sglang", "llamacpp"})
+
+
+def booked_local(provider: str | None, locality: str | None) -> bool:
+    if locality is not None:
+        return locality == "local"
+    return provider is None or provider in LOCAL_PROVIDERS
+
+
 async def box_map(session: AsyncSession) -> dict[str, object]:
-    """model key → the one box (hosts.id) that serves it, from all runtimes,
-    the disabled ones included. A model on two boxes, or also on a cloud
-    runtime, has no box: it cannot be known where an answer ran."""
+    return (await _box_rules(session))[0]
+
+
+async def _box_rules(session: AsyncSession) -> tuple[dict[str, object], set[str]]:
+    """model key → the one box (hosts.id) that serves it. The enabled
+    runtimes decide; a model no enabled runtime serves falls back to the
+    disabled ones (an old recipe stays disabled when a box moves). A model on
+    two boxes, or also on a cloud runtime, has no box: it cannot be known
+    where an answer ran. Also returns every model key some box serves."""
     from app.models.runtime import Runtime
 
-    boxes: dict[str, set] = {}
-    cloud: set[str] = set()
+    seen: dict[bool, dict[str, tuple[set, bool]]] = {True: {}, False: {}}
     for rt in (await session.exec(select(Runtime))).all():
         for ident in (rt.model_identifier, rt.lms_identifier):
             if not ident:
                 continue
+            hosts, cloud = seen[bool(rt.enabled)].get(model_key(ident), (set(), False))
             if rt.host_id is None:
-                cloud.add(model_key(ident))
+                cloud = True
             else:
-                boxes.setdefault(model_key(ident), set()).add(rt.host_id)
-    return {k: next(iter(h)) for k, h in boxes.items() if len(h) == 1 and k not in cloud}
+                hosts.add(rt.host_id)
+            seen[bool(rt.enabled)][model_key(ident)] = (hosts, cloud)
+    decided = {**seen[False], **seen[True]}
+    on_a_box = {k for k, (h, _) in decided.items() if h}
+    return {k: next(iter(h)) for k, (h, cloud) in decided.items() if len(h) == 1 and not cloud}, on_a_box
+
+
+async def box_for(session: AsyncSession, model: str | None, *, provider: str | None,
+                  locality: str | None) -> object | None:
+    """The box of one row being booked now (bench writers): the same rule as
+    place_boxes."""
+    if not booked_local(provider, locality):
+        return None
+    return (await box_map(session)).get(model_key(model))
 
 
 async def place_boxes(session: AsyncSession, since: datetime) -> int:
     """Fix the box of the rows booked since ``since`` (``box_host_id``), from
-    the runtimes of this moment. Rows already placed and rows booked as cloud
-    are never touched, so a later change to a runtime changes nothing in the
-    past. Returns how many rows got a box."""
+    the runtimes of this moment. Only rows booked as local; rows already
+    placed are never touched, so a later change to a runtime changes nothing
+    in the past. Local rows left without a box are counted in the log (no
+    names): they are not taken from any box counter, so a box that served
+    them shows them twice. Returns how many rows got a box."""
     from sqlalchemy import update
 
     from app.models.model_usage import ModelUsageEvent
 
-    where = await box_map(session)
-    if not where:
-        return 0
+    where, on_a_box = await _box_rules(session)
     rows = (await session.exec(
-        select(ModelUsageEvent.id, ModelUsageEvent.model).where(
+        select(ModelUsageEvent.id, ModelUsageEvent.model, ModelUsageEvent.provider,
+               ModelUsageEvent.locality).where(
             ModelUsageEvent.box_host_id.is_(None),
             ModelUsageEvent.harvested_at >= since,
-            (ModelUsageEvent.locality.is_(None)) | (ModelUsageEvent.locality != "cloud"),
         )
     )).all()
     by_box: dict[object, list] = {}
-    for row_id, model in rows:
+    unplaced = 0
+    for row_id, model, provider, locality in rows:
+        if not booked_local(provider, locality):
+            continue
         host = where.get(model_key(model))
-        if host is not None:
-            by_box.setdefault(host, []).append(row_id)
+        if host is None:
+            if locality == "local" or model_key(model) in on_a_box:
+                unplaced += 1
+            continue
+        by_box.setdefault(host, []).append(row_id)
     placed = 0
     for host, ids in by_box.items():
         for i in range(0, len(ids), 500):
@@ -168,6 +208,8 @@ async def place_boxes(session: AsyncSession, since: datetime) -> int:
             )
             placed += len(chunk)
     await session.commit()
+    if unplaced:
+        logger.warning("place_boxes: %d local row(s) without a box; no box counter subtracts them", unplaced)
     return placed
 
 

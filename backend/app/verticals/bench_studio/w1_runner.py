@@ -377,11 +377,15 @@ async def _record_usage(factory, pc: dict, entry_id: uuid.UUID, challenge_id: uu
                           + cache * price.get("input_per_mtok", 0)
                           + out * price.get("output_per_mtok", 0)) / 1e6, 6)
         provider = "local" if pc.get("locality") == "local" else (pc.get("provider") or "api")
+        model = metrics.get("model") or pc.get("served_model_id") or "unknown"
         async with _session(factory) as s:
+            from app.services import usage_scope
+
             s.add(ModelUsageEvent(
                 agent_id=None, task_id=None, harness=_BENCH_OWN_USAGE[0],
-                model=metrics.get("model") or pc.get("served_model_id") or "unknown",
+                model=model,
                 provider=str(provider)[:64],
+                box_host_id=await usage_scope.box_for(s, model, provider=str(provider)[:64], locality=None),
                 session_id=f"bench-{challenge_id}",
                 message_uuid=f"vanilla:{challenge_id}:{entry_id}:{uuid.uuid4().hex[:8]}",
                 input_tokens=uncached_in, output_tokens=out, cache_read_tokens=cache, cache_write_tokens=0,

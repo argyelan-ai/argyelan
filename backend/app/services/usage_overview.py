@@ -40,9 +40,9 @@ groups by UTC hour (see usage_baseline), so a clock change moves a whole hour.
 Fresh. ``measured_at`` is the last successful reading, also one that found
 nothing new (``usage_reads`` for chats and the terminal, the ledger state for
 the boxes). ``stale``: three passes missed, measured in the source's own
-rhythm (the longer of its last two intervals; the terminal falls back on the
-chats, both are read in the same pass). Without a known rhythm nothing is
-stale. A source just switched on counts from that moment. A box whose host or
+rhythm (the median of its last three intervals; the terminal is judged by the
+chats' rhythm, both are read in the same pass; a box never faster than
+``runtime_token_flush_interval``). Without a known rhythm nothing is stale. A source just switched on counts from that moment. A box whose host or
 every runtime is switched off is not expected to answer; a reader behind the
 switch is not part of the ``argyelan`` answer.
 
@@ -59,6 +59,7 @@ Never in the answer: a title, a folder, a session id or a source file.
 
 from __future__ import annotations
 
+import statistics
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -225,10 +226,10 @@ async def _box_only(session: AsyncSession, rows, start: datetime, now: datetime)
 
 
 def _rhythm(*gaps: float | None) -> float | None:
-    """The source's own pass length: the longer of its last two intervals
-    (one quick extra pass does not shorten it)."""
+    """The source's own pass length: the median of its last three intervals,
+    so one odd interval (a pause of hours, a quick extra pass) moves nothing."""
     known = [g for g in gaps if g]
-    return max(known) if known else None
+    return statistics.median(known) if known else None
 
 
 def _stale(last: datetime | None, rhythm: float | None, now: datetime) -> bool:
@@ -241,6 +242,9 @@ async def _box_reading(session: AsyncSession, now: datetime) -> tuple[datetime |
     """(measured_at, stale) of the boxes. A box is expected to answer while
     its host and at least one of its runtimes are on; stale after three of
     its own intervals without a reading."""
+    from app.config import settings
+
+    flush = int(settings.runtime_token_flush_interval or 0)
     counters = (await session.exec(select(RuntimeTokenCounter))).all()
     if not counters:
         return None, False
@@ -251,7 +255,10 @@ async def _box_reading(session: AsyncSession, now: datetime) -> tuple[datetime |
     for c in counters:
         at = ensure_aware(c.updated_at)
         if c.host_id not in last or at > last[c.host_id][0]:
-            last[c.host_id] = (at, _rhythm(c.gap_s, c.prev_gap_s))
+            rhythm = _rhythm(c.gap_s, c.prev_gap_s, c.prev2_gap_s)
+            # never below the configured interval (a start just before the
+            # full hour books twice within seconds)
+            last[c.host_id] = (at, max(rhythm or 0.0, float(flush)) or None)
     expected = [v for h, v in last.items() if h in hosts_on and h in serving]
     if not expected:
         return max(at for at, _ in last.values()), False
@@ -262,15 +269,16 @@ async def _box_reading(session: AsyncSession, now: datetime) -> tuple[datetime |
 async def _readings(session: AsyncSession, now: datetime, machine: bool) -> dict:
     chats = await session.get(UsageRead, "chats")
     chats_at = _as_dt(chats.measured_at) if chats is not None else None
-    chats_rhythm = _rhythm(chats.gap_s, chats.prev_gap_s) if chats is not None else None
+    chats_rhythm = _rhythm(chats.gap_s, chats.prev_gap_s, chats.prev2_gap_s) if chats is not None else None
     out = {"chats": (chats_at, _stale(chats_at, chats_rhythm, now)), "services": (None, False)}
     if machine:
         term = await session.get(UsageRead, "terminal")
         at = _as_dt(term.measured_at) if term is not None else None
         armed = _as_dt(term.armed_at) if term is not None else None
-        rhythm = _rhythm(term.gap_s, term.prev_gap_s) if term is not None else None
         since = max((t for t in (at, armed) if t is not None), default=None)
-        out["terminal"] = (at, _stale(since, rhythm or chats_rhythm, now))
+        # Read in the same pass as the chats: their rhythm is its rhythm (its
+        # own intervals stretch over every time the switch was off).
+        out["terminal"] = (at, _stale(since, chats_rhythm, now))
         out["boxes"] = await _box_reading(session, now)
     return out
 

@@ -4,11 +4,12 @@ The harvester writes ``chats`` after every pass over Argyelan's own folders
 and ``terminal`` after every pass over the sources outside Argyelan (only
 while the usage-scope switch is on, and only when one of them could be
 read). A pass that found nothing new still writes: a quiet day must not look
-like a broken reader. ``gap_s`` and ``prev_gap_s`` are the last two
-intervals between passes: the real rhythm, from which ``stale`` is judged.
+like a broken reader. ``gap_s``, ``prev_gap_s`` and ``prev2_gap_s``
+are the last three intervals between passes: their median is the real rhythm,
+from which ``stale`` is judged.
 ``armed_at``: when the switch was last turned on (``terminal`` only), so a
 source just switched on is not stale before its first due pass. The boxes keep
-the same two intervals on their ledger state (``runtime_token_counters``).
+the same three intervals on their ledger state (``runtime_token_counters``).
 
 Only a reader id and a time; never a path or a name.
 """
@@ -25,4 +26,5 @@ class UsageRead(SQLModel, table=True):
     measured_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
     gap_s: float | None = Field(default=None, sa_column=Column(Float, nullable=True))
     prev_gap_s: float | None = Field(default=None, sa_column=Column(Float, nullable=True))
+    prev2_gap_s: float | None = Field(default=None, sa_column=Column(Float, nullable=True))
     armed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))

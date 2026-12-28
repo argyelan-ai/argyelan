@@ -185,6 +185,7 @@ async def book_counters(
         if counters.get(comp) is not None:
             setattr(state, f"last_{comp}", float(counters[comp]))
     if state.updated_at is not None and at > ensure_aware(state.updated_at):
+        state.prev2_gap_s = state.prev_gap_s
         state.prev_gap_s = state.gap_s
         state.gap_s = (at - ensure_aware(state.updated_at)).total_seconds()
     state.updated_at = at
