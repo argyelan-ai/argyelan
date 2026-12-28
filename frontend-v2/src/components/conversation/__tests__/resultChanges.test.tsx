@@ -24,6 +24,18 @@ afterEach(() => {
   files.clear();
 });
 
+it("two results with the same title: each card shows its file name", async () => {
+  files.set("index.html", new Blob(["<title>Weather</title><h1>13° on Thursday</h1>"]));
+  files.set("other.html", new Blob(["<title>Weather</title><h1>13° on Thursday</h1>"]));
+  const card = (path: string) => wrap(<ResultCard chatId="c" paths={[path]} version="1" changes={null} />);
+  render(<>{card("index.html")}{card("other.html")}</>);
+  await settle();
+  const cards = document.querySelectorAll('[data-region="result-card"]');
+  expect(cards).toHaveLength(2);
+  expect(cards[0]).toHaveTextContent("index.html");
+  expect(cards[1]).toHaveTextContent("other.html");
+});
+
 it("the card shows nothing of its last main file once another one leads", async () => {
   files.set("index.html", new Blob(["<title>Weather</title><h1>Old heading</h1>"]));
   const card = (paths: string[]) => wrap(<ResultCard chatId="c" paths={paths} version="1" changes={null} />);

@@ -139,7 +139,7 @@ describe("a result opens in the computer's Result tab", () => {
       await tick();
       expect(screen.queryByRole("complementary")).toBeNull();
 
-      fireEvent.click(screen.getByRole("button", { name: openName(words, "Weather") }));
+      fireEvent.click(screen.getByRole("button", { name: openName(words, "Weather, index.html") }));
       await tick();
       await tick();
       const panel = screen.getByRole("complementary", { name: words.computer.title });
@@ -152,7 +152,7 @@ describe("a result opens in the computer's Result tab", () => {
       // The path is the one below the files folder.
       expect(files.minted).toEqual(["w/index.html"]);
       // The card says it is shown beside, only while the Result tab shows it.
-      const card = screen.getByRole("button", { name: openName(words, "Weather") });
+      const card = screen.getByRole("button", { name: openName(words, "Weather, index.html") });
       const region = card.closest('[data-region="result-card"]')!;
       expect(card).toHaveAttribute("aria-current", "true");
       expect(region).toHaveTextContent(words.result.shownBeside);
@@ -187,7 +187,7 @@ describe("a result opens in the computer's Result tab", () => {
     render(wrap(<ConversationView chatId="c" />));
     await tick();
     await tick();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather, index.html") }));
     await tick();
     await tick();
     const sheet = screen.getByRole("dialog", { name: en.conversation.computer.title });
@@ -212,7 +212,7 @@ describe("the chat list while the panel is open", () => {
     await tick();
     await tick();
     expect(screen.queryByTestId("chat-to-list")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather, index.html") }));
     await tick();
     expect(probe.getByTestId("yield")).toHaveTextContent("aside");
     const link = screen.getByTestId("chat-to-list");
@@ -232,7 +232,7 @@ describe("the chat list while the panel is open", () => {
     render(wrap(<ConversationView chatId="c" />));
     await tick();
     await tick();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather, index.html") }));
     await tick();
     expect(screen.getByRole("complementary")).toBeInTheDocument();
     expect(screen.queryByTestId("chat-to-list")).toBeNull();
@@ -246,7 +246,7 @@ describe("focus when the panel closes", () => {
     render(wrap(<ConversationView chatId="c" />));
     await tick();
     await tick();
-    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather") }));
+    fireEvent.click(screen.getByRole("button", { name: openName(en.conversation, "Weather, index.html") }));
     await tick();
     return screen.getByRole("complementary");
   }

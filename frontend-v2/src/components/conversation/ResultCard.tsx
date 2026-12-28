@@ -15,7 +15,7 @@
  * task previews wait for a tap (`HtmlPreview`). A picture is drawn from its
  * bytes with the type of its name; a drawing (SVG) or a PDF shows its kind.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { IconBrowser, IconFile, IconFileText, IconFileTypePdf, IconPhoto, IconVector, type Icon } from "@tabler/icons-react";
 import { Skeleton } from "@/components/foundation/Indicators";
@@ -23,6 +23,10 @@ import { usePhone } from "@/components/foundation/Overlay";
 import { readPlaceFile } from "@/lib/chatCore/computer";
 import { PICTURE_TYPES, extensionOf, markdownStill, nameOf, pageStill, resultKind, type PageStill, type ResultKind } from "@/lib/chatCore/result";
 import { LineButton } from "./LineButton";
+import { askChoice, useChatResults } from "./chatResults";
+
+/** Other files a card lists itself; the rest are one tap away in the choice. */
+const LISTED = 3;
 import { openResult, useComputerWindow } from "@/lib/chatCore/computerWindow";
 
 const STROKE = 1.75;
@@ -97,7 +101,7 @@ function useStill(chatId: string, path: string, version: string, near: boolean):
   return still;
 }
 
-function KindIcon({ path, className }: { path: string; className?: string }) {
+export function KindIcon({ path, className }: { path: string; className?: string }) {
   const Glyph = ICONS[resultKind(path) ?? "text"] ?? IconFile;
   return <Glyph aria-hidden className={className} stroke={STROKE} />;
 }
@@ -146,10 +150,29 @@ interface ResultCardProps {
 export function ResultCard({ chatId, paths, version, changes }: ResultCardProps) {
   const t = useTranslations("conversation.result");
   const [main, ...others] = paths;
+  const results = useChatResults();
+  const names = results?.names;
+  // Only what the choice holds can be left to it: of that, three lines and
+  // "N more". A file the choice does not hold stays a line of its own, at most
+  // three; every one of those the turn wrote itself, so all stay in its
+  // changes. A file a later whole list no longer has is gone and is not
+  // listed: a line to a file that is not there promises what is not.
+  const all = results?.all;
+  const gone = results?.gone;
+  const known = useMemo(() => new Set(all?.map((r) => r.path) ?? []), [all]);
+  const choice = results?.listed === true;
+  const rest = choice ? others.filter((p) => !gone?.has(p)) : others;
+  const held = rest.filter((p) => known.has(p)).length;
+  const more = choice && held > LISTED ? held - LISTED : 0;
+  let inChoice = 0;
+  let outside = 0;
+  const listed = choice ? rest.filter((p) => (known.has(p) ? (more ? inChoice++ < LISTED : true) : outside++ < LISTED)) : rest;
+  const nameFor = (p: string) => names?.get(p) ?? nameOf(p);
+  const label = nameFor(main);
   const [ref, near] = useNear<HTMLDivElement>();
   const still = useStill(chatId, main, version, near);
   const words = still?.kind === "words" ? still.still : null;
-  const title = words?.title ?? words?.heading ?? nameOf(main);
+  const title = words?.title ?? words?.heading ?? label;
   const kind = resultKind(main) ?? "text";
   const win = useComputerWindow(chatId);
   const phone = usePhone();
@@ -164,7 +187,7 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
         type="button"
         data-card-open
         onClick={() => openResult(chatId, main)}
-        aria-label={t("openName", { name: title })}
+        aria-label={t("openName", { name: title === label ? title : `${title}, ${label}` })}
         aria-current={shownNow || undefined}
         className="ui-focus-none absolute inset-0 z-0 cursor-pointer rounded-lg"
       />
@@ -175,22 +198,34 @@ export function ResultCard({ chatId, paths, version, changes }: ResultCardProps)
         <div aria-hidden className="min-w-0 flex-1 @max-[15rem]:basis-full">
           <p className="truncate text-sm font-medium" dir="auto" title={title}>{title}</p>
           <p className="truncate text-xs text-ui-muted-foreground">
-            {t(`kind.${kind}`)}
+            {title === label ? t(`kind.${kind}`) : label}
             {shownNow ? ` · ${t(phone ? "shownOpen" : "shownBeside")}` : ""}
           </p>
         </div>
         <div className="pointer-events-auto shrink-0 text-xs text-ui-muted-foreground [&_button]:text-ui-muted-foreground [&_button:hover]:text-ui-foreground">{changes}</div>
       </div>
-      {others.length ? (
+      {listed.length ? (
         <ul className="pointer-events-none relative hairline-t py-1">
-          {others.map((path) => (
+          {listed.map((path) => (
             <li key={path} className="flex items-center gap-2.5 py-0.5 pr-1.5 pl-3.5">
               <KindIcon path={path} className="size-4 shrink-0 text-ui-muted-foreground" />
               <span className="min-w-0 flex-1 truncate font-mono text-xs" title={path}>{path}</span>
-              <LineButton className="pointer-events-auto text-ui-muted-foreground hover:text-ui-foreground" onClick={() => openResult(chatId, path)} aria-label={t("openName", { name: nameOf(path) })}>{t("open")}</LineButton>
+              <LineButton className="pointer-events-auto text-ui-muted-foreground hover:text-ui-foreground" onClick={() => openResult(chatId, path)} aria-label={t("openName", { name: nameFor(path) })}>{t("open")}</LineButton>
             </li>
           ))}
         </ul>
+      ) : null}
+      {more ? (
+        <div className="pointer-events-none relative flex items-center pt-0.5 pb-1.5 pr-1.5 pl-3.5">
+          <LineButton
+            className="pointer-events-auto text-xs text-ui-muted-foreground hover:text-ui-foreground"
+            onClick={() => {
+              askChoice(chatId, main);
+            }}
+          >
+            {t("andMore", { count: more })}
+          </LineButton>
+        </div>
       ) : null}
     </div>
   );

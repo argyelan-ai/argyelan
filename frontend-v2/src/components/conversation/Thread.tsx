@@ -8,6 +8,7 @@ import { Divider, Skeleton, Spinner } from "@/components/foundation/Indicators";
 import { ScrollAnchorContext } from "@/hooks/useScrollAnchor";
 import { isForThisView, placeAfter, waitingOf, type NoteItem } from "@/lib/chatCore/timeline";
 import { newestResults } from "@/lib/chatCore/result";
+import { useChatResults } from "./chatResults";
 import { isNamed, type ChatSession, type ChatSnapshot } from "@/lib/chatCore/session";
 import { LineButton } from "./LineButton";
 import { Foreign } from "./Foreign";
@@ -72,10 +73,12 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen }: { s
   // Card B: each file of the chat's own folder under the newest turn that wrote it.
   const chatId = useContext(ChatId);
   const hasPlace = !!store.state?.place;
-  const results = useMemo(
-    () => (hasPlace ? newestResults(timeline.items.flatMap((i) => (i.type === "turn" && i.turn?.status !== "running" ? [{ key: i.key, files: i.files }] : []))) : null),
-    [hasPlace, timeline.items],
+  const listed = useChatResults();
+  const own = useMemo(
+    () => (hasPlace && !listed ? newestResults(timeline.items.flatMap((i) => (i.type === "turn" && i.turn?.status !== "running" ? [{ key: i.key, files: i.files }] : []))) : null),
+    [hasPlace, listed, timeline.items],
   );
+  const results = listed?.perTurn ?? own;
   const { box, content, atEnd, jumpToEnd, sent, isReading, anchor, keep } = useFollow(timeline.items.some((i) => i.type === "turn" && i.waiting.length > 0));
 
   // Who scrolls a card to its end wants to press there. If the way to the end gave its

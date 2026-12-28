@@ -58,7 +58,7 @@ export interface OverlayProps {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   className?: string;
-  /** Dialog and sheet: what gets the focus on opening (a field). By default a
+  /** Dialog, sheet and popover: what gets the focus on opening (a field). By default a
    *  field that focused itself keeps it; a `bare` window gives it to its first
    *  field (mouse and keyboard only), else to the panel itself, never to an
    *  action; any other window to its first button. */
@@ -205,13 +205,13 @@ export function Popover({ side = "top", align = "start", small, clear, ...props 
     const around = clear ? button.current?.closest(clear) : null;
     return around ? 8 + Math.max(0, button.current!.getBoundingClientRect().top - around.getBoundingClientRect().top) : 8;
   };
-  const { title, hideTitle, trigger, open, onOpenChange, className, children } = props;
+  const { title, hideTitle, trigger, open, onOpenChange, className, initialFocus, children } = props;
   return (
     <PopoverPrimitive.Root open={open} onOpenChange={(next) => onOpenChange?.(next)}>
       {trigger ? <PopoverPrimitive.Trigger ref={button} render={trigger} /> : null}
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Positioner side={side} align={align} sideOffset={clear ? gap : 8} collisionPadding={8} className="z-100">
-          <PopoverPrimitive.Popup className={cn(OVERLAY_WINDOW, POP, "max-h-(--available-height) w-[390px] max-w-(--available-width) origin-(--transform-origin) overflow-y-auto p-4", small && "w-68 rounded-2xl", className)}>
+          <PopoverPrimitive.Popup initialFocus={initialFocus} className={cn(OVERLAY_WINDOW, POP, "max-h-(--available-height) w-[390px] max-w-(--available-width) origin-(--transform-origin) overflow-y-auto p-4", small && "w-68 rounded-2xl", className)}>
             <PopoverPrimitive.Title className={hideTitle ? "sr-only" : small ? "mb-2 text-sm text-ui-muted-foreground" : "mb-3 text-sm font-medium"}>{title}</PopoverPrimitive.Title>
             {children}
           </PopoverPrimitive.Popup>

@@ -29,6 +29,7 @@ import { Composer } from "./Composer";
 import { ComputerScreenStrip, ComputerWindow } from "./ComputerWindow";
 import { ComputerToggle } from "./ComputerToggle";
 import { newestResult } from "@/lib/chatCore/result";
+import { ChatResultsContext, useChatResultsState } from "./chatResults";
 import { ResultView } from "./ResultView";
 import { ScreenCard } from "./ScreenCard";
 import { Context, hasContext } from "./ModelRow";
@@ -229,9 +230,10 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   const screen = useMemo(() => (watchable ? <ScreenCard chatId={chatId} on rest={!running} mayTake={isAdmin} /> : null), [watchable, chatId, running, isAdmin]);
   const shown = typeof actions === "function" ? actions({ place, turned }) : actions;
   // What the head's button opens first when this chat never showed anything yet.
+  const results = useChatResultsState(chatId, chat.timeline.items, !!place, turned);
   const newest = useMemo(
-    () => newestResult(chat.timeline.items.flatMap((item) => (item.type === "turn" && item.turn?.status !== "running" ? [{ files: item.files }] : []))),
-    [chat.timeline.items],
+    () => results?.all[0]?.path ?? newestResult(chat.timeline.items.flatMap((item) => (item.type === "turn" && item.turn?.status !== "running" ? [{ files: item.files }] : []))),
+    [results, chat.timeline.items],
   );
   const toggle = place ? <ComputerToggle chatId={chatId} newest={newest} /> : null;
   const files = (e: React.DragEvent) => [...e.dataTransfer.types].includes("Files");
@@ -246,6 +248,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
   // The conversation is always the row's first child, so opening and closing
   // the panel never draws it anew: draft and scroll position stay.
   return (
+    <ChatResultsContext.Provider value={results}>
     <div data-conversation-row className="ui-scope relative flex h-full min-h-0 min-w-0 bg-ui-background">
     <section
       aria-label={title || undefined}
@@ -293,6 +296,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
     </section>
     <ComputerWindow chatId={chatId} place={place} newest={newest} turnEnd={turned} running={running} isAdmin={isAdmin} items={chat.timeline.items} more={chat.store.from !== null} result={(r) => <ResultView chatId={chatId} path={r.path} />} />
     </div>
+    </ChatResultsContext.Provider>
   );
 }
 
