@@ -27,9 +27,11 @@ export function UsageInfo({ data, isAdmin }: { data: UsageOverview; isAdmin: boo
   const serviceName = useServiceName();
   const modelName = useModelName();
   const missing = data.services.filter((s) => !s.measured).map(serviceName).join(", ");
-  const unpriced = modelRows(data.models, "all").filter((m) => m.tokens > 0 && m.list_usd === null);
   const boxes = data.sources.find((s) => s.id === "boxes")?.estimate;
-  // Said without a promise for the days after: "known since", never "measured".
+  // A box model that only read has no written tokens, but its price is missing all the same.
+  const unpriced = modelRows(data.models, "all").filter((m) => m.list_usd === null && (m.tokens > 0 || (m.where === "local" && !!boxes?.unpriced_tokens)));
+  // The sentence is about this week; with nothing estimated in it, about the
+  // time before. Never a promise for the days after: "known since", not "measured".
   const since = data.box_models_known_since;
   const estimated = !!boxes && boxes.inferred_usd + boxes.cache_guessed_usd > 0;
   // A model with a price can still hold a part without one (a box hour from before its price).
@@ -37,6 +39,9 @@ export function UsageInfo({ data, isAdmin }: { data: UsageOverview; isAdmin: boo
   const names = [...(boxesPart ? [t("boxesPart")] : []), ...unpriced.map(modelName)].join(", ");
   const date = (iso: string) => new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${iso}T00:00:00Z`));
   const sources = data.sources.filter((s) => s.id !== "services");
+  const estimate = estimated
+    ? since ? t("listKnownSince", { date: date(since) }) : t("listEstimated")
+    : since && t("listEstimatedBefore", { date: date(since) });
 
   return (
     <span className="ui-scope">
@@ -54,7 +59,7 @@ export function UsageInfo({ data, isAdmin }: { data: UsageOverview; isAdmin: boo
             {isAdmin && <Link href={sectionHref("intelligence")} aria-label={t("changeAria")} className={LINK}>{t("change")}</Link>}
           </Item>
           <Item term={t("tokens")}>{t("tokensText")}</Item>
-          <Item term={t("list")}>{t("listText")}{since ? ` ${t("listKnownSince", { date: date(since) })}` : estimated && ` ${t("listEstimated")}`}</Item>
+          <Item term={t("list")}>{t("listText")}{estimate && ` ${estimate}`}</Item>
           {data.paid_week_usd !== null && <Item term={t("paid")}>{t("paidText")}</Item>}
           <Item term={t("before")}>{t("beforeText")}</Item>
           <Item term={t("missing")}>{missing ? t("outsideWith", { names: missing }) : t("outside")}</Item>

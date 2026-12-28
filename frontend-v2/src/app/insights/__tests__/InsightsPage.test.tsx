@@ -255,6 +255,27 @@ describe("the real answer", () => {
     expect(await openInfo()).toHaveTextContent("Not a bill. Estimated for boxes directly, model known since December 22.");
   });
 
+  it("speaks of the time before when nothing of this week is estimated", async () => {
+    const data = structuredClone(recorded.overview_on.answer) as unknown as UsageOverview;
+    data.box_models_known_since = "2026-12-01";
+    data.sources.find((s) => s.id === "boxes")!.estimate = null;
+    show(data);
+    await screen.findByTestId("hero-list");
+    expect(await openInfo()).toHaveTextContent("Not a bill. Estimated for boxes directly before December 1.");
+  });
+
+  it("names a box model without a price that only read, and leads to the price", async () => {
+    useAppStore.setState({ currentUser: { id: "1", email: "a@b.c", name: "A", role: "admin" } as never });
+    const data = structuredClone(recorded.overview_on.answer) as unknown as UsageOverview;
+    data.sources.find((s) => s.id === "boxes")!.estimate = { inferred_usd: 0, cache_guessed_usd: 0, unpriced_tokens: 5_000 };
+    data.models = [...data.models.filter((m) => m.list_usd !== null), { model: "box-model-x", name: null, where: "local", tokens: 0, list_usd: null }];
+    show(data);
+    await screen.findByTestId("hero-list");
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("No pricebox model x. Missing from the list price.");
+    expect(within(sheet).getByRole("link", { name: "Add a price" })).toBeInTheDocument();
+  });
+
   it("does not say estimated when every price is exact, and names a part without one", async () => {
     const data = structuredClone(recorded.overview_on.answer) as unknown as UsageOverview;
     data.sources.find((s) => s.id === "boxes")!.estimate = { inferred_usd: 0, cache_guessed_usd: 0, unpriced_tokens: 5 };

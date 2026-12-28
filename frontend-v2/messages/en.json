@@ -2383,6 +2383,7 @@
       "listText": "Value by the price list, for work on a subscription and on your boxes. Not a bill.",
       "listEstimated": "Estimated for boxes directly.",
       "listKnownSince": "Estimated for boxes directly, model known since {date}.",
+      "listEstimatedBefore": "Estimated for boxes directly before {date}.",
       "paid": "Paid",
       "paidText": "Real money, for example for the live voice. Never part of the list price.",
       "before": "Last week",

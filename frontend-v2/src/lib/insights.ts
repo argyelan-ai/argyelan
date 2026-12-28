@@ -140,14 +140,14 @@ export function sum(pairs: UsagePair[]): UsagePair {
 
 /**
  * The rows under "Where from", the services apart: together they are the
- * number at the top. A quiet source stays also with nothing to show, that is
- * the news.
+ * number at the top. A quiet source stays also with nothing to show, under
+ * every position of the switch: that is the news.
  */
 export function sourceRows(data: UsageOverview, metric: HeatMetric): { id: SourceId; slice: UsageSlice; source: OverviewSource }[] {
   return data.sources
     .filter((s) => s.id !== "services")
     .map((source) => ({ id: source.id, slice: pick(source, metric), source }))
-    .filter(({ id, slice, source }) => hasUsage(slice) || (source.stale && metric !== (id === "boxes" ? "cloud" : "local")))
+    .filter(({ slice, source }) => hasUsage(slice) || source.stale)
     .sort((a, b) => b.slice.tokens - a.slice.tokens);
 }
 

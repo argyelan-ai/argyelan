@@ -69,10 +69,12 @@ describe("rows under the switch", () => {
     expect(modelRows([{ ...m, where: "cloud" }, { ...m, where: "local", list_usd: 2 }], "all")[0].list_usd).toBe(2);
   });
 
-  it("keeps a quiet source without usage, on its own side only", () => {
+  it("keeps a quiet source without usage under every position of the switch", () => {
     const none = { tokens: 0, list_usd: null };
     const quiet = { ...answer("on"), sources: [{ id: "boxes" as const, cloud: none, local: none, measured_at: null, stale: true }] };
-    expect(METRICS.map((m) => sourceRows(quiet, m).length)).toEqual([1, 0, 1]);
+    expect(METRICS.map((m) => sourceRows(quiet, m).length)).toEqual([1, 1, 1]);
+    const chats = { ...quiet, sources: [{ ...quiet.sources[0], id: "chats" as const, cloud: { tokens: 9, list_usd: 1 } }] };
+    expect(METRICS.map((m) => sourceRows(chats, m).length)).toEqual([1, 1, 1]);
     expect(hasUsage({ tokens: 0, list_usd: 0.4 })).toBe(true);
   });
 });

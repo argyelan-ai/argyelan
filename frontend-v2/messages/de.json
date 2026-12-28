@@ -2383,6 +2383,7 @@
       "listText": "Wert laut Preisliste, für Arbeit im Abo und auf deinen Boxen. Keine Rechnung.",
       "listEstimated": "Bei Boxen direkt geschätzt.",
       "listKnownSince": "Bei Boxen direkt geschätzt, Modell bekannt seit {date}.",
+      "listEstimatedBefore": "Bei Boxen direkt vor dem {date} geschätzt.",
       "paid": "Bezahlt",
       "paidText": "Echtes Geld, zum Beispiel für die Live-Stimme. Nie im Listenpreis enthalten.",
       "before": "Vorwoche",
