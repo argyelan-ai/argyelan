@@ -159,9 +159,10 @@ behind an admin switch. The page needs one answer that respects that.
   decision "a stored local price of 0 stays 0" (confirmed 2026-12-28). A
   cloud row stored at 0 (a flat rate) still shows 0.
 - Measured on a copy of the real rows (28.12.): the week of 21 December is
-  25.0 USD local at list price (0.80 chats + 24.2 boxes), all of the boxes'
-  share with a model taken from the chats (the ledger did not book models
-  before this change). The four UTC weeks from 30 November up to 27.12.
+  25.0 USD local at list price (0.80 chats + 24.2 boxes at that time), all of
+  the boxes' share with a model taken from the chats (the ledger did not book
+  models before this change). With the omp cache read booked on the chat rows
+  (split_omp_context), part of it moves from the boxes' share to the chats. The four UTC weeks from 30 November up to 27.12.
   16:00 come to 27.0 USD, as the hand count before the build (27.0 with the
   cache rule). The week of 19 October had no cache counter at all: with the
   ratio of the nearest week it is 8.1 USD, at the full input price it was 43.

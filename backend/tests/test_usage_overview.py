@@ -706,6 +706,40 @@ async def test_box_traffic_has_its_model_and_its_list_price(session):
         _check_invariant(await _overview(session, scope), NOW.date() - timedelta(days=NOW.weekday()))
 
 
+async def test_omp_cache_read_moves_from_box_to_chat_keeping_the_sum(session):
+    """Today's omp line: input 717 fresh, cacheRead 304256, output 159.
+    Booking the cache read moves price from the box's remainder to the chat;
+    chats + box keep the same total."""
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3))
+    at = NOW - timedelta(hours=2)
+    _price(session, LOCAL_MODEL, inp=1.0, out=2.0, cache_read=0.1)
+    _box_hour(session, host, at, prompt=717 + 304256, cached=304256, generated=159)
+    row = _row(at + timedelta(minutes=5), model=LOCAL_MODEL, out=159, inp=717, cache_read=0,
+               cost=(717 * 1.0 + 159 * 2.0) / 1e6, box=host)
+    session.add(row)
+    await session.commit()
+
+    wrong = await _overview(session, "machine")
+
+    row.cache_read_tokens = 304256
+    row.cost_usd = (717 * 1.0 + 304256 * 0.1 + 159 * 2.0) / 1e6
+    session.add(row)
+    await session.commit()
+    right = await _overview(session, "machine")
+
+    def chats_boxes(ov):
+        chat = _source(ov, "chats")["local"]
+        box = _source(ov, "boxes")["local"]
+        return chat, box, chat["tokens"] + box["tokens"], (chat["list_usd"] or 0) + (box["list_usd"] or 0)
+
+    w_chat, w_box, w_tokens, w_usd = chats_boxes(wrong)
+    r_chat, r_box, r_tokens, r_usd = chats_boxes(right)
+    assert (r_tokens, r_usd) == (w_tokens, pytest.approx(w_usd))
+    assert r_chat["list_usd"] > w_chat["list_usd"]
+    assert (r_box["list_usd"] or 0) < (w_box["list_usd"] or 0)
+    assert r_box["list_usd"] is None  # the box's whole hour was the chat's answer
+
+
 async def test_a_box_hour_is_priced_at_the_price_valid_then(session):
     host = await _boxes(session, first_seen=NOW - timedelta(days=3))
     _price(session, LOCAL_MODEL, out=2.0)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -475,3 +476,73 @@ async def test_a_helpers_folder_that_is_a_link_is_not_entered(tmp_path):
     own = _place_file(tmp_path / "places", FIRST, [_omp("o1")])
     (own.parent / "session").symlink_to(outside, target_is_directory=True)
     assert [path for _, _, path in _place_omp_session_files(tmp_path / "places")] == [own]
+
+
+def _answer(rid, inp, cache, out, sec):
+    return _make_omp_line(short_id=f"s{sec}", response_id=rid, input_tokens=inp, cache_read=cache,
+                          output_tokens=out, timestamp=f"2026-12-22T09:00:0{sec}.000Z")
+
+
+async def _correct(session, root):
+    return await token_harvester.backfill_omp_token_deltas(session, agent_base_paths=[str(root.parent / "none")],
+                                           places_root=str(root), heads_root=str(root.parent / "none"))
+
+
+async def _numbers(session):
+    session.expire_all()
+    return [(e.input_tokens, e.cache_read_tokens, e.output_tokens) for e in await _events(session)]
+
+
+async def test_an_answer_twice_in_one_reading_stays_as_it_was_booked(session, tmp_path):
+    root = tmp_path / "places"
+    _place_file(root, FIRST, [_answer("r1", 5, 7, 1, 1), _answer("r1", 50, 900, 80, 2)])
+    await _harvest(session, root)
+    booked = await _numbers(session)
+    assert booked == [(50, 900, 80)]  # the line with the most output, not the first
+    stats = await _correct(session, root)
+    assert (await _numbers(session), stats["events_corrected"]) == (booked, 0)
+
+
+async def test_a_claude_row_is_never_rewritten(session, tmp_path):
+    root = tmp_path / "places"
+    own = str(uuid.uuid4())
+    session.add(ModelUsageEvent(id=uuid.uuid4(), harness="claude", model="claude-x", provider="anthropic",
+                                session_id="s", message_uuid=own, input_tokens=3, output_tokens=4, cache_read_tokens=5,
+                                cache_write_tokens=0, ts=datetime(2026, 12, 22, tzinfo=timezone.utc), source_file="elsewhere"))
+    await session.commit()
+    _place_file(root, FIRST, [json.dumps({"type": "assistant", "uuid": own, "timestamp": "2026-12-22T09:00:00Z", "message": {
+        "model": "claude-x", "id": "m", "usage": {"input_tokens": 999, "output_tokens": 4, "cache_read_input_tokens": 111}}})])
+    await _correct(session, root)
+    assert await _numbers(session) == [(3, 5, 4)]
+
+
+async def test_an_answer_that_grew_in_two_readings_keeps_the_line_that_was_booked(session, tmp_path):
+    root = tmp_path / "places"
+    path = _place_file(root, FIRST, [_answer("r1", 50, 900, 80, 1)])
+    await _harvest(session, root)
+    with path.open("a") as fh:
+        fh.write(_answer("r1", 5, 7, 1, 2) + "\n")
+    os.utime(path, (path.stat().st_mtime + 5,) * 2)
+    await _harvest(session, root)
+    before = await _numbers(session)
+    assert (await _correct(session, root))["events_corrected"] == 0
+    assert await _numbers(session) == before == [(50, 900, 80)]
+
+
+@pytest.mark.parametrize("what", ["a line of another program", "a row of another file"])
+async def test_the_correction_needs_an_omp_line_and_a_row_of_this_file(session, tmp_path, what):
+    root = tmp_path / "places"
+    line = _answer("r1", 50, 900, 80, 1)
+    if what == "a line of another program":
+        line = json.dumps({"type": "assistant", "uuid": "u1", "timestamp": "2026-12-22T09:00:01Z", "message": {
+            "model": "claude-x", "id": "m", "usage": {"input_tokens": 999, "output_tokens": 80}}})
+    path = _place_file(root, FIRST, [line])
+    rec = harvest_file(str(path), root=root / str(FIRST))[0]
+    session.add(ModelUsageEvent(
+        id=uuid.uuid4(), harness="x", model=rec["model"], provider="p", session_id="s", message_uuid=rec["uuid"],
+        input_tokens=1, output_tokens=80, cache_read_tokens=2, cache_write_tokens=0,
+        ts=datetime(2026, 12, 22, 9, 0, 1, tzinfo=timezone.utc),
+        source_file="elsewhere" if what == "a row of another file" else str(path)))
+    await session.commit()
+    assert (await _correct(session, root))["events_corrected"] == 0
+    assert await _numbers(session) == [(1, 2, 80)]
