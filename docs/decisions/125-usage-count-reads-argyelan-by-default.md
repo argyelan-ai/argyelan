@@ -1,0 +1,104 @@
+# ADR-125 — The usage count reads only Argyelan, unless an admin switches on the whole machine
+
+**Status:** Accepted (operator decision 2026-12-27: whoever downloads Argyelan sees only Argyelan's traffic; everything else only when switched on)
+**Date:** 2026-12-28
+**Scope:** Backend/Services · Backend/DB · Backend/API · Costs · Security
+
+## Context
+
+The token harvester and the box token ledger also counted traffic that did
+not come from Argyelan:
+
+- the host's Claude Code transcripts (`~/.claude/projects`, an opt-in mount):
+  the lead's folder, and every other session whose folder or branch looked
+  like Argyelan work (`_should_attribute_boss_path`); other lines were
+  skipped line by line, so one session was often counted in part;
+- Grok's log and the Hermes ledger, in full, whenever mounted;
+- the boxes' own counters (`runtime_token_hours`): every request a box served,
+  whoever sent it.
+
+A fresh install mounts none of the host folders, but the box ledger booked as
+soon as a box was configured. And where the folders were mounted, rows kept
+the full path of the transcript (`source_file`, the harvest state) and the
+plain session id: a folder name is not a number.
+
+`_should_attribute_boss_path` is also the gate that decides which lines of the
+lead's transcript the lead chat may show (`transcript_chat.transcript_allowed`).
+Loosening it to count more would open chat content.
+
+## Decision
+
+1. **One switch, off by default:** "count everything on this machine"
+   (`app_settings` key `usage_count_machine`), read and set only by an admin
+   through `GET`/`PUT /api/v1/intelligence/usage-scope` (403 for every other
+   role). The answer also lists `readers[]` (`claude`, `grok`, `hermes`,
+   `boxes`) with `readable=false` when the source is not mounted or no box is
+   configured, so a switch that is on never counts nothing silently.
+2. **Off:** only Argyelan's own traffic is read — agent and chat folders, head
+   runs, Argyelan's own service rows. The host's Claude Code transcripts,
+   Grok's log and the Hermes ledger are not opened at all; the box ledger
+   books no hours (a known box only moves its stored counters forward, a box
+   never seen is not recorded).
+3. **On:** those sources are read in full (no per-line filter any more) and
+   the box ledger books. Only numbers are stored.
+4. **Off again:** reading stops; what was counted stays in the table. Which
+   rows a view shows for the current scope is the view's job (Insights).
+5. **Where a row came from is decided when it is booked:**
+   `model_usage_events.origin` — `chat` (Argyelan's chats, agents, head
+   runs), `terminal` (sessions on this machine outside Argyelan), `service`
+   (Argyelan's own service calls), `box` (reserved for box traffic outside
+   Argyelan; nothing writes it yet). Migration 0252 places existing rows from
+   what the harvester knew (harness, the `.claude/projects/` folder, the bench
+   marker) and leaves paths as they are.
+6. **No names from outside Argyelan:** a `terminal` row stores
+   `terminal:<HMAC>` instead of its file path, an HMAC instead of its session
+   id, and Grok/Hermes line keys that carry a session id as an HMAC too
+   (`usage_scope.file_key`, `session_key`, `line_key`; key: the installation's
+   server secret, `browser_access.server_key`). The harvest state uses the
+   same key; a state row still keyed by a plain path is moved to the key with
+   its offset, so switching on continues where reading stopped and never
+   re-reads the past by accident. Log lines of these sources carry no path.
+7. **`_should_attribute_boss_path` stays word for word** (pinned by a test);
+   only the harvester stopped calling it.
+
+## Alternatives
+
+- **Keep the per-line filter for "MC-looking" terminal lines by default.**
+  Rejected: it is not Argyelan's traffic either, it splits sessions, and it
+  reads the operator's transcripts on an install that never asked for it.
+- **Measure box traffic outside Argyelan now** (box minus Argyelan per hour as
+  rows). Rejected for this step: the subtraction belongs to the one overview
+  calculation; here the ledger is only gated, and `box` is reserved.
+- **A plain hash of the path.** Rejected: folder names can be guessed and
+  hashed; only a keyed hash hides them.
+- **Rewrite the stored paths of old rows in this migration.** Rejected: old
+  `host` rows must be classified first; that is the guarded re-read of the
+  past, with a backup and a table per week.
+
+## Changing it later (ADR-093)
+
+The switch is one admin setting (`/api/v1/intelligence/usage-scope`); its
+place on the Insights page, with one sentence of what is then read, comes
+with the page rebuild. A further outside source is one entry in
+`token_harvester.outside_source_paths` and `usage_scope.readers`, read behind
+the same switch.
+
+## Consequences
+
+- An install that counted host sessions before stops counting them until an
+  admin switches on; the box card shows no new hours meanwhile.
+- With the switch on, sessions are counted whole, also lines that do not look
+  like Argyelan work.
+- If the server secret changes, the keys change: outside files are read again
+  from the start; the answer keys keep it from counting twice.
+- `task_id` of terminal rows is still resolved as before (dispatch marker,
+  workspace) — it names an Argyelan task, not an outside folder.
+
+## References
+
+- `backend/app/services/usage_scope.py`, `backend/app/services/token_harvester.py`
+  (`run_harvest`, `_harvest_state`), `backend/app/services/runtime_token_ledger.py`
+  (`book_counters(book_hours=)`), `backend/app/routers/system.py` (usage-scope),
+  migration `0252_usage_origin`
+- Tests: `backend/tests/test_usage_scope.py`, `backend/tests/test_migration_0252_usage_origin.py`
+- ADR-123 (each answer counts once), ADR-073 (lead chat content gate)
