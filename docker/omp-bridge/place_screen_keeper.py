@@ -682,6 +682,10 @@ class Keeper:
             if self.tab_count() == 0:
                 await self.call("Target.createTarget", {"url": "about:blank"})
 
+    def shows_a_page(self) -> bool:
+        """A tab past the blank start page (a browser that ended has none)."""
+        return any(is_tab(i) and str(i.get("url", "")) not in ("", "about:blank") for i in self.targets.values())
+
     def tab_count(self) -> int:
         return sum(1 for i in self.targets.values() if is_tab(i))
 
@@ -1827,7 +1831,7 @@ class Hand:
         #: line of an earlier one (still on its way) never types into the next.
         #: It starts anywhere: a keeper that started again does not repeat one.
         self.takes = secrets.randbelow(1 << 40)
-        self._page_of = -1  # the browser whose page the person holds (Keeper.generation)
+        self._page_of = -1  # the browser of the take (Keeper.generation)
 
     # -- take, hold, done -------------------------------------------------
 
@@ -1892,8 +1896,9 @@ class Hand:
                 self._timer = None
             await self._let_go(close_menus=True, forget=True)
             # Before the door opens: the agent's next call may come at once.
-            # Only a page that lives: one the browser took with it is gone.
-            if had and self._page_of == self.keeper.generation:
+            # Only a page that lives: one the browser took with it is gone, and
+            # a new browser holds the person's page only if it shows one.
+            if had and (self._page_of == self.keeper.generation or self.keeper.shows_a_page()):
                 self.keeper.untold = untold(HANDED_BACK)
             await self._open()
             logger.info("control_given_back")
@@ -1943,10 +1948,6 @@ class Hand:
                 await self._dispatch(ev)
             except asyncio.TimeoutError:
                 raise CdpError("browser_not_answering") from None
-            # Typed into a browser that runs: a page of theirs, also in one that
-            # started anew while they had it. A click or a move is none.
-            if ev["type"] == "text" and k.transport is not None:
-                self._page_of = k.generation
 
     def _point(self, x: float, y: float) -> tuple[int, int]:
         """A share of the picture as a display pixel: the picture is the display."""

@@ -1202,19 +1202,31 @@ async def test_a_browser_that_ends_while_a_person_has_it_is_no_hand_back(rig):
 
 
 def _restart(rig) -> None:
-    """The browser ends and a new one is there."""
+    """The browser ends and a new one is there, on its blank start page."""
     transport = rig.keeper.transport
     rig.keeper.detach()
     rig.keeper.attach(transport)
+    rig.fake.open_tab("about:blank")
 
 
-async def test_what_the_person_typed_in_the_new_browser_is_handed_back(rig):
+async def test_a_page_the_person_opened_in_the_new_browser_is_handed_back(rig):
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    _restart(rig)
+    rig.fake.open_tab("https://example.org/form")
+    await asyncio.sleep(0.01)
+    await rig.ask({"op": "done"})
+    assert await _said(rig.port) == "handed_back"
+
+
+async def test_typing_on_the_blank_start_page_of_the_new_browser_is_no_page_of_the_person(rig):
+    """What decides is the page, not that something was pressed."""
     await _agent(rig.keeper)
     await rig.ask({"op": "take"})
     _restart(rig)
     assert (await rig.put({"type": "text", "text": MARKER}))["type"] != "error"
     await rig.ask({"op": "done"})
-    assert await _said(rig.port) == "handed_back"
+    assert await _said(rig.port) == "started_anew"
 
 
 async def test_a_click_in_the_new_browser_is_no_page_of_the_person(rig):
@@ -1265,3 +1277,4 @@ async def test_after_such_a_browser_the_next_take_over_is_a_hand_back_again(rig)
     await rig.ask({"op": "take"})
     await rig.ask({"op": "done"})
     assert await _said(rig.port) == "handed_back"
+
