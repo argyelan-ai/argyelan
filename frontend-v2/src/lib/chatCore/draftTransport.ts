@@ -28,7 +28,18 @@ export interface DraftOptions {
 }
 
 /** The reasons the record gives for not beginning a chat, as codes of the view. */
-const REASONS = ["core_is_not_on", "no_journal", "agent_unreachable", "no_workspace", "chat_record_disabled", "unsupported"];
+const REASONS = [
+  "core_is_not_on",
+  "no_journal",
+  "agent_unreachable",
+  "no_workspace",
+  "chat_record_disabled",
+  "unsupported",
+  "project_unknown",
+  "branch_unknown",
+  "no_computer",
+  "projects_off",
+];
 
 const refusal = (e: unknown): Error => {
   if (e instanceof Refused || e instanceof Unreachable) return e;
