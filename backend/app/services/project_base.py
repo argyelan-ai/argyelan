@@ -98,7 +98,7 @@ class CopyFailed(Exception):
 
 class TooBig(Exception):
     """More than MC lays out. ``what``: ``size`` or ``file`` (bytes), ``files``,
-    ``depth``, ``path``, ``attributes`` (bytes); ``most``: the limit."""
+    ``depth``, ``path``, ``attributes``, ``memory`` (bytes); ``most``: the limit."""
 
     def __init__(self, what: str, most: int) -> None:
         super().__init__(f"{what} over {most}")
@@ -189,6 +189,13 @@ def limited(argv: list[str]) -> list[str]:
     return ["sh", "-c", f'ulimit -v {GIT_MEMORY // 1024} 2>/dev/null; exec "$@"', "sh", *argv]
 
 
+def _no_memory(stderr: str) -> None:
+    """git ended at the ceiling of :func:`limited`: the project is too large,
+    and another try would end the same way."""
+    if re.search(r"out of memory|cannot allocate memory", stderr, re.IGNORECASE):
+        raise TooBig("memory", GIT_MEMORY)
+
+
 class Github:
     """The two things MC asks GitHub for: what a project is, and its files."""
 
@@ -227,6 +234,7 @@ class Github:
         except (OSError, TimeoutError) as exc:
             raise Unreachable(f"fetch_{type(exc).__name__}") from None
         if code != 0:
+            _no_memory(err)
             raise Unreachable(f"fetch rc={code} {_why(err)}")
 
 
@@ -336,6 +344,7 @@ def _run(folder: Path, *args: str) -> bytes:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CopyFailed(f"git_{what}_{type(exc).__name__}") from None
     if done.returncode != 0:
+        _no_memory(done.stderr.decode(errors="replace"))
         raise CopyFailed(f"git_{what} rc={done.returncode} {_why(done.stderr.decode(errors='replace'))}")
     return done.stdout
 

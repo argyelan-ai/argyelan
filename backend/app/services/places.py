@@ -650,6 +650,12 @@ class PlaceManager:
         except OSError:
             raise _Fail("folder_not_real") from None
 
+    async def _off_for_project(self, place_id: uuid.UUID) -> None:
+        """Under its lock: off until its project's copy is there."""
+        if await self._stop(place_id):
+            await self._set(place_id, state="off")
+            logger.info("place_off place=%s why=project_missing", place_id)
+
     async def _environment(self, s: AsyncSession, row: ChatPlace, model_id: str) -> dict[str, str]:
         from app.services import project_copy
         from app.models.chat_record import Chat
@@ -772,6 +778,8 @@ class PlaceManager:
                         await self._heard(place_id)  # frozen was no silence
                     return Outcome("ready")
             if (missing := self._waits_for_project(row)) is not None:
+                if row.state != "off":  # nothing runs there: neither "on" nor "failed" would be so
+                    await self._off_for_project(place_id)
                 return Outcome("waiting", missing)
             if row.state != "starting":  # also one that ended by itself: a start like any other
                 problem = await self._start_disk_problem(place_id)
@@ -1005,6 +1013,9 @@ class PlaceManager:
             if github is not None:
                 await self._switch_github(place_id, github)
             if row.state in ("on", "paused", "starting"):
+                if (missing := self._waits_for_project(row)) is not None:
+                    await self._off_for_project(place_id)
+                    return Outcome("waiting", missing)
                 return await self._start_locked(place_id, row.state)
         except docker_gateway.DockerDeferred:
             await self._set(place_id, state=row.state)

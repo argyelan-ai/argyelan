@@ -604,7 +604,8 @@ also when there was one and its folder is gone.
 
 No body. Asks GitHub once more after `unreachable`.
 
-- **202** `{}`: taken; `state.project.copy` says what became of it. **409** `copy_exists`, `no_project`.
+- **202** `{}`: on its way, or there already; `state.project.copy` says what became of it. **409** `copy_exists`,
+  `no_project`; `agent_busy`: another command holds this chat's computer, nothing was begun.
 
 ## Every refusal
 

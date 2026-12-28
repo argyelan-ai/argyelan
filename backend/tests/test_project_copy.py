@@ -11,6 +11,7 @@ import shutil
 import fakeredis.aioredis
 import pytest
 
+from app.config import settings
 from app.egress_proxy.binding import PLACEHOLDER_TOKEN
 from app.models.repo import Repo
 from app.services import place_disk, places, project_base, project_copy
@@ -31,6 +32,8 @@ async def rig(tmp_path, monkeypatch):
     rig = type("Rig", (), {})()
     rig.manager, rig.docker, rig.clock, rig.redis, rig.tmp = manager, docker, clock, redis, tmp_path
     monkeypatch.setattr(places, "place_root", lambda: tmp_path / "places")
+    for key, value in (("chat_projects", True), ("places_per_chat", True), ("chat_core_mode", "on")):
+        monkeypatch.setattr(settings, key, value)
     rig.hub = hub(tmp_path, monkeypatch)
     rig.hub.make(NAME, {"README.md": "one", "src/a.py": "a", "src/b.py": "b"})
     with_hub(manager, rig.hub, tmp_path)

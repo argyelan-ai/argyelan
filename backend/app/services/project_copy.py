@@ -155,10 +155,14 @@ def _give_to_the_agent(folder: Path, uid: int) -> None:
 class ProjectCopies:
     """The copies of the places of one manager (``PlaceManager.projects``)."""
 
+    #: How long "try again" waits for a place another holds, before it says so.
+    WAIT_S = 5.0
+
     def __init__(self, manager: Any, *, bases: project_base.Bases | None = None) -> None:
         self._manager = manager
         self.bases = bases or project_base.Bases()
         self._running: dict[uuid.UUID, asyncio.Task] = {}
+        self._again: set[uuid.UUID] = set()
         self._slots = asyncio.Semaphore(AT_ONCE)
 
     # -- before a start ----------------------------------------------------
@@ -178,12 +182,28 @@ class ProjectCopies:
 
     # -- the copy ----------------------------------------------------------
 
-    def begin(self, place_id: uuid.UUID) -> None:
-        """:meth:`bring` in the background, once per place at a time."""
+    def begin(self, place_id: uuid.UUID, *, again: bool = False) -> None:
+        """:meth:`bring` in the background, once per place at a time.
+        ``again``: somebody asked for a new try; one that runs may have read
+        the row before that, so another follows it."""
         if place_id not in self._running:
-            task = asyncio.create_task(self._bring_and_say(place_id))
-            self._running[place_id] = task
-            task.add_done_callback(lambda _t: self._running.pop(place_id, None))
+            self._keep(place_id, asyncio.create_task(self._bring_and_say(place_id)))
+        elif again:
+            self._again.add(place_id)
+
+    def _keep(self, key: uuid.UUID, task: asyncio.Task) -> None:
+        def ended(_task: asyncio.Task) -> None:
+            self._running.pop(key, None)
+            if key in self._again:
+                self._again.discard(key)
+                self.begin(key)
+
+        self._running[key] = task
+        task.add_done_callback(ended)
+
+    def _hand_over_soon(self) -> None:
+        """Nothing keeps what waits any more: out with it, not at MC's next round."""
+        self._keep(uuid.uuid4(), asyncio.create_task(self._manager.hand_over_waiting()))
 
     async def _bring_and_say(self, place_id: uuid.UUID) -> None:
         try:
@@ -220,20 +240,25 @@ class ProjectCopies:
             if await manager.disk_problem() is not None:
                 return  # stays on the way: the next round looks again
             async with self._slots:
-                repo, why = await self._fetch(row)
+                try:
+                    repo, why = await self._fetch(row)
+                except Exception:  # noqa: BLE001 — said as a failure, never "on the way" for ever
+                    logger.exception("project_fetch_broke_off place=%s", place_id)
+                    repo, why = None, "copy_failed"
             async with manager._locks.place(place_id):
                 now = await manager._row(place_id)
                 if now is None or now.project_branch is None:
                     return
-                if self._done(now):  # another process was faster
-                    await manager._set(place_id, copy_state="ready", copy_reason=None)
-                    return
-                if (now.repo_id, now.project_branch) != (row.repo_id, row.project_branch):
+                if self._done(now):
+                    if now.copy_state == "ready":
+                        return  # another process was faster, and hands over itself
+                    why = None
+                elif (now.repo_id, now.project_branch) != (row.repo_id, row.project_branch):
                     continue  # another project was chosen meanwhile
-                if why is None:
+                elif why is None:
                     why = await self._copy(now, repo)
-                if why is not None and self._done(now):
-                    # Its agent made the folder itself meanwhile: that one is it.
+                if self._done(now):
+                    # There already, or its agent made the folder itself meanwhile: that one is it.
                     await manager._set(place_id, copy_state="ready", copy_reason=None)
                 elif why is not None:
                     await manager._set(place_id, copy_state="unreachable", copy_reason=why)
@@ -310,12 +335,13 @@ class ProjectCopies:
             # Here, not in the thread: one that runs on after its task has
             # ended must never put its copy in the place of another.
             os.rename(part, folder / "work" / FOLDER)
-        except (OSError, places._Fail, project_base.TooBig, project_base.CopyFailed, project_base.Unreachable) as exc:
+        except Exception as exc:  # noqa: BLE001 — whatever it was, nothing stays and the chat hears it
             await asyncio.to_thread(shutil.rmtree, part, True)  # many files: never in the event loop
             if isinstance(exc, project_base.TooBig):
                 return _too_big(row.id, exc)
+            known = isinstance(exc, (OSError, places._Fail, project_base.CopyFailed, project_base.Unreachable))
             logger.warning("project_copy_failed place=%s reason=%s", row.id,
-                           getattr(exc, "reason", None) or type(exc).__name__)
+                           getattr(exc, "reason", None) or type(exc).__name__, exc_info=not known)
             if isinstance(exc, project_base.CopyFailed):
                 async with manager._locks.place(repo.id, wait=False) as got:
                     # Other chats are made from it too: it goes only when it is broken itself.
@@ -355,7 +381,9 @@ class ProjectCopies:
             if (why := self._no_project(row)) is not None:
                 return why
             if self._done(row):
-                await self._manager._set(place_id, copy_state="ready", copy_reason=None)
+                if row.copy_state != "ready":
+                    await self._manager._set(place_id, copy_state="ready", copy_reason=None)
+                    self._hand_over_soon()
                 return "copy_exists"
             if to is None:
                 try:
@@ -367,18 +395,21 @@ class ProjectCopies:
             # ``copied_at`` alone: the folder is the agent's own from here on.
             await self._manager._set(place_id, **(to or {**NONE, "copied_at": self._manager._clock()}))
         if to is not None:
-            self.begin(place_id)
-        else:  # nothing keeps what waits any more
-            task = asyncio.create_task(self._manager.hand_over_waiting())
-            self._running[key := uuid.uuid4()] = task
-            task.add_done_callback(lambda _t: self._running.pop(key, None))
+            self.begin(place_id, again=True)
+        else:
+            self._hand_over_soon()
         return None
 
     async def fetch_again(self, place_id: uuid.UUID) -> str | None:
-        """Tries GitHub once more. The reason of a refusal, else ``None``."""
-        async with self._manager.settling(place_id) as got:
+        """Tries GitHub once more. The reason of a refusal, else ``None``: then
+        it is on its way, or there."""
+        row = await self._manager._row(place_id)
+        if row is not None and row.copy_state == "fetching":
+            self.begin(place_id)
+            return None
+        async with self._manager._locks.place(place_id, within=self.WAIT_S) as got:
             if not got:
-                return None  # it is being copied right now
+                return "agent_busy"
             row = await self._manager._row(place_id)
             if (why := self._no_project(row)) is not None:
                 return why
@@ -387,9 +418,10 @@ class ProjectCopies:
                     return "copy_exists"
                 # Its agent made the folder after the copy had failed.
                 await self._manager._set(place_id, copy_state="ready", copy_reason=None)
+                self._hand_over_soon()
                 return None
             await self._manager._set(place_id, copy_state="fetching", copy_reason=None)
-        self.begin(place_id)
+        self.begin(place_id, again=True)
         return None
 
     @staticmethod
@@ -401,8 +433,9 @@ class ProjectCopies:
 
 
 async def project_view(session: AsyncSession, chat: Any) -> dict[str, Any] | None:
-    """``state.project``, from MC's rows only; ``None``: no project."""
-    row = await session.get(ChatPlace, chat.place_id) if chat.place_id is not None else None
+    """``state.project``, from MC's rows only; ``None``: no project, or
+    projects are switched off (as the chat list)."""
+    row = await session.get(ChatPlace, chat.place_id) if chat.place_id is not None and switched_on() else None
     if row is None or row.project_branch is None:
         return None
     from app.services.chat_place import _iso

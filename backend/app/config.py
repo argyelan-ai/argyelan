@@ -573,8 +573,8 @@ class Settings(BaseSettings):
     places_interval: int = 60
     # GitHub projects in the chat (ADR-124): a new chat can be started on a
     # connected repository and works in a copy of its own. Env CHAT_PROJECTS;
-    # needs PLACES_PER_CHAT and CHAT_CORE_MODE=on. Off: none can be chosen;
-    # chats that have a project keep it.
+    # needs PLACES_PER_CHAT and CHAT_CORE_MODE=on. Off: none can be chosen
+    # and none is shown; chats that have a project go on working in it.
     chat_projects: bool = False
     # Do the omp agents write a chat journal (docs/specs/chat-journal.md)?
     # Env OMP_ACP_CHAT_JOURNAL. The containers read the same line of .env
