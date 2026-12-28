@@ -720,6 +720,7 @@ function projectRoute(req, res, chat, [what], raw) {
   if (own.copy === "ready") return json(res, 409, { detail: { reason: "copy_exists" } });
   if (!what && req.method === "PUT") {
     const to = JSON.parse(raw.toString()).project;
+    if (to && Object.keys(to).some((k) => k !== "id" && k !== "branch")) return json(res, 422, { detail: [{ type: "extra_forbidden", loc: ["body", "project"] }] });
     chat.setState({ project: to ? projectOf(to) : undefined });
     if (to) fetchProject(chat);
     else void next(chat);
@@ -1674,6 +1675,8 @@ const server = createServer(async (req, res) => {
       return json(res, fault.status, { detail: { reason: fault.reason } });
     }
     const { id: asked, project: on } = JSON.parse(raw.toString() || "{}");
+    // As the real server: a project is its `id` and `branch`, anything more is refused.
+    if (on && Object.keys(on).some((k) => k !== "id" && k !== "branch")) return json(res, 422, { detail: [{ type: "extra_forbidden", loc: ["body", "project"] }] });
     // The same id again is the chat that exists, as the real server does it.
     if (asked && chats.has(asked)) return json(res, 201, { id: asked, title: null, legacyAgentId: "a1", core: true });
     created++;
