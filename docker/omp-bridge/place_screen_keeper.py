@@ -1939,11 +1939,14 @@ class Hand:
                 raise CdpError(NOT_IN_CONTROL)
             if k.display is None:
                 raise CdpError("no_page")
-            self._page_of = k.generation  # also in a browser that started anew while they had it
             try:
                 await self._dispatch(ev)
             except asyncio.TimeoutError:
                 raise CdpError("browser_not_answering") from None
+            # Typed into a browser that runs: a page of theirs, also in one that
+            # started anew while they had it. A click or a move is none.
+            if ev["type"] == "text" and k.transport is not None:
+                self._page_of = k.generation
 
     def _point(self, x: float, y: float) -> tuple[int, int]:
         """A share of the picture as a display pixel: the picture is the display."""

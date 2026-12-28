@@ -1201,13 +1201,39 @@ async def test_a_browser_that_ends_while_a_person_has_it_is_no_hand_back(rig):
     assert await _said(rig.port) == "started_anew"
 
 
-async def test_what_the_person_did_in_the_new_browser_is_handed_back(rig):
+def _restart(rig) -> None:
+    """The browser ends and a new one is there."""
+    transport = rig.keeper.transport
+    rig.keeper.detach()
+    rig.keeper.attach(transport)
+
+
+async def test_what_the_person_typed_in_the_new_browser_is_handed_back(rig):
     await _agent(rig.keeper)
     await rig.ask({"op": "take"})
-    rig.keeper.detach()
+    _restart(rig)
     assert (await rig.put({"type": "text", "text": MARKER}))["type"] != "error"
     await rig.ask({"op": "done"})
     assert await _said(rig.port) == "handed_back"
+
+
+async def test_a_click_in_the_new_browser_is_no_page_of_the_person(rig):
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    _restart(rig)
+    for kind in ("down", "up"):
+        await rig.put({"type": "mouse", "kind": kind, "x": 0.5, "y": 0.5, "button": "left"})
+    await rig.ask({"op": "done"})
+    assert await _said(rig.port) == "started_anew"
+
+
+async def test_what_is_typed_before_the_new_browser_runs_goes_nowhere(rig):
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    rig.keeper.detach()
+    await rig.put({"type": "text", "text": MARKER})
+    await rig.ask({"op": "done"})
+    assert await _said(rig.port) == "started_anew"
 
 
 async def test_a_browser_that_ends_while_done_waits_is_no_hand_back(rig):
