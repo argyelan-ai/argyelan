@@ -1,6 +1,6 @@
 # ADR-117 — One chat core: entries with an order and `rev`, turns, requests, server-side state, one adapter contract
 
-**Status:** Accepted (2026-12-22, operator go-ahead for the target picture of the chat and for its build) · Amendment 1 of 2026-12-22 worked in (see the section at the end) · amends ADR-103 §2–§3 (several writers → one) · amends ADR-068 and PRINCIPLES §8 rule 10 (print mode: one exception for chats, under a condition, §9) · amends PRINCIPLES §8 rule 7, ADR-106 §1 / §3 / §4 / §4a / §5 and ADR-109 §2.3 / E8 / E11 (§12, §13) · supersedes ADR-073 once the deletion list (§10) is done · amends the sink format of `docs/specs/chat-over-acp.md` · builds on ADR-102, ADR-107, ADR-113 · §9 amended 2026-12-27: a person's message steers the turn that runs
+**Status:** Accepted (2026-12-22, operator go-ahead for the target picture of the chat and for its build) · Amendment 1 of 2026-12-22 worked in (see the section at the end) · amends ADR-103 §2–§3 (several writers → one) · amends ADR-068 and PRINCIPLES §8 rule 10 (print mode: one exception for chats, under a condition, §9) · amends PRINCIPLES §8 rule 7, ADR-106 §1 / §3 / §4 / §4a / §5 and ADR-109 §2.3 / E8 / E11 (§12, §13) · supersedes ADR-073 once the deletion list (§10) is done · amends the sink format of `docs/specs/chat-over-acp.md` · builds on ADR-102, ADR-107, ADR-113 · §9 amended 2026-12-27: a person's message steers the turn that runs · §9 amended 2026-12-28: until the agent's next step it can be taken back
 **Date:** 2026-12-22
 **Scope:** Architecture/Direction · Backend/DB · Backend/Services · Backend/API · Harness bridges · Frontend/Chat · Docs
 
@@ -508,6 +508,28 @@ choice and as the fallback.
 
 A message that arrived and whose turn ended before the agent did anything after
 it is shown as arrived and not answered, with "try again".
+
+**[O] Until the agent's next step it can be taken back (amended 2026-12-28).**
+The harness reads a steering message only at the end of a step, or at once while
+a command runs. So while the model thinks or writes, our extension holds it, and
+the person can take it back and change it, with its files. It goes in at the
+moment a command begins or a step with a command ends; a step without one gives it
+back, and the adapter starts it as the next message, once. While a command runs it
+goes in at once, as before. Whoever has it decides a take back: the extension
+while it holds it, the adapter after that. A Stop treats a held message like one
+that waits, and after a Stop the extension gives nothing more into that turn.
+Held ones go in the order they were sent, and nothing from the queue starts while
+one is held. The surface shows "held" only where the adapter says so, and the
+adapter says so only where the extension answered that it holds it; elsewhere
+everything is as before. After a restart a held message is one that the agent
+never got (`lost`), unless the harness's own record has it.
+
+**[T]** Measured on the ACP harness (omp 18.14.2), see the table in
+`docs/specs/chat-over-acp.md` ("Held until the agent's next step"): a message
+given at the end of a step with a command is read before the next command; one
+given only at the end of the turn comes a step too late. A command sent as a
+prompt during a turn ends that turn, and an extension command cannot be steered,
+so the adapter tells the extension on a pipe of its own (`MC_CHAT_CONTROL_FD`).
 
 **[O] One turn, one end.** A message that steers belongs to the one turn it was
 sent into, and its end is written down before that turn's: `answered`;

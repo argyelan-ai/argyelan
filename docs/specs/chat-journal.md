@@ -110,7 +110,9 @@ chat. A message sent without an id gets one that begins with `local-`.
 
 **A message that steers** the turn that runs says `"steering":true` in `accepted` (and `since`, when, in ms, and `turn`, the one it belongs to). It has no
 `turn_started`: either the entry `msg:<id>` with `steered: true` comes in the turn that runs, which is where it arrived, or it is
-`accepted` once more with `queued` (the turn did not take it), or `lost`. When its turn ends before the agent did anything after
+`accepted` once more with `queued` (the turn did not take it), or `lost`. While our extension holds it until the agent's next step,
+`accepted` comes once more with `"held":true` (it can still be taken back: `withdrawn` follows, or the entry, or
+`accepted` with `queued`). When its turn ends before the agent did anything after
 it, the entry comes again with `unanswered: true` (not when it was read and then stopped). All of that stands before the `turn_ended`; only
 after a restart, when the program before it could not write it, can it follow.
 
