@@ -244,6 +244,8 @@ export interface ChatProject {
   at: string | null;
   /** `unreachable`: there is no copy, and no turn starts without one. */
   copy: "fetching" | "ready" | "unreachable";
+  /** While `copy` is `fetching`: the disk keeps it from coming. */
+  waits: "disk" | "disk_unknown" | null;
   /** Why there is no copy (`copy` is `unreachable`); any other word is "it did not work". */
   why: string | null;
   /** With `project_too_big`: the first limit it went over. */

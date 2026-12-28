@@ -307,7 +307,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       </div>
       {/* Never seen by this person: nothing can be written there. */}
       {unmade && chat.store.loaded && !asked ? <div data-region="lead" className="shrink-0 px-4 pb-1 empty:hidden md:px-6">{unmade.lead}<ProjectChoice /></div> : null}
-      <PlaceLine place={chat.store.state?.place} />
+      <PlaceLine place={chat.store.state?.place} projectWaits={project?.waits} />
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
     </section>
