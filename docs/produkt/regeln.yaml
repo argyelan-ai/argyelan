@@ -553,6 +553,15 @@ rules:
       - {test: "backend/tests/test_usage_overview.py::test_a_source_just_switched_on_is_not_stale_before_its_first_due_pass"}
       - {test: "backend/tests/test_usage_overview.py::test_a_pass_with_nothing_new_still_moves_measured_at"}
       - {test: "backend/tests/test_usage_overview.py::test_a_box_switched_off_on_purpose_is_not_stale"}
+      - {test: "backend/tests/test_usage_overview.py::test_one_odd_interval_does_not_move_the_rhythm"}
+      - {test: "backend/tests/test_usage_overview.py::test_the_terminal_is_judged_by_the_chats_rhythm"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_box_rhythm_is_never_below_the_flush_interval"}
+      - {test: "backend/tests/test_usage_overview.py::test_the_oldest_box_decides"}
+      - {test: "backend/tests/test_usage_overview.py::test_an_enabled_runtime_wins_over_a_disabled_one"}
+      - {test: "backend/tests/test_usage_overview.py::test_only_rows_booked_as_local_get_a_box"}
+      - {test: "backend/tests/test_usage_overview.py::test_every_bench_writer_places_its_row"}
+      - {test: "backend/tests/test_usage_overview.py::test_the_harvest_places_everything_since_the_last_placement"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_failed_placement_sets_no_mark"}
       - {test: "backend/tests/test_usage_overview.py::test_the_answer_names_no_title_folder_session_or_file"}
     status: active
     checked: 2026-12-28

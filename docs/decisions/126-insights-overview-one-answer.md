@@ -37,10 +37,14 @@ behind an admin switch. The page needs one answer that respects that.
 4. **Boxes:** box counter minus every row that ran on that box (chat,
    terminal, service), per UTC hour, never below 0. Which box a row ran on is
    stored on the row when it is booked (`model_usage_events.box_host_id`,
-   `usage_scope.place_boxes`, from the runtimes of that moment, disabled ones
-   included): a model id, compared without case and `org/` prefix, served by
-   exactly one box and by no cloud runtime. Migration 0253 places the existing
-   rows once by the same rule. A row without a box is never subtracted; the
+   `usage_scope.place_boxes` after each harvest pass, `usage_scope.box_for`
+   in the bench writers): only rows booked as local (locality `local`, or no
+   locality and a local engine as provider), from the runtimes of that moment.
+   The enabled runtimes decide; a model none of them serves falls back to the
+   disabled ones. A model id, compared without case and `org/` prefix, served
+   by exactly one box and by no cloud runtime places the row there. Local rows
+   left without a box are counted in the log (no names). Migration 0253 places
+   the existing rows once by the same rule. A row without a box is never subtracted; the
    calculation reads only that column, so renaming, moving or deleting a
    runtime changes nothing in the past. **The hour edge, in one sentence:** an
    hour's own shortfall (its rows above its counter) is used once — first
@@ -54,14 +58,16 @@ behind an admin switch. The page needs one answer that respects that.
 6. **Fresh or stale:** `measured_at` is the last successful reading, also one
    that found nothing new: `usage_reads` (migration 0253) for `chats` and
    `terminal`, written by `run_harvest` (a missing agent folder is no
-   reading); the ledger state for the boxes. Both keep their last two
-   intervals; `stale` = three of the source's own passes missed, the pass
-   being the longer of those two intervals (live 451–464 s for the harvest),
-   so nothing is hard coded and one quick extra pass does not shorten it.
+   reading); the ledger state for the boxes. Both keep their last three
+   intervals; the rhythm is their median, so one odd interval (a pause of
+   hours, a quick extra pass) moves nothing (live 451–464 s for the harvest).
+   `stale` = three passes of that rhythm missed. The terminal is judged by the
+   chats' rhythm (same pass; its own intervals stretch over every time the
+   switch was off); a box never faster than `runtime_token_flush_interval`.
    Without a known rhythm nothing is stale. Turning the switch on arms the
-   terminal: it is not stale before its first due pass. A box whose host or
-   every runtime is switched off is not stale; a reader behind the switch is
-   not in the answer.
+   terminal: it is not stale before its first due pass. Several boxes: the
+   one read longest ago decides. A box whose host or every runtime is
+   switched off is not stale; a reader behind the switch is not in the answer.
 7. **`complete_since`** (machine only): the first full day after both the
    oldest terminal row and the first box reading — derived, never written in.
 8. **Never in the answer:** a title, a folder, a session id or a source file.
@@ -71,7 +77,7 @@ behind an admin switch. The page needs one answer that respects that.
 
 ## Consequences
 
-- At live size (282k rows) the answer takes about 0.1 s on a copy of the real
+- At live size (282k rows) the answer takes about 0.15 s on a copy of the real
   numbers; the row query is one sequential scan grouped by hour (the window
   covers nearly every row, an index would not help).
 - The old endpoints stay until the new page is live; their readers are the

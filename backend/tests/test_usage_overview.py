@@ -311,6 +311,116 @@ async def test_a_row_gets_the_one_box_that_serves_its_model(session):
                    "cloud-too": None, "cloud": None, "old": None, "placed": other}
 
 
+async def test_an_enabled_runtime_wins_over_a_disabled_one(session):
+    """Moved by a new entry, the old one left disabled: the model is on two
+    boxes, but only one is on."""
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30), runtime_enabled=False)
+    other = await _other(session)
+    session.add(Runtime(slug="rt-a-new", display_name="A2", runtime_type="openai_compatible",
+                        endpoint="http://a2.invalid/v1", model_identifier=LOCAL_MODEL, host_id=other))
+    session.add(Runtime(slug="rt-only-off", display_name="O", runtime_type="openai_compatible",
+                        endpoint="http://o.invalid/v1", model_identifier="only-off", host_id=host,
+                        enabled=False))
+    a, b = _row(NOW, model=LOCAL_MODEL), _row(NOW, model="only-off")
+    session.add_all([a, b])
+    await session.commit()
+    await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    get = lambda r: session.exec(select(ModelUsageEvent.box_host_id).where(ModelUsageEvent.id == r.id))
+    assert (await get(a)).one() == other
+    assert (await get(b)).one() == host  # no enabled runtime places it: the disabled one does
+
+
+async def test_only_rows_booked_as_local_get_a_box(session):
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    rows = {
+        "vendor": _row(NOW, model="vendor/" + LOCAL_MODEL),
+        "local": _row(NOW, model="org/" + LOCAL_MODEL),
+        "booked-local": _row(NOW, model=LOCAL_MODEL, locality="local"),
+    }
+    rows["vendor"].provider = "openrouter"
+    rows["local"].provider = "mc-openai"
+    rows["booked-local"].provider = "anthropic"
+    session.add_all(rows.values())
+    await session.commit()
+    await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    got = {n: (await session.exec(select(ModelUsageEvent.box_host_id).where(ModelUsageEvent.id == r.id))).one()
+           for n, r in rows.items()}
+    assert got == {"vendor": None, "local": host, "booked-local": host}
+
+
+async def test_local_rows_left_without_a_box_are_reported(session, caplog):
+    await _boxes(session, first_seen=NOW - timedelta(days=30))
+    r = _row(NOW, model="nobody-serves-this", locality="local")
+    session.add(r)
+    await session.commit()
+    with caplog.at_level("WARNING", logger="app.services.usage_scope"):
+        await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    text = "\n".join(m.getMessage() for m in caplog.records)
+    assert "1 local row" in text and "nobody-serves-this" not in text
+
+
+async def test_bench_rows_get_their_box_when_booked(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    assert await usage_scope.box_for(session, LOCAL_MODEL, provider="vllm", locality=None) == host
+    assert await usage_scope.box_for(session, LOCAL_MODEL, provider="openrouter", locality=None) is None
+    assert await usage_scope.box_for(session, CLOUD_MODEL, provider="vllm", locality=None) is None
+
+
+def _bench_writers():
+    import inspect
+
+    from app.verticals.bench_studio import orchestrator, w1_runner
+
+    return inspect.getsource(w1_runner) + inspect.getsource(orchestrator)
+
+
+def test_every_bench_writer_places_its_row():
+    src = _bench_writers()
+    assert src.count("ModelUsageEvent(") == src.count("box_host_id=await usage_scope.box_for(")
+
+
+async def _harvest_empty(session, tmp_path):
+    from app.services.token_harvester import run_harvest
+
+    (tmp_path / "agents").mkdir(exist_ok=True)
+    await run_harvest(session, machine=False, agent_base_paths=[str(tmp_path / "agents")], boss_base_paths=[],
+                      grok_log_path=str(tmp_path / "g"), hermes_state_db_path=str(tmp_path / "h"),
+                      heads_root=str(tmp_path / "heads"), agent_slug_map={}, task_workspace_map={})
+
+
+async def test_the_harvest_places_everything_since_the_last_placement(session, tmp_path):
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    session.add(UsageRead(reader="placed", measured_at=datetime.now(UTC) - timedelta(hours=5)))
+    r = _row(NOW, model=LOCAL_MODEL)
+    session.add(r)
+    await session.commit()
+    r.harvested_at = datetime.now(UTC) - timedelta(hours=4)  # booked between two passes
+    await session.commit()
+    await _harvest_empty(session, tmp_path)
+    assert (await session.exec(select(ModelUsageEvent.box_host_id).where(ModelUsageEvent.id == r.id))).one() == host
+
+
+async def test_a_failed_placement_sets_no_mark(session, tmp_path, monkeypatch):
+    before = datetime.now(UTC) - timedelta(hours=5)
+    session.add(UsageRead(reader="placed", measured_at=before))
+    await session.commit()
+
+    async def broken(*a, **k):
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(usage_scope, "place_boxes", broken)
+    await _harvest_empty(session, tmp_path)
+    session.expire_all()
+    mark = await session.get(UsageRead, "placed")
+    assert usage_overview._as_dt(mark.measured_at) == before
+
+
 async def test_the_harvest_places_its_rows(session, tmp_path):
     from sqlmodel import select
 
@@ -431,25 +541,47 @@ async def test_sources_days_and_models_add_up(session, now, seed):
 
 # The live rhythm (measured 28.12.): one harvest pass every 451-464 s.
 PASS = 455.0
+HOURS_8 = 8 * 3600.0
+
+
+def _read(reader, at, *gaps, armed=None):
+    g = list(gaps) + [None] * (3 - len(gaps))
+    return UsageRead(reader=reader, measured_at=at, gap_s=g[0], prev_gap_s=g[1], prev2_gap_s=g[2],
+                     armed_at=armed)
 
 
 async def test_measured_at_and_stale_follow_the_real_rhythm(session):
-    session.add(UsageRead(reader="chats", measured_at=NOW - timedelta(seconds=3 * PASS - 30),
-                          gap_s=PASS, prev_gap_s=PASS - 4))
-    session.add(UsageRead(reader="terminal", measured_at=NOW - timedelta(seconds=3 * PASS + 30),
-                          gap_s=PASS, prev_gap_s=PASS))
+    session.add(_read("chats", NOW - timedelta(seconds=3 * PASS - 30), PASS, PASS - 4, PASS + 3))
+    session.add(_read("terminal", NOW - timedelta(seconds=3 * PASS + 30)))
     await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=4))
     ov = await _overview(session, "machine")
     chats, terminal = _source(ov, "chats"), _source(ov, "terminal")
     assert chats["measured_at"] == (NOW - timedelta(seconds=3 * PASS - 30)).isoformat()
     assert chats["stale"] is False  # two and a half passes late: not yet
-    assert terminal["stale"] is True  # three passes missed
+    assert terminal["stale"] is True  # three of the chats' passes missed
 
 
-async def test_one_quick_extra_pass_does_not_shorten_the_rhythm(session):
-    session.add(UsageRead(reader="chats", measured_at=NOW - timedelta(seconds=2 * PASS),
-                          gap_s=5, prev_gap_s=PASS))
+@pytest.mark.parametrize("gaps", [
+    (HOURS_8, PASS, PASS),          # dies after the first pass that followed an 8 h pause
+    (PASS, HOURS_8, PASS),          # ... after the second
+    (5.0, PASS, PASS),              # one quick extra pass does not shorten it either
+])
+async def test_one_odd_interval_does_not_move_the_rhythm(session, gaps):
+    session.add(_read("chats", NOW - timedelta(seconds=3 * PASS + 60), *gaps))
+    assert _source(await _overview(session), "chats")["stale"] is True
+    row = await session.get(UsageRead, "chats")
+    row.measured_at = NOW - timedelta(seconds=2 * PASS)
+    await session.commit()
     assert _source(await _overview(session), "chats")["stale"] is False
+
+
+async def test_the_terminal_is_judged_by_the_chats_rhythm(session):
+    """Switch off 5 days, on again, one pass, then the terminal breaks: its own
+    last interval is 5 days, the chats still pass every 455 s."""
+    session.add(_read("chats", NOW, PASS, PASS, PASS))
+    session.add(_read("terminal", NOW - timedelta(seconds=3 * PASS + 60), 5 * 86400.0, PASS, PASS,
+                      armed=NOW - timedelta(seconds=PASS * 4)))
+    assert _source(await _overview(session, "machine"), "terminal")["stale"] is True
 
 
 async def test_without_a_known_rhythm_nothing_is_stale(session):
@@ -461,9 +593,8 @@ async def test_without_a_known_rhythm_nothing_is_stale(session):
 
 
 async def test_a_source_just_switched_on_is_not_stale_before_its_first_due_pass(session):
-    session.add(UsageRead(reader="chats", measured_at=NOW, gap_s=PASS, prev_gap_s=PASS))
-    session.add(UsageRead(reader="terminal", measured_at=NOW - timedelta(days=3),
-                          armed_at=NOW - timedelta(seconds=PASS)))
+    session.add(_read("chats", NOW, PASS, PASS, PASS))
+    session.add(_read("terminal", NOW - timedelta(days=3), armed=NOW - timedelta(seconds=PASS)))
     await session.commit()
     assert _source(await _overview(session, "machine"), "terminal")["stale"] is False
     row = await session.get(UsageRead, "terminal")
@@ -480,37 +611,77 @@ async def test_turning_the_switch_on_arms_the_terminal(session):
     assert (await session.get(UsageRead, "terminal")).armed_at == first
 
 
-async def test_each_reading_keeps_the_last_two_intervals(session):
-    at = NOW - timedelta(seconds=2 * PASS)
-    for k in range(3):
-        await usage_scope.mark_read(session, "chats", at + timedelta(seconds=k * PASS + k))
+async def test_each_reading_keeps_the_last_three_intervals(session):
+    at = NOW - timedelta(seconds=4 * PASS)
+    for k in range(4):
+        await usage_scope.mark_read(session, "chats", at + timedelta(seconds=k * PASS + k * k))
     row = await session.get(UsageRead, "chats")
-    assert (row.gap_s, row.prev_gap_s) == (PASS + 1, PASS + 1)
+    assert (row.gap_s, row.prev_gap_s, row.prev2_gap_s) == (PASS + 5, PASS + 3, PASS + 1)
+
+
+async def _counter(session):
+    from sqlmodel import select
+
+    return (await session.exec(select(RuntimeTokenCounter))).one()
 
 
 async def test_a_box_not_read_for_three_of_its_rounds_is_stale(session):
-    host = await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=16))
-    counter = (await session.exec(__import__("sqlmodel").select(RuntimeTokenCounter))).one()
-    counter.gap_s, counter.prev_gap_s = 300.0, 310.0
+    await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=16))
+    counter = await _counter(session)
+    counter.gap_s, counter.prev_gap_s, counter.prev2_gap_s = 300.0, 310.0, 305.0
     await session.commit()
     assert _source(await _overview(session, "machine"), "boxes")["stale"] is True
-    counter.gap_s = counter.prev_gap_s = 400.0  # a slower ledger: 16 min is not three rounds
+    counter.gap_s = counter.prev_gap_s = counter.prev2_gap_s = 400.0  # slower: 16 min is not three
     await session.commit()
     assert _source(await _overview(session, "machine"), "boxes")["stale"] is False
-    assert host
 
 
-async def test_the_ledger_keeps_its_last_two_intervals(session):
+async def test_a_box_rhythm_is_never_below_the_flush_interval(session, monkeypatch):
+    """Backend start 10 s before the full hour: the ledger books at start and
+    again at the hour, a 10 s interval. 4 min later the box is not stale."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "runtime_token_flush_interval", 300)
+    await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=4))
+    counter = await _counter(session)
+    counter.gap_s, counter.prev_gap_s, counter.prev2_gap_s = 10.0, 10.0, None
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["stale"] is False
+    counter.updated_at = NOW - timedelta(seconds=3 * 300 + 30)
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["stale"] is True
+
+
+async def test_the_oldest_box_decides(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3), read_at=NOW - timedelta(minutes=30))
+    other = await _other(session)
+    session.add(RuntimeTokenCounter(host_id=other, engine="vllm", first_seen_at=NOW - timedelta(days=3),
+                                    updated_at=NOW - timedelta(minutes=1), gap_s=300.0, prev_gap_s=300.0))
+    old = await _counter_of(session, host)
+    old.gap_s = old.prev_gap_s = 300.0
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["stale"] is True
+    assert boxes["measured_at"] == (NOW - timedelta(minutes=30)).isoformat()
+
+
+async def _counter_of(session, host):
+    from sqlmodel import select
+
+    return (await session.exec(select(RuntimeTokenCounter).where(RuntimeTokenCounter.host_id == host))).one()
+
+
+async def test_the_ledger_keeps_its_last_three_intervals(session):
     from app.services.runtime_token_ledger import book_counters
 
     host = uuid.uuid4()
     t0 = NOW - timedelta(hours=1)
-    for k, sec in enumerate((0, 300, 610)):
+    for k, sec in enumerate((0, 300, 610, 900)):
         await book_counters(session, host_id=host, engine="vllm",
                             counters={"prompt": 10.0 * k, "cached": 0.0, "generated": 5.0 * k},
                             at=t0 + timedelta(seconds=sec))
-    c = (await session.exec(__import__("sqlmodel").select(RuntimeTokenCounter))).one()
-    assert (c.gap_s, c.prev_gap_s) == (310.0, 300.0)
+    c = await _counter(session)
+    assert (c.gap_s, c.prev_gap_s, c.prev2_gap_s) == (290.0, 310.0, 300.0)
 
 
 @pytest.mark.parametrize("off", ["host", "runtime"])
