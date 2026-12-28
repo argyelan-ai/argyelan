@@ -227,8 +227,16 @@ async function runTurn(chat, messageId, act) {
   void next(chat);
 }
 
+const SLOW_THOUGHT = Array.from({ length: 20 }, (_, i) => `Thought ${i + 1}: five files, one after the other, each with the colour red.`).join(" ");
+
 /** What the playground's agent does, by a word in the message. */
 const PLAY = {
+  // It thinks for a while before its first command: a message sent meanwhile is held (`steer`).
+  "think slowly": async (a) => {
+    await a.grow(SLOW_THOUGHT, true, 50);
+    await a.step("execute", "$ sleep 2; echo red > f1.txt", 2000);
+    await a.grow("One file, red.");
+  },
   sleep: async (a) => {
     await a.grow("This takes a while.", true);
     await a.step("execute", "$ sleep 300", 300_000);
