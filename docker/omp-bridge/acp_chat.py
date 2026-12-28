@@ -728,7 +728,8 @@ class ChatSession:
         #: extension keeps it until the agent's next step (`_hold`), and
         #: `taking`: it is asked to give it back.
         self._steers: list[dict] = []
-        self._from_steers: set[str] = set()  # queued jobs that were steers, oldest first at the front
+        self._from_steers: set[str] = set()
+        self._assumed_back = False  # `_recall_held`: the end of the turn drops the session  # queued jobs that were steers, oldest first at the front
         #: What the extension answered to `withdraw` (by id) and to `stop`
         #: (None) (`_on_hold`).
         self._hold_said: dict[Optional[str], str] = {}
@@ -2781,11 +2782,12 @@ class ChatSession:
         as given back: no answer means it cannot hold (ADR-117 §9)."""
         with self._lock:
             client, sid = self._client, self._session_id
-            if client is None or not self._prompt_out or getattr(client, "holds", False) is not True:
+            if client is None or not self._prompt_out:
                 return
-            out = any(s["phase"] in ("sent", "held", "taking") for s in self._steers)
+            can = getattr(client, "holds", False) is True  # False: its pipe has closed since
+            out = any(s["phase"] in (("sent", "held", "taking") if can else ("held",)) for s in self._steers)
             self._hold_said.pop(None, None)
-        told = client.control({"op": "stop", "session": sid})
+        told = can and client.control({"op": "stop", "session": sid})
         if not out:
             return
         with self._lock:
@@ -2795,9 +2797,15 @@ class ChatSession:
                 self.HOLD_ANSWER_S)
             if not settled:
                 logger.warning("the extension does not say that it gave back what it held")
-            for steer in [s for s in self._steers if s["phase"] == "held"]:
+            assumed = [s for s in self._steers if s["phase"] == "held"]
+            for steer in assumed:
                 self._deliveries.steer_refused(steer["id"])
                 steer.update(phase="waits", tries=self.STEER_TRIES)
+            if assumed:
+                # Given back without its word: it may have gone into omp in
+                # this moment, and omp keeps one it has not read over a Stop.
+                # The end of this turn drops the session (`_settle_steers`).
+                self._assumed_back = True
 
     def _steer_arrived_locked(self, steer: dict) -> None:
         steer["phase"] = "arrived"
@@ -2856,11 +2864,14 @@ class ChatSession:
         with self._lock:
             self._takes_steers = False
             mine = [s for s in self._steers if s["phase"] != "waits"]
+            assumed, self._assumed_back = self._assumed_back, False
             if self._closed:
                 return
+        if assumed and not gone and not mine:
+            self._unload_session()  # what the extension was taken to give back is not left with the agent
         if mine:
             known, read = self._known_steers(mine)
-            dropped = not gone and any(s["id"] not in read for s in mine)
+            dropped = not gone and (assumed or any(s["id"] not in read for s in mine))
             if dropped:
                 self._unload_session()
                 known, read = self._known_steers(mine)

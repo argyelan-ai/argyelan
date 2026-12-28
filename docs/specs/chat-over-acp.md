@@ -991,7 +991,10 @@ extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
   own record = `lost` (it can be sent again or taken back), in it = arrived. Released is never sent again.
 - **A Stop.** One rule: what the agent has not been given is the daemon's again and is taken back like a message
   that waits. The extension is told `stop`; a hold on its way is waited for (2 s), and one it still holds after that,
-  or holds where the order did not go, counts as given back.
+  or holds where the order did not go (also when its pipe has closed), counts as given back. That is an assumption,
+  not the extension's word: it may have gone into omp in that moment, and omp keeps one it has not read over a Stop.
+  So the end of that turn drops the session, as for a steer without holding; it costs 45 to 70 ms and a fresh open
+  of the session for the next message, and only then.
 - **Order.** Held ones go before the queue, in the order they were sent, also when given back one by one; nothing from the queue starts while one is held or is being taken back.
 
 | Measured (omp 18.14.2, real model) | Consequence |
