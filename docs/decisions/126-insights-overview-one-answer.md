@@ -81,7 +81,7 @@ behind an admin switch. The page needs one answer that respects that.
 5. **The sums add up:** sources (`services` included) = days of this week =
    models, for cloud and local, tokens and list price, both scopes; the
    running week = those days. Proven with random data around midnight, the
-   week change and both clock changes in Europe/Zurich, on SQLite and Postgres.
+   week change and both clock changes in Europe/Berlin, on SQLite and Postgres.
 6. **Fresh or stale:** `measured_at` is the last successful reading, also one
    that found nothing new: `usage_reads` (migration 0253) for `chats` and
    `terminal`, written by `run_harvest` (a missing agent folder is no
