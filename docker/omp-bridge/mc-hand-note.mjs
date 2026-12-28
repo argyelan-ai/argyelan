@@ -18,9 +18,11 @@
 
 const ENTRY = "mc-hand-note";
 const DOOR = "http://127.0.0.1:9222/mc/hand-back"; // place_screen_keeper.py, DOOR_PORT
-// The door answers in a millisecond. A keeper that hangs costs this much at
-// every model call, and what it holds comes with a later one.
-const ASK_MS = 300;
+// The door answers in a millisecond, but the first call of a busy computer may
+// take far longer: a second for it. A keeper that hangs costs that once, then
+// little until the door answers again; what it holds comes with a later call.
+const ASK_MS = 1000;
+const HUNG_MS = 300;
 
 export const WORDS = "[Browser handed back] The person had your browser and has given it back. The page is as they left it. "
   + "Attach to it without a url (browser.open({name})), look at it first, and do not reload it or open its address again. "
@@ -29,12 +31,20 @@ export const WORDS = "[Browser handed back] The person had your browser and has 
 // of its own a real model read a note and the message behind it as one.
 const HEARD = "Understood. I will attach to the page as it is, look first and not reload it.";
 
-async function ask(query = "") {
-  try {
-    const answer = await fetch(DOOR + query, { signal: AbortSignal.timeout(ASK_MS) });
-    const id = answer.ok ? (await answer.json()).id : null;
-    return typeof id === "string" && id ? id : null;
-  } catch (_e) { return null; } // no screen here, or a person has control
+// One per session: it remembers whether the door hangs.
+function asker() {
+  let wait = ASK_MS;
+  return async (query = "") => {
+    try {
+      const answer = await fetch(DOOR + query, { signal: AbortSignal.timeout(wait) });
+      wait = ASK_MS;
+      const id = answer.ok ? (await answer.json()).id : null;
+      return typeof id === "string" && id ? id : null;
+    } catch (e) {
+      if (e?.name === "TimeoutError") wait = HUNG_MS;
+      return null; // no screen here, or a person has control
+    }
+  };
 }
 
 // A sub-agent has a session of its own, its file inside the folder of the one
@@ -74,6 +84,7 @@ const notesOf = (ctx) => ctx.sessionManager.getBranch()
   .filter((e) => e.type === "custom" && e.customType === ENTRY && e.data).map((e) => e.data);
 
 export default function mcHandNote(api) {
+  const ask = asker();
   api.on("context", async (event, ctx) => {
     try {
       if (helper(ctx.sessionManager)) return undefined;

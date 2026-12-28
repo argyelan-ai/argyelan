@@ -1390,3 +1390,32 @@ def test_a_stop_over_a_hanging_opening_calls_nothing_off(tmp_path):
     assert sess._settle_stop()["via"] == acp_chat.STOP_VIA_PROCESS
     assert sess._stop_to_tell() is None
     sess.close()
+
+
+def test_a_stop_that_found_nothing_does_not_hide_a_later_one(tmp_path):
+    """"Nothing runs" is true of the Stop it was said to, not of the next one,
+    when a command has been started since."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, real, silent = "jobs", sess._ask_quietly, []
+
+    def ask(c, sid, command):
+        if command.startswith("/jobs"):
+            if silent:
+                raise acp_client.ACPTimeout("no answer")
+            return acp_chat._JOBS_NOT_RUNNING + "." if "kill" in command else acp_chat._JOBS_NONE
+        return real(c, sid, command)
+
+    sess._ask_quietly, client.end_hard, sess._end_child = ask, lambda: None, lambda: None
+    sess._set_commands([{"name": n} for n in ("jobs", acp_chat.STOP_NOTE_COMMAND)])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_JOBS
+    assert sess._stop_to_tell() is None
+    send(sess, "Start something in the background.", C)
+    assert sess.wait_idle(5)
+    silent.append(1)
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is not None
+    sess.close()

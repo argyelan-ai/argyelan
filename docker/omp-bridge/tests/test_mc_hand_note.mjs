@@ -110,14 +110,21 @@ const file = { role: "fileMention", timestamp: 4, files: [{ path: "x.txt" }] };
 out = await run([user(1, "work"), reply(2, "ok"), user(3, "read @x.txt"), file]);
 check("with a file named: still in front of the person's message", shape(out) === `user:work | assistant:ok | NOTE | ${HEARD} | user:read @x.txt | fileMention:`);
 
-// A screen keeper that hangs holds up a model call only for a moment.
-const answering = globalThis.fetch;
-globalThis.fetch = (_url, { signal }) => new Promise((_done, fail) => signal.addEventListener("abort", () => fail(signal.reason)));
+// How long the door is waited for. The times asked for are recorded and cut
+// short, so nothing here depends on how fast this machine is.
+const answering = globalThis.fetch, timeout = AbortSignal.timeout, waits = [];
+AbortSignal.timeout = (ms) => { waits.push(ms); return timeout.call(AbortSignal, 5); };
+const hanging = (_url, { signal }) => new Promise((_done, fail) => signal.addEventListener("abort", () => fail(signal.reason)));
+const refusing = async () => { throw new TypeError("fetch failed"); };
 const alive = setTimeout(() => {}, 5000);
-const from = Date.now();
-await omp(session())([user(1, "hi")]);
-check("a hanging door is given up fast", Date.now() - from < 600);
+const patient = omp(session());
+for (const door of [refusing, hanging, hanging, refusing, hanging, answering, hanging]) {
+  globalThis.fetch = door;
+  await patient([user(1, "hi")]);
+}
+check("a second at first, short after a hang until it answers again", waits.join() === "1000,1000,300,300,300,300,1000");
 clearTimeout(alive);
+AbortSignal.timeout = timeout;
 globalThis.fetch = answering;
 
 // No screen, or a person has control: nothing, and no error.
