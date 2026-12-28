@@ -482,8 +482,10 @@ features:
       # page shows it with the rebuild of Insights.
       - "GET /api/v1/intelligence/usage-scope"
       - "PUT /api/v1/intelligence/usage-scope"
+      # The page's one answer (ADR-126).
+      - "GET /api/v1/intelligence/overview"
     status: active
-    source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table); ADR-125 (usage scope)"
+    source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table); ADR-125 (usage scope); ADR-126 (overview)"
     tables:
       # Cost rollups read model_usage_events (written by the token
       # harvester; the old cost_events table is only a historical archive,
@@ -494,6 +496,8 @@ features:
       # direct API next to MC's own local tokens.
       - runtime_token_hours
       - runtime_token_counters
+      # When each usage reader last answered (measured_at / stale, ADR-126).
+      - usage_reads
   - id: F-sessions
     name: "Sessions chat"
     # /chat: one chat in the chat view of the core (ADR-117); lib/chatDoor.ts

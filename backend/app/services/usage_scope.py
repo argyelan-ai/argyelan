@@ -32,6 +32,7 @@ Origins (``model_usage_events.origin``):
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 
 from sqlmodel import select
@@ -75,6 +76,21 @@ async def set_machine(session: AsyncSession, enabled: bool) -> bool:
         session.add(row)
     await session.commit()
     return enabled
+
+
+async def mark_read(session: AsyncSession, reader: str, at: datetime) -> None:
+    """A reader (``chats``, ``terminal``) finished a pass, also one that found
+    nothing new: the Insights overview tells a quiet day from a broken reader
+    by this (``usage_reads``)."""
+    from app.models.usage_read import UsageRead
+
+    row = await session.get(UsageRead, reader)
+    if row is None:
+        session.add(UsageRead(reader=reader, measured_at=at))
+    else:
+        row.measured_at = at
+        session.add(row)
+    await session.commit()
 
 
 def private_key(kind: str, value: str) -> str:

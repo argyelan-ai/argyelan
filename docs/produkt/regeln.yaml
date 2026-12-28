@@ -534,6 +534,24 @@ rules:
     status: active
     checked: 2026-12-28
 
+  - id: R-usage-overview-one-answer
+    says: "The Insights page reads one answer (GET /api/v1/intelligence/overview): tokens are written (output) tokens everywhere; list_usd is null when no row has a price and is never added to paid money (paid_usd, paid_week_usd); scope machine (terminal rows and the boxes) only for an admin while the usage-scope switch is on, every other account gets argyelan (origin chat and service). Boxes are the box counter minus every local row that ran on that box, per hour, never below 0, one hour of slack at the hour edge. Sources (services included) = days of this week = models, cloud and local, tokens and list price. measured_at moves on every successful reading, also an empty one (usage_reads, the ledger state); stale after three missed rounds, never for a box switched off on purpose. No title, folder, session id or source file in the answer."
+    source: "docs/decisions/126-insights-overview-one-answer.md"
+    owner: backend/app/services/usage_overview.py
+    applies_to: ["backend/app/services/usage_overview.py", "backend/app/services/token_harvester.py", "backend/app/routers/system.py", "backend/app/models/usage_read.py"]
+    enforced_by:
+      - {test: "backend/tests/test_usage_overview.py::test_sources_days_and_models_add_up"}
+      - {test: "backend/tests/test_usage_overview.py::test_only_an_admin_sees_the_machine"}
+      - {test: "backend/tests/test_usage_overview.py::test_boxes_are_the_counter_minus_every_local_row_per_hour"}
+      - {test: "backend/tests/test_usage_overview.py::test_an_answer_across_the_hour_edge_counts_once"}
+      - {test: "backend/tests/test_usage_overview.py::test_no_price_is_null_and_part_price_is_the_known_part"}
+      - {test: "backend/tests/test_usage_overview.py::test_paid_money_stays_apart_from_the_list_price"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_pass_with_nothing_new_still_moves_measured_at"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_box_switched_off_on_purpose_is_not_stale"}
+      - {test: "backend/tests/test_usage_overview.py::test_the_answer_names_no_title_folder_session_or_file"}
+    status: active
+    checked: 2026-12-28
+
   - id: R-chat-never-works-own-run
     says: "A call from an agent's chat session (X-MC-Session-Role: chat) never writes the run state of a task a run of that agent holds (assigned and live, or delivered; for a reviewer the review_handoff card in review, without a time limit) or let go of within 30 minutes: run-state comments, status, deliverables, checklist, recover, a blocking ask, and question/help/delegate (they set the run's task to blocked) and review verdicts (mc review / mc review-note) are refused with 409; reading, a plain question, mc msg and a reply (message comment) stay open (the reply not on the card the agent's review run works), and so do tasks no run holds. The reply goes by task id (mc comment message … --task-id <id>; the chat has no task env): the board-agnostic comment route takes a chat reply with tasks:write, everything else there stays tasks:manage. The context block and the chat's comment wake-up name that reply, and the block names per review card who decides it (the operator with its two buttons, the agent's own review run, or a reviewer agent's run). A chat reply or chat mc msg never ACKs a delivered task; the reply is stored as chat_reply, the chat's thread messages (mc msg, a plain mc ask) carry Message.from_chat, and no watchdog counts either as the run's sign of life (silent card, silent mailbox, stale check, stuck check). Every other reader of a card's activity or the run's latest word skips chat_reply through the one list comment_types.NOT_ACTIVITY_COMMENT_TYPES (activity_comment_filter()): the task list's last activity, the daily digest's stale cards, the reviewer/Lead-reacted checks, the builder a rework goes back to, failure reasons and agent metrics; the UI labels it Chat reply / Chat-Antwort in the timeline and the comments tab. One timeline row per task and action per 10 minutes. The omp chat turn is told what the run is doing instead, on the operator's clock, in plain status words, as a snapshot (as of HH:MM)."
     source: "docs/specs/chat-over-acp.md (The chat never works its agent's own task)"
