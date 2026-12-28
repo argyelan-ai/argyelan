@@ -1223,6 +1223,8 @@ async def run_harvest(
     # Lazy: claude_chat_runner imports this module.
     from app.services.claude_chat_runner import CHATS_DIRNAME
 
+    # Which passes finished (usage_reads: the overview's measured_at/stale).
+    chats_read = outside_read = True
     try:
         for base_str in agent_base_paths:
             base = Path(base_str)
@@ -1265,6 +1267,7 @@ async def run_harvest(
         logger.error("run_harvest: claude/omp source failed: %s", e)
         await session.rollback()
         stats["source_errors"] += 1
+        chats_read = False
 
     # ── Host Claude Code: ~/.claude/projects/**/*.jsonl — outside Argyelan,
     #    only while the switch is on. Errors are logged by type only: their
@@ -1298,6 +1301,7 @@ async def run_harvest(
         logger.error("run_harvest: host claude source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
+        outside_read = False
 
     # ── Grok source: ~/.grok/logs/unified.jsonl — outside Argyelan ─────────
     try:
@@ -1317,6 +1321,7 @@ async def run_harvest(
         logger.error("run_harvest: grok source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
+        outside_read = False
 
     # ── Hermes source: ~/.hermes/state.db (sqlite) — outside Argyelan ───────
     try:
@@ -1335,6 +1340,7 @@ async def run_harvest(
         logger.error("run_harvest: hermes source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
+        outside_read = False
 
     # ── Head runs: <heads_root>/<run_id>/{omp-sessions,claude-config} ──────
     try:
@@ -1351,6 +1357,25 @@ async def run_harvest(
         logger.error("run_harvest: heads source failed: %s", e)
         await session.rollback()
         stats["source_errors"] += 1
+        chats_read = False
+
+    # A pass that found nothing new still counts as an answer. The outside
+    # sources answer only while the switch is on and one of them can be read
+    # at all (on a fresh install nothing is mounted: that is no answer).
+    outside_readable = (
+        any(Path(b).exists() for b in boss_base_paths)
+        or Path(grok_log_path).exists()
+        or Path(hermes_state_db_path).exists()
+    )
+    try:
+        read_at = datetime.now(timezone.utc)
+        if chats_read:
+            await usage_scope.mark_read(session, "chats", read_at)
+        if machine and outside_read and outside_readable:
+            await usage_scope.mark_read(session, "terminal", read_at)
+    except Exception as e:  # noqa: BLE001 — never fail the harvest over a timestamp
+        logger.warning("run_harvest: reading time not saved: %s", type(e).__name__)
+        await session.rollback()
 
     logger.info(
         "run_harvest: files=%d new=%d raised=%d backfilled_task_id=%d "

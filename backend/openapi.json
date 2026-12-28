@@ -4219,6 +4219,12 @@
         "summary": "Intelligence Insights"
       }
     },
+    "/api/v1/intelligence/overview": {
+      "get": {
+        "operationId": "usage_overview_api_v1_intelligence_overview_get",
+        "summary": "Usage Overview"
+      }
+    },
     "/api/v1/intelligence/reports": {
       "get": {
         "operationId": "intelligence_reports_api_v1_intelligence_reports_get",

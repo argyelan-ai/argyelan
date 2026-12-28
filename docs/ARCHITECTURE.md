@@ -1682,6 +1682,12 @@ All ADRs in `docs/decisions/`:
 
 ## Change history (high-level)
 
+- **2026-12-28** — **The Insights page reads one answer (ADR-126).** `GET /api/v1/intelligence/overview`
+  (`services/usage_overview.py`): days, weeks, sources, services, models in written tokens, list price
+  `null` without a price, paid money apart; `machine` scope only for an admin with the usage-scope switch
+  on. Boxes = box counter minus every local row per hour (one hour of slack at the edge). `usage_reads`
+  (migration 0253) holds when the harvester last answered, for `measured_at`/`stale`. Rule
+  `R-usage-overview-one-answer`.
 - **2026-12-28** — **The usage count reads only Argyelan by default (ADR-125).** New admin switch
   "count everything on this machine" (`services/usage_scope.py`, `GET/PUT
   /api/v1/intelligence/usage-scope`, off by default). Off: `run_harvest` opens no host source

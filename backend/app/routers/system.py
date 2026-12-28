@@ -831,6 +831,33 @@ async def costs_by_day(
     return await compute_daily_usage(session, days=days, tz=_usage_zone(tz))
 
 
+@router.get("/api/v1/intelligence/overview")
+async def usage_overview(
+    days: int = 371,
+    weeks: int = 12,
+    tz: str | None = None,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(require_user),
+):
+    """The Insights page in one answer: written tokens and list price per day,
+    per week, per source, per model; the services and the money they billed.
+    Rules: app/services/usage_overview.py.
+
+    Scope ``machine`` (the operator's terminal sessions and the boxes too)
+    only for an admin while the usage-scope switch is on; everyone else gets
+    ``argyelan``. days is clamped to 1..371, weeks to 1..26; tz (IANA)
+    defaults to settings.usage_timezone. Never a title, folder, session id or
+    source file.
+    """
+    from app.auth import has_role
+    from app.services import usage_scope
+    from app.services.usage_overview import compute_overview
+
+    machine = has_role(current_user, Role.ADMIN) and await usage_scope.machine_enabled(session)
+    return await compute_overview(session, scope="machine" if machine else "argyelan",
+                                  days=days, weeks=weeks, tz=_usage_zone(tz))
+
+
 @router.post("/api/v1/admin/usage/backfill-attribution")
 async def backfill_usage_attribution(
     session: AsyncSession = Depends(get_session),
