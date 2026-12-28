@@ -126,6 +126,12 @@ function subscribe(listener: () => void) {
   };
 }
 
+/** Calls `listener` whenever any chat's window changes; returns the way to stop. */
+export const watchComputer = (listener: () => void): (() => void) => subscribe(listener);
+
+/** The open window right now, of whichever chat. */
+export const openWindow = (): { chatId: string; view: ComputerView } | null => current;
+
 export function useComputerWindow(chatId: string): ComputerView | null {
   return useSyncExternalStore(
     subscribe,

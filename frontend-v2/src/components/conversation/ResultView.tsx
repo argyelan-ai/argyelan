@@ -35,6 +35,8 @@ import { openComputer } from "@/lib/chatCore/computerWindow";
 import { PICTURE_TYPES, extensionOf, nameOf, pageMayAsk, resultKind, type ResultKind } from "@/lib/chatCore/result";
 import { cn } from "@/lib/utils";
 import { Prose } from "./Prose";
+import { useChatResults } from "./chatResults";
+import { PickByName } from "./ResultPick";
 
 const STROKE = 1.75;
 
@@ -64,11 +66,15 @@ type Loaded =
 const TEXT_KINDS: ReadonlySet<ResultKind> = new Set(["html", "svg", "markdown", "text"]);
 
 function useResultFile(chatId: string, path: string, kind: ResultKind | null, nonce: number): Loaded {
-  const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
+  // What was read is kept with the file it belongs to: when another file
+  // opens, not even the first drawing shows the last one's content.
+  const key = `${chatId}\n${path}\n${nonce}`;
+  const [kept, setKept] = useState<{ key: string; loaded: Loaded }>({ key, loaded: { status: "loading" } });
   useEffect(() => {
     if (kind === null) return;
     const abort = new AbortController();
     let url: string | null = null;
+    const setLoaded = (loaded: Loaded) => setKept({ key, loaded });
     setLoaded({ status: "loading" });
     const text = TEXT_KINDS.has(kind);
     const limit = text ? RESULT_TEXT_MAX_BYTES : RESULT_BINARY_MAX_BYTES;
@@ -94,8 +100,9 @@ function useResultFile(chatId: string, path: string, kind: ResultKind | null, no
       abort.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [chatId, path, kind, nonce]);
-  return kind === null ? { status: "trouble", trouble: "failed" } : loaded;
+  }, [chatId, path, kind, nonce, key]);
+  if (kind === null) return { status: "trouble", trouble: "failed" };
+  return kept.key === key ? kept.loaded : { status: "loading" };
 }
 
 function Centered({ children }: { children: React.ReactNode }) {
@@ -165,6 +172,11 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
     setRunning(started);
   }
   const name = nameOf(path);
+  // Another result in this chat: a way to it (only the open one: as before).
+  const results = useChatResults();
+  const all = results?.all ?? [];
+  const truncated = results?.truncated ?? false;
+  const many = all.some((r) => r.path !== path);
   const doc = useMemo(() => (kind === "html" && loaded.status === "text" ? buildPreviewDocument(loaded.text) : ""), [kind, loaded]);
 
   let body: React.ReactNode;
@@ -181,7 +193,7 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
       <Centered>
         <p className="max-w-80">{t(`trouble.${loaded.trouble}`)}</p>
         {/* Named once: where the bar below stands, it holds the name. */}
-        {loaded.trouble === "tooLarge" || loaded.trouble === "failed" ? null : (
+        {loaded.trouble === "tooLarge" || loaded.trouble === "failed" || many ? null : (
           <p data-testid="result-trouble-name" title={path} className="max-w-full truncate font-mono text-xs">
             {name}
           </p>
@@ -241,17 +253,22 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
   const shown = loaded.status === "text" || loaded.status === "blob" || kind === null;
   const page = kind === "html" && view === "preview" && loaded.status === "text" && running;
   const asks = useMemo(() => page && loaded.status === "text" && pageMayAsk(loaded.text), [page, loaded]);
-  // Nothing to switch or save when the file cannot be read: only the sentence that says why.
-  const bar = shown || (loaded.status === "trouble" && loaded.trouble !== "gone" && loaded.trouble !== "noAccess");
+  // Nothing to save when the file cannot be read: only the sentence that says why, and the way to the chat's other results.
+  const savable = shown || (loaded.status === "trouble" && loaded.trouble !== "gone" && loaded.trouble !== "noAccess");
+  const bar = savable || (many && loaded.status === "trouble");
   return (
     <div data-region="result-view" className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1 overflow-hidden">{body}</div>
       {asks ? <PasswordLine /> : null}
       {bar ? (
         <div data-testid="result-bar" className={cn("flex min-h-12 shrink-0 items-center gap-1 py-1 pr-2 pl-4", !asks && "hairline-t")}>
-          <span data-testid="result-name" title={path} className="min-w-0 flex-1 truncate font-mono text-xs text-ui-muted-foreground">
-            {name}
-          </span>
+          {many ? (
+            <div className="flex min-w-0 flex-1"><PickByName chatId={chatId} path={path} all={all} truncated={truncated} /></div>
+          ) : (
+            <span data-testid="result-name" title={path} className="min-w-0 flex-1 truncate font-mono text-xs text-ui-muted-foreground">
+              {name}
+            </span>
+          )}
           {hasCode && shown ? (
             <Button
               variant="ghost"
@@ -265,7 +282,7 @@ export function ResultView({ chatId, path, started = true }: ResultViewProps) {
               {tp("code")}
             </Button>
           ) : null}
-          <DownloadButton chatId={chatId} path={path} />
+          {savable ? <DownloadButton chatId={chatId} path={path} /> : null}
         </div>
       ) : null}
     </div>

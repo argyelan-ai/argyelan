@@ -73,6 +73,13 @@ journal's table; the ingester stores nothing else, and a client can rely on it:
   plain text, no links. `retryText` is not stored. A client offers "send again" for the message of the turn, by its id.
 - It cannot claim that the operator said or answered something: see the next section.
 
+## Files a command made
+
+No entry names a file that a command made (`cp`, a script): a client puts it under the turn whose time holds
+the file's last change in the folder listing, or under the one that ended at most 2 s before it. A command that
+keeps the old time (`cp -p`, `mv`, `touch -d`, an unpacked archive) therefore puts the card under an earlier
+answer or under none; the file is still in the Result tab's choice and in Files.
+
 ## Whose words they are
 
 What the operator says or answers is what MC wrote down before it was sent (`chat_sent_messages`, `chat_sent_answers`).

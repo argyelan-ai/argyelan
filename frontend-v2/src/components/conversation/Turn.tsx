@@ -139,7 +139,9 @@ function TurnFiles({ files, results, version }: { files: FileChange[]; results?:
   const t = useTranslations("conversation");
   const chatId = useContext(ChatId);
   const paths = useMemo(() => (results ? results.split("\n") : []), [results]);
-  if (!paths.length || !chatId) return <FilesCard files={files} />;
+  if (!paths.length || !chatId) return files.length ? <FilesCard files={files} /> : null;
+  // Made by a command (a copy, a script): no line changes to show.
+  if (!files.length) return <ResultCard chatId={chatId} paths={paths} version={version} changes={null} />;
   // Quiet, beside the card's title: the card itself is the way to the file.
   const trigger = <LineButton className="text-xs">{t("files.changes", { count: files.length })}</LineButton>;
   return <ResultCard chatId={chatId} paths={paths} version={version} changes={<ChangesDialog files={files} trigger={trigger} />} />;
@@ -279,7 +281,7 @@ export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen,
           </Guard>
         );
       })}
-      {!running && item.files.length ? <TurnFiles files={item.files} results={results} version={turn?.ended_at ?? item.key} /> : null}
+      {!running && (item.files.length || results) ? <TurnFiles files={item.files} results={results} version={turn?.ended_at ?? item.key} /> : null}
       {screen}
     </section>
   );

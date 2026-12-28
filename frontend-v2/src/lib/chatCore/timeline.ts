@@ -74,6 +74,9 @@ export interface TurnItem {
   waiting: OpenRequest[];
   answers: ({ key: string; text: string; growing: boolean } & EntryRef)[];
   files: FileChange[];
+  /** Until when the files folder counts as this part's: the turn's end, when
+   *  it stands above a steering message after which nothing came. */
+  filesUntil?: string | null;
   /** It runs for the command `/compact`, and the summary is not there yet. */
   compacting?: boolean;
   /** The part of a turn before a message the agent took in while it worked: it
@@ -458,7 +461,10 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
   // Nothing came after the last message a turn took in: how it ended is said above.
   for (const [id, { above }] of steeredInto) {
     const turn = turns.get(id);
-    if (above?.turn && turn?.status === "ended" && !turnItems.has(id)) above.turn = { ...above.turn, reason: turn.reason, code: turn.code };
+    if (above?.turn && turn?.status === "ended" && !turnItems.has(id)) {
+      above.turn = { ...above.turn, reason: turn.reason, code: turn.code };
+      above.filesUntil = turn.ended_at ?? null;
+    }
   }
 
   // A `/compact` turn whose summary has recorded figures says them in one line of

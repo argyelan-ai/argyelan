@@ -5,6 +5,7 @@
  * kind, and a still of a page that is read without being run.
  */
 import type { FileChange } from "./steps";
+import type { TimelineItem } from "./timeline";
 
 /** The files folder as the agent sees it inside its computer. */
 export const FILES_ROOT = "/workspace/files/";
@@ -100,6 +101,92 @@ export function newestResults(turns: readonly { key: string; files: readonly Fil
   for (const turn of turns) {
     const mine = resultsOf(turn.files).filter((path) => owner.get(path) === turn.key);
     if (mine.length) out.set(turn.key, mine.join("\n"));
+  }
+  return out;
+}
+
+/** A file of the chat's files folder as the folder lists it (path below it). */
+export interface ListedFile {
+  path: string;
+  modified: string;
+}
+
+/** A finished turn with its start, its end and the files it wrote. */
+export interface TurnSpan {
+  key: string;
+  start: string | null;
+  end: string | null;
+  files: readonly FileChange[];
+  running?: boolean;
+}
+
+const showable = (path: string): boolean => resultKind(path) !== null && !path.split("/").some((part) => part.startsWith("."));
+
+/** Every showable, not hidden file of the folder, newest first, path as tie-break. */
+export function allFolderResults(listing: readonly ListedFile[] | null): { path: string; at: string }[] {
+  if (!listing?.length) return [];
+  const found: { path: string; at: string; time: number }[] = [];
+  for (const file of listing) {
+    if (!showable(file.path)) continue;
+    const time = Date.parse(file.modified);
+    if (Number.isNaN(time)) continue;
+    found.push({ path: file.path, at: file.modified, time });
+  }
+  return found.sort((a, b) => b.time - a.time || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map(({ path, at }) => ({ path, at }));
+}
+
+/** The turns of a chat as spans of time, for `withListed`. A part above a
+ *  steering message after which nothing came holds until its turn's end. */
+export function turnSpans(items: readonly TimelineItem[]): TurnSpan[] {
+  return items.flatMap((i) =>
+    i.type === "turn"
+      ? [{ key: i.key, start: i.turn?.began ?? i.turn?.ts ?? i.at.ts ?? null, end: i.turn?.status === "running" ? null : (i.filesUntil ?? i.turn?.ended_at ?? null), files: i.files, running: i.turn?.status === "running" }]
+      : [],
+  );
+}
+
+/**
+ * What tells each path apart from the others: its name, or as many folders
+ * before it as it takes when another path has the same name ("a/index.html").
+ */
+export function shortNames(paths: readonly string[]): Map<string, string> {
+  const parts = paths.map((p) => p.split("/"));
+  const out = new Map<string, string>();
+  parts.forEach((mine, i) => {
+    let depth = 1;
+    const tail = (p: string[], d: number) => p.slice(-d).join("/");
+    while (depth < mine.length && parts.some((other, j) => j !== i && tail(other, depth) === tail(mine, depth))) depth += 1;
+    out.set(paths[i], tail(mine, depth));
+  });
+  return out;
+}
+
+/** How long after a turn's end a file may still be its own (a slow disk). */
+const AFTER_END_MS = 2000;
+
+/**
+ * The files a turn made without writing them itself (a command: `cp`, a
+ * script): each showable file of the folder joins the turn whose time holds
+ * its last change, or ends just before it while the next has not begun (turns
+ * can follow each other within milliseconds: never before a turn's start).
+ * Files the turn wrote itself are not counted twice. A file changed later
+ * outside any turn belongs to none.
+ */
+export function withListed(turns: readonly TurnSpan[], listing: readonly ListedFile[] | null): { key: string; files: FileChange[] }[] {
+  const out = turns.filter((t) => !t.running).map((t) => ({ key: t.key, files: [...t.files] }));
+  if (!listing?.length) return out;
+  const spans = turns.map((t) => ({ start: t.start ? Date.parse(t.start) : NaN, end: t.end ? Date.parse(t.end) : NaN }));
+  for (const file of listing) {
+    if (!showable(file.path)) continue;
+    const at = Date.parse(file.modified);
+    if (Number.isNaN(at)) continue;
+    let owner = spans.findIndex((s) => s.start <= at && at <= s.end);
+    if (owner < 0) owner = spans.findIndex((s, i) => s.end < at && at <= s.end + AFTER_END_MS && !(spans[i + 1]?.start <= at));
+    if (owner < 0) continue;
+    const target = out.find((o) => o.key === turns[owner].key);
+    if (!target) continue;
+    const full = FILES_ROOT + file.path;
+    if (!target.files.some((f) => filesPath(f.path) === file.path)) target.files.push({ path: full, edits: [] });
   }
   return out;
 }

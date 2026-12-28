@@ -7476,7 +7476,13 @@
       },
       "passwordHint": "The agent built this page. Don't enter passwords here.",
       "shownBeside": "open on the right",
-      "shownOpen": "open"
+      "shownOpen": "open",
+      "pickTitle": "{count, plural, one {# result in this chat} other {# results in this chat}}",
+      "pickTitleTruncated": "Newest results",
+      "pickName": "{name}. {count, plural, one {# result} other {# results}}. Switch",
+      "pickNameTruncated": "{name}. Switch result",
+      "pickPosition": "{at} of {count}",
+      "andMore": "and {count} more"
     }
   },
   "errorPage": {
