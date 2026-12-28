@@ -975,10 +975,13 @@ extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
   everything held came back, nothing more goes into this turn).
 - **Who decides.** A take back of a held message asks the extension; only `withdrawn` takes it back, and then the
   files come back too. Released or back first: as for any message (`already_running`, or taken back from the queue).
-  No answer within 2 s: `hold_unknown`, the surface says it could not reach the agent.
-- **No answer to `hold`** within 2 s: the extension cannot hold it. The message steers as before, a `withdraw` follows
-  (orders keep their order, so one it held after all comes back), and what the extension says of it later counts for
-  nothing. `by` is 1 s after the order: the extension refuses an order it reads later, so a hold it answered in time
+  No answer within 2 s: `hold_unknown`, the surface says it could not reach the agent; the next take back that hears
+  `unheld` (nothing given or given back before it) counts as taken back. `back` puts it first in the queue at once, so
+  it can be taken back from there. A Stop for a turn that is over leaves held ones with the extension and takes back
+  only those its list names.
+- **No answer to `hold`** within 2 s: the extension cannot hold it. A `withdraw` follows and the daemon waits up to 2 s
+  for its answer (orders and answers keep their order): `released` before it means it arrived, and it never steers a
+  second way; otherwise the message steers as before, and what the extension says of it later counts for nothing. `by` is 1 s after the order: the extension refuses an order it reads later, so a hold it answered in time
   is the only one it can have.
 - **The pipe.** It is not passed on to the agent's own commands (measured: a bash command of the agent has neither the
   order pipe nor the report pipe). Full, or closed by the extension: the order does not go within 2 s, no order goes

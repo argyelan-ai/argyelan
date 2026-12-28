@@ -50,6 +50,8 @@ class Holding(Steered):
         self.running = False
         self.dies = False  # omp's process ends with this turn
         self.late = 0.0  # its answers come so much later
+        self.stall = 0.0  # once, before the next answer: they all come together after it
+        self.before_withdraw = None  # what omp does before the extension reads a withdraw
         self._out: "queue.Queue" = queue.Queue()
         threading.Thread(target=self._tell, daemon=True).start()
 
@@ -57,6 +59,9 @@ class Holding(Steered):
         while True:
             line = self._out.get()
             time.sleep(self.late)
+            if self.stall:
+                time.sleep(self.stall)
+                self.stall = 0.0
             if self.reports is not None:
                 self.reports(line)
 
@@ -76,6 +81,8 @@ class Holding(Steered):
         elif op["op"] == "withdraw" and not self.answers_withdraw:
             pass
         elif op["op"] == "withdraw":
+            if self.before_withdraw is not None:
+                self.before_withdraw()
             mine = next((k for k in self.kept if k[0] == op["id"]), None)
             if mine is not None:
                 self.kept.remove(mine)
@@ -532,3 +539,72 @@ def test_a_full_or_closed_pipe_never_holds_up_a_turn(tmp_path, child):
     assert False in went and time.monotonic() - started < 1.5, "a full pipe waits its time once, and no longer"
     assert client.holds is False and client.control({"op": "stop", "session": "s"}) is False
     client.close()
+
+
+# ── found in review ───────────────────────────────────────────────────────
+
+
+def test_a_stop_for_a_turn_that_is_over_leaves_a_held_one_alone(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    assert sess.cancel(turn="t-gone") == {"ok": False, "error": "turn_over"}
+    assert {"op": "stop", "session": "sid-1"} not in client.ops, "nothing was touched"
+    assert row(sess, B)["state"] == "held"
+    client.release()
+    assert wait_for(lambda: said(tmp_path, B))
+    client.says("two")
+    settled(sess, client, gate)
+    assert client.model.count("Blue.") == 1
+
+
+def test_a_stop_for_a_turn_that_is_over_ends_a_held_one_it_names(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    answer = sess.cancel(take_back=[B], turn="t-gone")
+    assert answer["reason"] == "turn_over" and [w["messageId"] for w in answer["withdrawn"]] == [B], answer
+    assert {"op": "stop", "session": "sid-1"} not in client.ops
+    settled(sess, client, gate)
+    assert "Blue." not in client.model
+
+
+def test_a_take_back_answered_too_late_succeeds_the_next_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp_chat.ChatSession, "HOLD_ANSWER_S", 0.1)
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    client.late = 0.3
+    assert sess.message_op("withdraw", B)["error"] == "hold_unknown"
+    time.sleep(0.5)  # its "withdrawn" has come now
+    client.late = 0.0
+    again = sess.message_op("withdraw", B)
+    assert again["ok"] is True and again["text"] == "Blue.", again
+    settled(sess, client, gate)
+    assert "Blue." not in client.model
+
+
+def test_given_back_it_can_be_taken_back_at_once(tmp_path):
+    sess, client, gate = holding(tmp_path)
+    send(sess, "Blue.", B)
+    assert held(sess, B)
+    client.give_back()  # a step without a command ended; the turn goes on
+    assert wait_for(lambda: row(sess, B)["state"] != "held")
+    back = sess.message_op("withdraw", B)
+    assert back["ok"] is True and back["text"] == "Blue.", back
+    settled(sess, client, gate)
+    assert "Blue." not in client.model
+
+
+def test_held_after_all_and_given_before_the_withdraw_it_goes_in_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp_chat.ChatSession, "HOLD_ANSWER_S", 0.1)
+    sess, client, gate = holding(tmp_path)
+    client.stall = 0.15  # "held" comes after the daemon stopped waiting
+    client.before_withdraw = client.release  # a command begins before the extension reads the withdraw
+    send(sess, "Blue.", B)
+    assert wait_for(lambda: said(tmp_path, B))
+    time.sleep(0.3)
+    assert steered_with(client) == [], "the extension gave it: not a second way"
+    client.says("two")
+    settled(sess, client, gate)
+    assert client.model.count("Blue.") == 1
