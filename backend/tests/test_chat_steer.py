@@ -205,3 +205,55 @@ async def test_the_programs_words_are_the_ones_mc_knows():
 
 async def test_one_message_through_all_it_can_go_through(tmp_path, core_on):  # noqa: F811
     await walk(tmp_path)
+
+
+# ── held until the agent's next step ──────────────────────────────────────
+
+HELD = {**ON_ITS_WAY, "n": 3, "at": AT.format(3), "held": True}
+
+
+async def test_held_it_keeps_its_place_and_then_arrives():
+    facts = state.fold(None, [STARTED, ON_ITS_WAY, HELD])
+    assert [(m["messageId"], m["state"], m["at"]) for m in facts["queue"]] == [("m-2", "held", AT.format(2))]
+    facts = state.fold(facts, [{**ARRIVED, "n": 4}])
+    assert facts["queue"] == []
+
+
+async def test_held_it_can_be_taken_back_with_its_files(chat, daemon, tmp_path, monkeypatch):
+    from app.config import settings
+    from app.models.reference_file import ReferenceFile
+
+    monkeypatch.setattr(settings, "home_host", str(tmp_path))
+    (tmp_path / ".mc" / "references" / "a").mkdir(parents=True)
+    (tmp_path / ".mc" / "references" / "a" / "x").write_bytes(b"x")
+    async with _db() as s:
+        ref = ReferenceFile(agent_id=chat.agent.id, rel_path="a/x", original_name="x.png", size=1, mime="image/png")
+        s.add(ref)
+        await s.commit()
+        ref_id = ref.id
+    daemon.busy = daemon.steers = daemon.holds = True
+    status, _answer = await chat.call("POST", "/messages", json={"messageId": ID, "text": "blue", "attachments": [str(ref_id)], "deliver": "steer"})
+    assert status == 200 and daemon.steered == [True]
+    assert (await chat.ask())[1]["delivery"] == said("held")
+    file = {"id": str(ref_id), "name": "x.png", "size": 1, "mime": "image/png"}
+    status, back = await chat.back()
+    assert (status, back["text"], back["attachments"]) == (200, "blue", [file])
+    assert daemon.ledger[ID]["reason"] == "withdrawn"
+    assert (await chat.back())[1]["text"] == "blue", "the second device hears the same"
+
+
+async def test_held_and_gone_in_meanwhile_it_is_too_late(chat, daemon):
+    daemon.busy = daemon.steers = daemon.holds = True
+    await send(chat, ID, deliver="steer")
+    daemon.ledger[ID]["state"] = "handed_over"
+    status, answer = await chat.back()
+    assert (status, answer["detail"]["reason"]) == (409, "already_running")
+
+
+async def test_held_is_a_word_mc_knows_and_shows_while_it_waits(chat, daemon):
+    source = (Path(__file__).resolve().parents[2] / "docker" / "omp-bridge" / "acp_chat_delivery.py").read_text()
+    assert re.search(r'^HELD = "(\w+)"', source, re.M).group(1) == "held" and "held" in chat_messages._WORDS
+    daemon.busy = daemon.steers = daemon.holds = True
+    await send(chat, ID, deliver="steer")
+    assert [r.state for r in await rows()] == ["held"]
+    assert await chat.queue() == [(ID, "held", "blue")], "before the journal says it"

@@ -116,8 +116,10 @@ def _message(f: dict[str, Any], line: dict[str, Any]) -> None:
     origin = line.get("origin")
     f["queue"].append({
         "messageId": mid,
-        # ``steering``: on its way into the turn that runs.
-        "state": "steering" if line.get("steering") is True else "queued" if line.get("queued") is True else "starting",
+        # ``steering``: on its way into the turn that runs. ``held``: the
+        # program holds it until the agent's next step, it can be taken back.
+        "state": ("held" if line.get("held") is True else "steering") if line.get("steering") is True
+        else "queued" if line.get("queued") is True else "starting",
         "attempt": _count(line.get("attempt")) or 1,
         "origin": origin if isinstance(origin, str) and origin in values.ORIGINS else None,
         # Accepted once more because the program did not start: it keeps its place.

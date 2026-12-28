@@ -71,7 +71,7 @@ DISMISSED = "dismissed"
 #: remembers that: the program has been told to refuse the id and calls it
 #: ``withdrawn`` from then on. A client is told ``accepted``.
 UNPROVEN = "unproven"
-_WORDS = frozenset({"queued", "starting", "steering", "handed_over", "ended", "lost", WITHDRAWN})
+_WORDS = frozenset({"queued", "starting", "steering", "held", "handed_over", "ended", "lost", WITHDRAWN})
 #: Ends after which the message is done: asked for once more, it is a
 #: duplicate. Every other end is a turn that broke off.
 _DONE = frozenset({"answered", "cancelled", "empty_turn", "stop_incomplete"})
@@ -233,7 +233,7 @@ async def _write(chat_id: uuid.UUID, message_id: str, values: dict[str, Any], *,
     program is back, and certain."""
     final = (WITHDRAWN,) if values.get("state") == WITHDRAWN else (WITHDRAWN, DISMISSED)
     still: tuple[Any, ...] = () if as_seen is None else (_rows.c.state == as_seen.state, _rows.c.attempt == as_seen.attempt)
-    if values.get("state") in ("queued", "starting", "steering"):
+    if values.get("state") in ("queued", "starting", "steering", "held"):
         # Said before a Stop ended it, heard after.
         still += (or_(_rows.c.state.is_distinct_from("lost"), _rows.c.reason.is_distinct_from("cancelled"),
                       _rows.c.attempt < values.get("attempt", 0)),)
@@ -1150,7 +1150,7 @@ async def waiting_of(session: AsyncSession, known_by_chat: dict[uuid.UUID, list[
             or_(*named, (
                 _no_entry_yet(session) & ChatSentMessage.new_chat_id.is_(None)
                 & (ChatSentMessage.state.is_(None)
-                   | ChatSentMessage.state.in_(("queued", "starting", "steering", "handed_over", "lost", UNPROVEN))))),
+                   | ChatSentMessage.state.in_(("queued", "starting", "steering", "held", "handed_over", "lost", UNPROVEN))))),
         ).order_by(ChatSentMessage.accepted_at).limit(100 * len(known_by_chat))
     )).all()
     out: dict[uuid.UUID, list[dict[str, Any]]] = {}

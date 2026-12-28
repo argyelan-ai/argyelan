@@ -70,6 +70,9 @@ def weather():
 SCENES = {
     TEXTS["question"].lower(): weather(),
     # The helper's own task comes first: its text must not start a scene of the operator's.
+    # It thinks for a while before its first command: a message sent meanwhile is held.
+    "think slowly": [{"think": " ".join(f"Thought {i}: five files, one after the other, each with the colour red." for i in range(1, 17)),
+                      "calls": [("bash", {"command": "sleep 2; echo red > f1.txt"})]}, say("One file, red.")],
     "count slowly": [call("bash", command="sleep 6; echo counted"), say("I counted. Nothing is wrong.")],
     "look at the styles": [call("bash", command="sleep 2; echo styles"), say("The styles are fine.")],
     "sleep": [{"think": "This takes a while.", "calls": [("bash", {"command": "sleep 300", "timeout": 400})]}, say("Woke up.")],

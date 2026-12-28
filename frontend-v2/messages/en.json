@@ -6971,7 +6971,8 @@
       "steeredNext": "Arrived · counts from the next step",
       "steered": "Arrived",
       "unanswered": "Arrived, not answered",
-      "late": "Waits until the end. This program takes nothing earlier."
+      "late": "Waits until the end. This program takes nothing earlier.",
+      "heldStep": "Read at the next step"
     },
     "reason": {
       "no_connection": "no connection",

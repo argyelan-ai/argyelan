@@ -17,7 +17,7 @@ For an agent whose driver is ACP, the Sessions chat is the **only** interface an
 
 ## Non-goals
 
-- Multi-turn concurrency. One turn at a time per agent chat session. A second prompt while busy is rejected with `busy` — unless it asks for `mode: "queue"` (the chat does): then the daemon holds it and runs it when the running turn ends (FIFO, see the op table). The refusal writes a `busy` card for every caller except a wake-up: a prompt with `origin: "nudge"` is refused quietly — its caller (the omp bridge's poll) keeps it pending and retries on its next poll, so a caller that sends `"nudge"` MUST handle `busy` itself. `origin: "task"` still gets the card: no caller sends it to the chat daemon today, and one that did without a retry would lose the prompt without a trace (incident 22.10.2026: the omp bridge's wake-up, refused every 5 s while a reply ran, wrote up to 206 cards a day, and each card cut the running reply's thought and text in pieces). Under ACP the omp bridge also reads the daemon's `state` before a wake-up and sends nothing while `busy` is true; wake-ups are never sent with `mode: "queue"` (a held wake-up would come back into the composer on Stop/withdraw, and can be stale by then). A second `session/prompt` would cancel the running turn (omp 18.1.10 `AcpAgent.prompt`). A message goes INTO a running turn with `steer: true` beside `mode: "queue"`: `_session/steering`, where the program says at its start that it can (`_meta.steering.supported`, omp 18.14.2; the state then has `steers: true`). An image without it ignores the field and holds the message (ADR-117 §9).
+- Multi-turn concurrency. One turn at a time per agent chat session. A second prompt while busy is rejected with `busy` — unless it asks for `mode: "queue"` (the chat does): then the daemon holds it and runs it when the running turn ends (FIFO, see the op table). The refusal writes a `busy` card for every caller except a wake-up: a prompt with `origin: "nudge"` is refused quietly — its caller (the omp bridge's poll) keeps it pending and retries on its next poll, so a caller that sends `"nudge"` MUST handle `busy` itself. `origin: "task"` still gets the card: no caller sends it to the chat daemon today, and one that did without a retry would lose the prompt without a trace (incident 22.10.2026: the omp bridge's wake-up, refused every 5 s while a reply ran, wrote up to 206 cards a day, and each card cut the running reply's thought and text in pieces). Under ACP the omp bridge also reads the daemon's `state` before a wake-up and sends nothing while `busy` is true; wake-ups are never sent with `mode: "queue"` (a held wake-up would come back into the composer on Stop/withdraw, and can be stale by then). A second `session/prompt` would cancel the running turn (omp 18.1.10 `AcpAgent.prompt`). A message goes INTO a running turn with `steer: true` beside `mode: "queue"`: `_session/steering`, where the program says at its start that it can (`_meta.steering.supported`, omp 18.14.2; the state then has `steers: true`). An image without it ignores the field and holds the message (ADR-117 §9). Where our extension says on its report pipe that it can (`{"type":"holds"}`), the message is held there until the agent's next step ("Held until the agent's next step").
 
 Done, no longer a non-goal (fix omp-acp-no-tui-window, 13.09.2026): the native
 TUI in window 0 was removed for `OMP_DRIVER=acp` agents — Mark saw the live
@@ -956,6 +956,58 @@ daemon has one `models.yml` + `omp.env` per agent, so `runtimeEnv` is
 refused and the backend driver fails such a switch with `other_runtime`),
 and a chat whose agent has no omp chat daemon (Claude → omp: who owns the
 chat after a harness switch is open, ADR-105 §8) — `no_chat_daemon`.
+
+### Held until the agent's next step (ADR-117 §9, 28.12.2026)
+
+omp reads a steering message only at the end of a step, or at once while a command runs. Until then our
+extension (`mc-chat-ext.mjs`) holds it, and it can be taken back.
+
+- **The channel.** The daemon gives the extension one more pipe, `MC_CHAT_CONTROL_FD` (daemon → extension, one JSON
+  line per order); the extension answers on its report pipe (`MC_CHAT_REPORT_FD`). The extension says
+  `{"type":"holds"}` once when it reads orders; only then does the daemon send any (`acp_client.holds`). A slash command
+  as a prompt cannot carry an order: during a turn it ends the turn, and `_session/steering` refuses an extension's
+  command.
+- **Orders:** `{"op":"hold","session","id","text","by"}` (`by`: ms since 1970; read later, it is `refused`) · `{"op":"withdraw","session","id"}` · `{"op":"stop","session"}`.
+  **Answers** `{"type":"hold","session","id","state"}`: `held` · `refused` (no turn of that session, a command runs,
+  or after a Stop: the daemon steers as before) · `released` (given to omp as a steer, at the start of a command or
+  at the end of a step with one) · `back` (a step without a command ended, or a Stop came: the daemon starts it as the
+  next message, once) · `withdrawn` / `unheld` (taken back / it was not held any more) · `stopped` (`id` null:
+  everything held came back, nothing more goes into this turn).
+- **Who decides.** A take back of a held message asks the extension; only `withdrawn` takes it back, and then the
+  files come back too. Released or back first: as for any message (`already_running`, or taken back from the queue).
+  No answer within 2 s: `hold_unknown`, the surface says it could not reach the agent; the next take back that hears
+  `unheld` (nothing given or given back before it) counts as taken back. `back` puts it first in the queue at once, so
+  it can be taken back from there. A Stop for a turn that is over leaves held ones with the extension and takes back
+  only those its list names.
+- **No answer to `hold`** within 2 s: the extension cannot hold it. A `withdraw` follows and the daemon waits up to 2 s
+  for its answer (orders and answers keep their order): `released` before it means it arrived, and it never steers a
+  second way; otherwise the message steers as before, and what the extension says of it later counts for nothing. `by` is 1 s after the order: the extension refuses an order it reads later, so a hold it answered in time
+  is the only one it can have.
+- **The pipe.** It is not passed on to the agent's own commands (measured: a bash command of the agent has neither the
+  order pipe nor the report pipe). Full, or closed by the extension: the order does not go within 2 s, no order goes
+  any more (`acp_client.control` ends the channel), and every message steers as before. A process of the same user
+  can still open it through `/proc/<pid>/fd`, as it can the report pipe and the chat socket: the boundary is the user.
+- **The ledger.** `steer.held` in the row; `delivery` says `held` while it is set. A restart while held: not in omp's
+  own record = `lost` (it can be sent again or taken back), in it = arrived. Released is never sent again.
+- **A Stop.** One rule: what the agent has not been given is the daemon's again and is taken back like a message
+  that waits. The extension is told `stop`; a hold on its way is waited for (2 s), and one it still holds after that,
+  or holds where the order did not go (also when its pipe has closed), counts as given back. That is an assumption,
+  not the extension's word: it may have gone into omp in that moment, and omp keeps one it has not read over a Stop.
+  So the end of that turn drops the session, as for a steer without holding; it costs 45 to 70 ms and a fresh open
+  of the session for the next message, and only then.
+- **Order.** Held ones go before the queue, in the order they were sent, also when given back one by one; nothing from the queue starts while one is held or is being taken back.
+
+| Measured (omp 18.14.2, real model) | Consequence |
+|---|---|
+| "five files red", "blue" sent while the model thinks: held, given at the start of the first command, all five files blue, read once (5 of 5) | it goes in at the start of a command, not only at the end of the step |
+| given only at the end of the turn: one file too late | the end of a step with a command releases it |
+| held and taken back: never in omp's record, all files red (5 of 5); two held, the first taken back: only the second arrives (5 of 5) | the extension decides while it holds it |
+| taken back the moment omp stored the step's command: too late every time, said `already_running`, read once (5 of 5) | nothing is lost or doubled at the edge |
+| a Stop with one held: it comes back with its words, never read (5 of 5; once a command already ran, and it steered as before) | a Stop treats it as waiting |
+| a step without a command: given back, runs once as the next message (5 of 5) | the adapter starts it, once |
+| a file line along with it: held, given, read (2 of 2); the daemon and omp killed while held: `lost`, can be taken back (2 of 2) | the record check of ADR-117 §9 holds |
+| `session/prompt` with a slash command during a turn ends the turn; `_session/steering` with one is refused | a pipe of its own |
+| a bash command of the agent lists its descriptors: 0–3 and its script, neither the order pipe nor the report pipe (3 of 3) | omp does not pass them on |
 
 ### CLI shim `acp_chat_ctl.py`
 

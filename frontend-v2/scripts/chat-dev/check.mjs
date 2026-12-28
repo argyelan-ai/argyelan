@@ -1332,6 +1332,31 @@ const CHECKS = {
     await until(async () => (await p.field.inputValue()) === "second extra", "stop brings waiting text back");
     same((await p.look()).received.length, 1, "none of them was delivered");
   },
+  "held until the agent's next step EIN-04 EIN-05": async () => {
+    const p = await open("playground");
+    await p.say("think slowly");
+    await p.runs();
+    const held = p.page.locator('article[data-phase="held"]');
+    const pick = (files) => p.page.locator('input[type="file"]').setInputFiles(files);
+    await pick([{ name: "picture.png", mimeType: "image/png", buffer: PICTURE }]);
+    await until(async () => p.btn(T.composer.sendSteer).isEnabled(), "upload done");
+    await p.say("use blue instead");
+    await until(async () => (await held.count()) === 1, "held while the agent thinks", 5_000);
+    assert((await held.innerText()).includes(T.message.heldStep), "it says when the agent reads it");
+    await p.shot("04c-held-until-the-next-step");
+    await p.btn(T.message.takeBack, held).click();
+    await until(async () => (await p.field.inputValue()) === "use blue instead", "its text is back in the field");
+    await until(async () => (await held.count()) === 0, "its bubble is gone");
+    await until(async () => (await p.page.getByText("picture.png", { exact: true }).count()) === 1, "and its file is back beside the field");
+    await p.shot("04d-held-taken-back");
+    await p.btn(T.composer.sendSteer).click();
+    await until(async () => (await held.count()) === 1, "held again", 5_000);
+    await until(async () => (await p.page.locator('article[data-phase="steered"]').count()) === 1, "and read at the agent's next step", 60_000);
+    same(await p.btn(T.message.takeBack).count(), 0, "no button once the agent has it");
+    await p.shot("04e-held-then-read");
+    await p.ended(1);
+    same(userEntries(await p.look()).filter((e) => e.event.text === "use blue instead").length, 1, "it reached the agent once");
+  },
   "files EIN-05": async () => {
     const p = await open("playground");
     await dev("delay", { ms: 700 });

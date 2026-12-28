@@ -35,6 +35,7 @@ today's view. A client has no second rule for them.
 | `queued` | it waits behind a turn | yes |
 | `starting` | its turn is about to begin | the chat's program decides: completely back, or `already_running` |
 | `steering` | it is on its way into the turn that runs; the program has not said that it has it | `already_running` |
+| `held` | it is held for the turn that runs until the agent's next step | yes, with its files; `already_running` once it went in |
 | `handed_over` | the agent has it | `already_running` |
 | `ended` | its turn is over; `reason` says how | `already_running` |
 | `lost` | the agent never got it | yes |

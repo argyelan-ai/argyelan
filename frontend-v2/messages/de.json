@@ -6971,7 +6971,8 @@
       "steeredNext": "Angekommen · wirkt ab dem nächsten Schritt",
       "steered": "Angekommen",
       "unanswered": "Angekommen, nicht beantwortet",
-      "late": "Wartet bis zum Ende. Früher nimmt dieses Programm nichts an."
+      "late": "Wartet bis zum Ende. Früher nimmt dieses Programm nichts an.",
+      "heldStep": "Wird beim nächsten Schritt gelesen"
     },
     "reason": {
       "no_connection": "keine Verbindung",

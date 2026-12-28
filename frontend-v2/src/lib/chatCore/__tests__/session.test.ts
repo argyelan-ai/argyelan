@@ -1051,6 +1051,19 @@ describe("nothing typed is lost, and nothing is claimed that nobody knows", () =
     expect(s.getSnapshot().outbox).toMatchObject([{ text: "precious", phase: "returned", attachments: [{ id: "f" }] }]);
   });
 
+  it("a message held for the work that runs comes back into the field with its files", async () => {
+    const file = { id: "f", name: "plan.pdf", size: 12, mime: "application/pdf" };
+    server.state = queued({ state: "held", attachments: [file] });
+    const retract = vi.fn(async (id: string) => ({ messageId: id, text: "precious", attachments: [file] }));
+    const s = await open({ retract });
+    const [item] = s.getSnapshot().timeline.items;
+    expect(item.type === "message" && item.status).toEqual({ kind: "held" });
+    await s.retract("m1");
+    await tick();
+    expect(retract).toHaveBeenCalledWith("m1");
+    expect(s.getSnapshot().outbox).toMatchObject([{ text: "precious", phase: "returned", to: "field", attachments: [file] }]);
+  });
+
   it("taking back goes on after closing the app", async () => {
     server.state = queued();
     let s = await open({ retract: () => new Promise(() => {}) });

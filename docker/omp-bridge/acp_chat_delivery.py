@@ -70,6 +70,9 @@ LOST = "lost"
 #: What a sender hears of a message that steers, until the agent has it. On
 #: disk such a row is ``handed_over``, which an older daemon can read too.
 STEERING = "steering"
+#: It steers, and our extension holds it until the agent's next step: it can
+#: still be taken back. Said like STEERING, from the ``steer``'s ``held``.
+HELD = "held"
 _OPEN = (QUEUED, HANDED_OVER)
 _STATES = (QUEUED, HANDED_OVER, ENDED, LOST)
 
@@ -136,7 +139,7 @@ def public(row: dict) -> dict:
     """The part of a row a sender gets as its answer."""
     said = {k: row[k] for k in ("state", "attempt", "reason") if row.get(k) is not None}
     if row["state"] == HANDED_OVER and row.get("steer") and not row["steer"]["arrived"]:
-        said["state"] = STEERING
+        said["state"] = HELD if row["steer"].get("held") else STEERING
     return said
 
 
@@ -199,7 +202,8 @@ def _clean(raw: Any) -> Optional[dict]:
     steer = raw.get("steer")
     if isinstance(steer, dict) and isinstance(steer.get("session"), str) and isinstance(steer.get("at"), int) \
             and isinstance(steer.get("digest"), str) and _DIGEST_RE.fullmatch(steer["digest"]):
-        row["steer"] = {**{k: steer[k] for k in ("session", "at", "digest")}, "arrived": steer.get("arrived") is True}
+        row["steer"] = {**{k: steer[k] for k in ("session", "at", "digest")}, "arrived": steer.get("arrived") is True,
+                        "held": steer.get("held") is True}
     return row
 
 
@@ -315,11 +319,18 @@ class DeliveryLedger:
         self._put({**self._rows[message_id], "state": HANDED_OVER, "steer": {
             "session": session, "at": at, "digest": digest_of(text.strip()), "arrived": False}})
 
+    def steer_held(self, message_id: str) -> None:
+        """Our extension holds it (`held`). Never raises: unwritten, it is
+        said to be on its way, and that is true too."""
+        row = self._rows.get(message_id)
+        if row is not None and row["state"] == HANDED_OVER and row.get("steer"):
+            self._change({**row, "steer": {**row["steer"], "held": True}})
+
     def steer_arrived(self, message_id: str) -> None:
         """Never raises: unwritten, the agent's own record says it later."""
         row = self._rows.get(message_id)
         if row is not None and row["state"] == HANDED_OVER and row.get("steer"):
-            self._change({**row, "steer": {**row["steer"], "arrived": True}})
+            self._change({**row, "steer": {**row["steer"], "arrived": True, "held": False}})
 
     def steer_refused(self, message_id: str) -> None:
         """No turn took it, for certain: it waits like any other. Never

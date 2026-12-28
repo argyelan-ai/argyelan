@@ -316,7 +316,8 @@ export interface QueuedMessage {
   messageId: string | null;
   /** `accepted`: Argyelan has it, more is not known. `steering`: handed to the
    *  working agent, its program has not said that it has it yet. */
-  state: "accepted" | "queued" | "starting" | "handed_over" | "steering" | "lost";
+  /** `held`: Argyelan keeps it for the work that runs, until the agent's next step; it can still be taken back. */
+  state: "accepted" | "queued" | "starting" | "handed_over" | "held" | "steering" | "lost";
   /** Why it is lost, as a code. `cancelled`: a stop came first. */
   reason?: string | null;
   origin?: MessageEvent["origin"];

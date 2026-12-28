@@ -93,6 +93,11 @@ describe("a message the agent took in while it worked", () => {
     expect((tl.items.at(-1) as MessageItem).status).toEqual({ kind: "steering" });
   });
 
+  it("is held for the work that runs until the agent's next step, and stays out of the turn", () => {
+    const tl = steered({ after: false, doc: { queue: [{ messageId: "m3", state: "held", origin: "operator", text: "And green." }] } });
+    expect((tl.items.at(-1) as MessageItem).status).toEqual({ kind: "held" });
+  });
+
   it("waits, and says why, where the program cannot take it earlier", () => {
     const tl = steered({ after: false, doc: { queue: [{ messageId: "m3", state: "queued", origin: "operator", text: "Then sum up." }], capabilities: { cancel: "yes", queue: "adapter", steer: "no", messageIds: true } } });
     expect((tl.items.at(-1) as MessageItem).status).toEqual({ kind: "queued", down: false, late: true });

@@ -284,7 +284,7 @@ ASK_AGAIN_S = 60.0
 #: seconds asks once a while: ``(chat, message, attempt, given up)`` -> monotonic time.
 _asked: dict[tuple[uuid.UUID, str, int, bool], float] = {}
 _ASKED_KEPT = 2000
-_WAITS = ("accepted", "queued", "starting", "steering")
+_WAITS = ("accepted", "queued", "starting", "steering", "held")
 
 
 async def _ask_after(

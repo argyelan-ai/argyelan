@@ -16,6 +16,8 @@ export type SentStatus =
    *  program is gone and has to start again first. */
   /** `held`: a stop came, nothing works, and it goes out with the next message. */
   | { kind: "queued"; down?: boolean; held?: /** Since when, by the server's clock. */ { since: string | null }; /** The chat's program cannot take a message while it works. */ late?: boolean }
+  /** For the work that runs, read at the agent's next step; until then it can be taken back. */
+  | { kind: "held" }
   /** On its way into the work that runs: the program has not said it has it. */
   | { kind: "steering" }
   /** The agent has it, inside the work that runs. `read`: it worked on since. */
@@ -288,7 +290,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
   const waitingAs = (q: QueuedMessage): SentStatus => {
     const state = waitsAs(q.state);
     if (state === "steering") return { kind: "steering" };
-    return state === "lost" ? { kind: "lost", stopped: q.reason === "cancelled" } : state === "queued" ? { kind: "queued", down, ...(held ? { held: { since: [q.at, s.state?.lastStop?.at].filter((at) => !!at).sort().at(-1) ?? null } } : {}), ...(late ? { late } : {}) } : { kind: state as "accepted" | "starting" };
+    return state === "lost" ? { kind: "lost", stopped: q.reason === "cancelled" } : state === "queued" ? { kind: "queued", down, ...(held ? { held: { since: [q.at, s.state?.lastStop?.at].filter((at) => !!at).sort().at(-1) ?? null } } : {}), ...(late ? { late } : {}) } : { kind: state as "accepted" | "starting" | "held" };
   };
 
   // A message that was sent again stands where it is tried now. An attempt the
@@ -307,7 +309,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     movedTo.set(message, tries.find((e) => !over.has(e.turn!)) ?? null);
   }
   // The same for one that steered a turn before: it leaves that turn.
-  const steering = new Set((s.state?.queue ?? []).flatMap((q) => (q.state === "steering" ? [q.messageId] : [])));
+  const steering = new Set((s.state?.queue ?? []).flatMap((q) => (q.state === "steering" || q.state === "held" ? [q.messageId] : [])));
   for (const [message, e] of messages) {
     const first = attempts.get(message)?.[0];
     if (e.event.kind !== "message" || movedTo.has(message) || steering.has(message)) continue;
@@ -483,7 +485,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
     if (q.messageId && messageIds.has(q.messageId)) continue;
     if (q.origin !== "operator") {
       if (q.messageId) messageIds.add(q.messageId);
-      items.push({ type: "note", key: `waiting:${q.messageId ?? n}`, at: { ts: null, seq: items.length }, note: { kind: "message", role: "user", text: q.text, origin: q.origin }, waits: { messageId: q.messageId, cut: (q.chars ?? 0) > q.text.length, state: ((w) => (w === "steering" ? "queued" : w))(waitsAs(q.state)) } });
+      items.push({ type: "note", key: `waiting:${q.messageId ?? n}`, at: { ts: null, seq: items.length }, note: { kind: "message", role: "user", text: q.text, origin: q.origin }, waits: { messageId: q.messageId, cut: (q.chars ?? 0) > q.text.length, state: ((w) => (w === "steering" || w === "held" ? "queued" : w))(waitsAs(q.state)) } });
       continue;
     }
     if (q.messageId) messageIds.add(q.messageId);

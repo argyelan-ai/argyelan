@@ -724,8 +724,15 @@ class ChatSession:
         #: Messages that steer the running turn, in the order they were sent:
         #: {"id", "text", "context", "at", "phase", "tries", "session"}.
         #: `waits`: not given to the agent yet, `sent`: it was asked, `open`:
-        #: nobody knows whether it has it, `arrived`: it has it.
+        #: nobody knows whether it has it, `arrived`: it has it. `held`: our
+        #: extension keeps it until the agent's next step (`_hold`), and
+        #: `taking`: it is asked to give it back.
         self._steers: list[dict] = []
+        self._from_steers: set[str] = set()
+        self._assumed_back = False  # `_recall_held`: the end of the turn drops the session  # queued jobs that were steers, oldest first at the front
+        #: What the extension answered to `withdraw` (by id) and to `stop`
+        #: (None) (`_on_hold`).
+        self._hold_said: dict[Optional[str], str] = {}
         self._steer_moved = threading.Condition(self._lock)
         #: The turn that runs still takes any. Each belongs to that one turn,
         #: and has its end before the turn has (`_settle_steers`).
@@ -1062,6 +1069,8 @@ class ChatSession:
         the start of a turn, so it is taken back or it runs, never both."""
         if acp_chat_delivery.message_id_of(message_id) is None:
             return {"ok": False, "error": "bad_message_id"}
+        if op == "withdraw" and (held := self._withdraw_held(message_id)) is not None:
+            return held
         with self._lock:
             if self._closed:
                 return {"ok": False, "error": "not_started"}
@@ -2612,6 +2621,9 @@ class ChatSession:
                     self._steers_wait_locked()
                 return False
             steer.update(phase="sent", tries=steer["tries"] + 1, session=sid)
+            holds = getattr(client, "holds", False) is True and not steer.get("hold")
+        if holds and self._hold(client, sid, steer):
+            return True
         took: Optional[bool] = None
         try:
             took = client.steer(sid, steer["text"], timeout=self.STEER_ANSWER_S)
@@ -2637,6 +2649,164 @@ class ChatSession:
                 self._steer_moved.wait_for(lambda: not self._prompt_out, self.STEER_AGAIN_S)
         return True
 
+    #: So long the extension has to answer an order (some ms, measured).
+    HOLD_ANSWER_S = 2.0
+
+    def _hold(self, client: Any, sid: str, steer: dict) -> bool:
+        """While the model thinks or writes, our extension holds the message:
+        omp would read it at the next step anyway (measured, 18.14.2), and
+        until then it can be taken back. While a command runs the extension
+        refuses, and it goes in as before (False), and so it does when the
+        extension does not answer in time. True: the extension has it, and the
+        end of its turn says what became of it (`_settle_steers`)."""
+        # Read after `by` the extension refuses it, and that is long before
+        # the daemon stops waiting: no answer means it does not have it.
+        by = chat_journal.now_ms() + int(1000 * self.HOLD_ANSWER_S / 2)
+        if not client.control({"op": "hold", "session": sid, "id": steer["id"], "text": steer["text"], "by": by}):
+            return False  # the order did not go
+        with self._lock:
+            self._steer_moved.wait_for(
+                lambda: self._closed or steer["phase"] != "sent" or steer.get("hold") == "refused", self.HOLD_ANSWER_S)
+            if steer["phase"] != "sent" or self._closed:
+                return True
+            if steer.get("hold") != "refused":
+                logger.warning("message %s: the extension does not answer; it steers as before", steer["id"])
+                steer["hold"] = "late"  # what it says of this one from now on counts for nothing
+        if steer["hold"] == "late":
+            with self._lock:
+                self._hold_said.pop(steer["id"], None)
+        if steer["hold"] == "late" and client.control({"op": "withdraw", "session": sid, "id": steer["id"]}):
+            # Should it have it after all, it gives it back (orders keep their
+            # order); one it gave to omp already arrived (`_on_hold`), and that
+            # is the only way it goes in.
+            with self._lock:
+                self._steer_moved.wait_for(
+                    lambda: self._closed or steer["id"] in self._hold_said or steer["phase"] != "sent", self.HOLD_ANSWER_S)
+                self._hold_said.pop(steer["id"], None)
+                if steer["phase"] != "sent" or self._closed:
+                    return True
+        return False
+
+    def _on_hold(self, report: dict) -> None:
+        """What the extension did with a message, in the order it did it: on
+        one thread there, and on one pipe here."""
+        state, message_id = report.get("state"), report.get("id")
+        moved = False
+        with self._lock:
+            if self._closed or report.get("session") != self._session_id:
+                return
+            if state in ("withdrawn", "unheld", "stopped"):
+                self._hold_said[message_id] = state
+                self._steer_moved.notify_all()
+                return
+            steer = next((s for s in self._steers if s["id"] == message_id), None)
+            if steer is not None and steer.get("hold") == "late" and state == "released" and steer["phase"] == "sent":
+                self._steer_arrived_locked(steer)  # it had it after all, and gave it first
+                self._steer_moved.notify_all()
+                moved = True
+            elif steer is None or steer.get("hold") == "late":
+                if steer is not None and state == "released":
+                    logger.error("message %s: the extension gave it to the agent after it went the other way", message_id)
+                return  # its turn has decided already, or it went the way of today
+            elif state == "held" and steer["phase"] == "sent":
+                steer["phase"] = "held"
+                self._deliveries.steer_held(message_id)
+                self._journal_do("message_held", message_id)
+                moved = True
+            elif state == "refused" and steer["phase"] == "sent":
+                steer["hold"] = "refused"
+            elif state == "released" and steer["phase"] in ("sent", "held", "taking"):
+                self._steer_arrived_locked(steer)
+            elif state == "back" and steer["phase"] in ("sent", "held", "taking"):
+                # The step ended without a command, or a Stop came: the next
+                # message, once, sent by nobody but the daemon.
+                self._deliveries.steer_refused(message_id)
+                steer.update(phase="waits", tries=self.STEER_TRIES)
+                self._steers_wait_locked()  # first in the queue: it can be taken back from there at once
+                moved = True
+            self._steer_moved.notify_all()
+        if moved:
+            self._write_state()
+
+    def _withdraw_held(self, message_id: str) -> Optional[dict]:
+        """Taken back from the extension: only it can say that omp never had
+        it. None: it is not held (any more); then it is like any other."""
+        with self._lock:
+            steer = next((s for s in self._steers if s["id"] == message_id), None)
+            if steer is not None and steer["phase"] == "taking":  # another device, in the same moment
+                self._steer_moved.wait_for(lambda: steer["phase"] != "taking", 2 * self.HOLD_ANSWER_S)
+                return None
+            row = self._deliveries.get(message_id)
+            if steer is None or steer["phase"] != "held" or self._closed or row is None \
+                    or not (row.get("steer") or {}).get("held"):
+                return None
+            steer["phase"], client, sid = "taking", self._client, self._session_id
+            self._hold_said.pop(message_id, None)
+        asked = client.control({"op": "withdraw", "session": sid, "id": message_id})
+        with self._lock:
+            if asked:
+                self._steer_moved.wait_for(lambda: message_id in self._hold_said or self._closed, self.HOLD_ANSWER_S)
+            said = self._hold_said.pop(message_id, None)
+            try:
+                if steer["phase"] != "taking":
+                    return None  # it went in, or came back here, first
+                # The answers come in the order of the orders: "unheld" with
+                # nothing given or given back before it means an earlier
+                # withdraw took it, whose answer came too late.
+                if said not in ("withdrawn", "unheld"):
+                    steer["phase"] = "held"
+                    return {"ok": False, "error": "hold_unknown", "messageId": message_id}
+                try:
+                    row = self._deliveries.withdraw(message_id, row["digest"], row["attempt"])
+                except acp_chat_delivery.NotRecorded as exc:
+                    logger.error("message %s was not taken back: %s", message_id, exc)
+                    self._deliveries.steer_refused(message_id)
+                    steer.update(phase="waits", tries=self.STEER_TRIES)
+                    self._steers_wait_locked()  # the extension has let it go: it is ours again
+                    return {"ok": False, "error": "not_recorded", "messageId": message_id, "detail": f"{exc}"}
+                steer["phase"] = "gone"  # whoever waits for it to be taken hears it now
+                self._steers.remove(steer)
+                acp_chat_delivery.taken_back.keep(self._state_dir, message_id, steer["text"])
+                self._journal_do("message_withdrawn", message_id)
+            finally:
+                self._steer_moved.notify_all()
+        self._write_state()
+        return self._given_back(message_id, acp_chat_delivery.public(row), steer["text"])
+
+    def _recall_held(self) -> None:
+        """Before a Stop. One rule: what the agent has not been given is ours
+        again, and the Stop takes it back like one that waits. The extension
+        is told to give back all it holds and to give nothing more into this
+        run; an order on its way is waited for (up to `HOLD_ANSWER_S`). What
+        it still holds after that, or holds where the order did not go, counts
+        as given back: no answer means it cannot hold (ADR-117 §9)."""
+        with self._lock:
+            client, sid = self._client, self._session_id
+            if client is None or not self._prompt_out:
+                return
+            can = getattr(client, "holds", False) is True  # False: its pipe has closed since
+            out = any(s["phase"] in (("sent", "held", "taking") if can else ("held",)) for s in self._steers)
+            self._hold_said.pop(None, None)
+        told = can and client.control({"op": "stop", "session": sid})
+        if not out:
+            return
+        with self._lock:
+            settled = self._steer_moved.wait_for(
+                lambda: self._closed or (None in self._hold_said if told
+                                         else not any(s["phase"] in ("sent", "taking") for s in self._steers)),
+                self.HOLD_ANSWER_S)
+            if not settled:
+                logger.warning("the extension does not say that it gave back what it held")
+            assumed = [s for s in self._steers if s["phase"] == "held"]
+            for steer in assumed:
+                self._deliveries.steer_refused(steer["id"])
+                steer.update(phase="waits", tries=self.STEER_TRIES)
+            if assumed:
+                # Given back without its word: it may have gone into omp in
+                # this moment, and omp keeps one it has not read over a Stop.
+                # The end of this turn drops the session (`_settle_steers`).
+                self._assumed_back = True
+
     def _steer_arrived_locked(self, steer: dict) -> None:
         steer["phase"] = "arrived"
         self._deliveries.steer_arrived(steer["id"])
@@ -2653,7 +2823,11 @@ class ChatSession:
         jobs = [{"id": uuid.uuid4().hex[:12], **self._journal_accepted(
             _job("prompt", s["text"], ORIGIN_OPERATOR, context=s["context"], message_id=s["id"]), True), "at": s["at"]}
             for s in back]
-        self._queue[:0] = jobs
+        # Before everything sent later, after the steers that came back before them.
+        self._from_steers &= {j["id"] for j in self._queue}
+        first = next((i for i, j in enumerate(self._queue) if j["id"] not in self._from_steers), len(self._queue))
+        self._queue[first:first] = jobs
+        self._from_steers |= {j["id"] for j in jobs}
         if self._stop_requested or self._held_by_stop:
             self._held_jobs |= {j["id"] for j in jobs}
 
@@ -2690,11 +2864,14 @@ class ChatSession:
         with self._lock:
             self._takes_steers = False
             mine = [s for s in self._steers if s["phase"] != "waits"]
+            assumed, self._assumed_back = self._assumed_back, False
             if self._closed:
                 return
+        if assumed and not gone and not mine:
+            self._unload_session()  # what the extension was taken to give back is not left with the agent
         if mine:
             known, read = self._known_steers(mine)
-            dropped = not gone and any(s["id"] not in read for s in mine)
+            dropped = not gone and (assumed or any(s["id"] not in read for s in mine))
             if dropped:
                 self._unload_session()
                 known, read = self._known_steers(mine)
@@ -3007,16 +3184,17 @@ class ChatSession:
 
         Stop ends the run: the queue is held when the cancelled job ends
         (`_stop_requested`, read in `_work`). Held messages stay in the
-        state mirror and run, oldest first, with the next message sent."""
+        state mirror and run, oldest first, with the next message sent. What
+        the extension holds counts as waiting (`_recall_held`)."""
         with self._lock:
-            if turn is not None:
-                if self._journal is None:
-                    return {"ok": False, "error": "unsupported"}  # turns have no name here
-                which = (self._journal_do("open_turns") or {}).get(turn)
-                not_it = "turn_over" if which is None else "turn_not_alone" if which == "own" and self._busy \
-                    and (self._current or {}).get("kind") == "prompt" else None  # omp has one stop for both
-                if not_it is not None:
-                    return self._only_the_lists(not_it, take_back, others)
+            not_it = self._not_this_turn_locked(turn)
+        if not_it is not None:  # before anything is touched: what the extension holds stays there
+            return self._stale_stop(not_it, take_back, others)
+        self._recall_held()
+        with self._lock:
+            not_it = self._not_this_turn_locked(turn)
+            if not_it is not None:
+                return self._only_the_lists(not_it, take_back, others)
             client, sid, busy = self._client, self._session_id, self._busy
             # Whoever stops now means what waits as well, also what he wrote
             # a moment ago.
@@ -3096,6 +3274,32 @@ class ChatSession:
             kept = self._stop_to_tell()
             if kept is not None and kept["id"] == note:  # not one that was pressed since
                 self._choose(stopped=None)
+
+    def _not_this_turn_locked(self, turn: Optional[str]) -> Optional[str]:
+        """Why a Stop for `turn` stops nothing (`cancel`), or None."""
+        if turn is None:
+            return None
+        if self._journal is None:
+            return "unsupported"  # turns have no name here
+        which = (self._journal_do("open_turns") or {}).get(turn)
+        return "turn_over" if which is None else "turn_not_alone" if which == "own" and self._busy \
+            and (self._current or {}).get("kind") == "prompt" else None  # omp has one stop for both
+
+    def _stale_stop(self, why: str, take_back: Union[bool, Collection[str]], others: Optional[Collection[str]]) -> dict:
+        """`_only_the_lists`, and a held one it names is taken from the
+        extension the way a take back takes it (`_withdraw_held`)."""
+        if why == "unsupported":
+            return {"ok": False, "error": why}
+        early = []
+        for message_id in () if isinstance(take_back, bool) else take_back:
+            got = self._withdraw_held(str(message_id))
+            if got is not None and got.get("ok"):
+                early.append({"messageId": got.get("messageId", message_id), "text": got.get("text")})
+        with self._lock:
+            answer = self._only_the_lists(why, take_back, others)
+        if early and answer.get("ok"):
+            answer["withdrawn"] = early + answer.get("withdrawn", [])
+        return answer
 
     def _only_the_lists(self, why: str, take_back: Union[bool, Collection[str]], others: Optional[Collection[str]]) -> dict:
         """A Stop whose turn is not there to be stopped. What it names was
@@ -4390,8 +4594,9 @@ class ChatSession:
             with self._lock:
                 self._prompt_out = False
                 self._steer_moved.notify_all()
-                self._steer_moved.wait_for(
-                    lambda: not any(s["phase"] == "sent" for s in self._steers), self.STEER_LAST_ANSWER_S)
+                # A held one comes back or goes in with the end of the step.
+                self._steer_moved.wait_for(lambda: not any(
+                    s["phase"] in ("sent", "held", "taking") for s in self._steers), self.STEER_LAST_ANSWER_S)
         self._journal_do("prompt_answered")
         return result
 
@@ -4668,6 +4873,10 @@ class ChatSession:
         elif report.get("type") == "stop_note":
             self._stop_heard = report.get("id")
             self._stop_told.set()
+        elif report.get("type") == "hold":
+            self._on_hold(report)
+        elif report.get("type") == "holds":
+            pass  # the client keeps it (`acp_client.holds`)
         else:
             self._journal_do("report", report)
 
