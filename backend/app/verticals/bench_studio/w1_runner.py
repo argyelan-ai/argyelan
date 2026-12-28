@@ -385,7 +385,7 @@ async def _record_usage(factory, pc: dict, entry_id: uuid.UUID, challenge_id: uu
                 session_id=f"bench-{challenge_id}",
                 message_uuid=f"vanilla:{challenge_id}:{entry_id}:{uuid.uuid4().hex[:8]}",
                 input_tokens=uncached_in, output_tokens=out, cache_read_tokens=cache, cache_write_tokens=0,
-                cost_usd=cost, ts=c.now_utc(), source_file=f"bench-entry:{entry_id}",
+                cost_usd=cost, ts=c.now_utc(), source_file=f"bench-entry:{entry_id}", origin="service",
             ))
             await s.commit()
     except Exception:  # noqa: BLE001 — usage tracking must never fail the bench run

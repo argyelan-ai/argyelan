@@ -477,6 +477,7 @@ async def _record_spark_usage_event(session: AsyncSession, entry: BenchEntry, me
             cost_usd=cost_usd,
             ts=ts,
             source_file=f"bench-entry:{entry.id}",
+            origin="service",
         )
         async with session.begin_nested():
             session.add(event)

@@ -86,6 +86,7 @@ async def stored_overrides(session: AsyncSession) -> dict[str, object]:
     from app.services.ai_provider_config import AI_PROVIDER_SETTING_FIELDS
     from app.services.heads.night_store import SETTING_FIELDS as NIGHT_SHIFT_SETTING_FIELDS
     from app.services.first_run import FIRST_RUN_SETTING_FIELDS
+    from app.services.usage_scope import USAGE_SCOPE_SETTING_FIELDS
 
     rows = (await session.exec(select(AppSetting))).all()
     out: dict[str, object] = {}
@@ -98,6 +99,7 @@ async def stored_overrides(session: AsyncSession) -> dict[str, object]:
                 row.key not in AI_PROVIDER_SETTING_FIELDS
                 and row.key not in NIGHT_SHIFT_SETTING_FIELDS
                 and row.key not in FIRST_RUN_SETTING_FIELDS
+                and row.key not in USAGE_SCOPE_SETTING_FIELDS
             ):
                 logger.warning("app_settings: unbekannter Key %r ignoriert", row.key)
             continue

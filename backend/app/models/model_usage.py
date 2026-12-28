@@ -11,7 +11,7 @@ ModelUsageEvent.message_id and docs/decisions/123-each-answer-counts-once.md).
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Index, text
+from sqlalchemy import CheckConstraint, DateTime, Index, text
 from sqlmodel import Column, Field, SQLModel
 
 
@@ -84,7 +84,15 @@ class ModelUsageEvent(SQLModel, table=True):
     )
 
     # Provenance
-    source_file: str = Field()  # JSONL path for debug + re-harvest skip
+    # JSONL path for debug + re-harvest skip. Sources outside Argyelan
+    # (origin "terminal") store ``terminal:<hmac>`` instead of the path, and
+    # their session_id is a keyed hash as well (services/usage_scope.py).
+    source_file: str = Field()
+    # Where the row came from, decided when it is booked: "chat" (Argyelan's
+    # chats, agents, head runs), "terminal" (sessions on this machine outside
+    # Argyelan), "box" (reserved), "service" (Argyelan's own service calls).
+    # NULL only for rows a migration could not place (see 0252).
+    origin: str | None = Field(default=None, nullable=True)
 
     __table_args__ = (
         # One row per answer, across all files and sources. Only Claude Code
@@ -93,6 +101,11 @@ class ModelUsageEvent(SQLModel, table=True):
         Index("ix_model_usage_model_ts", "model", "ts"),
         Index("ix_model_usage_agent_ts", "agent_id", "ts"),
         Index("ix_model_usage_harness_ts", "harness", "ts"),
+        Index("ix_model_usage_origin_ts", "origin", "ts"),
+        CheckConstraint(
+            "origin IS NULL OR origin IN ('chat', 'terminal', 'box', 'service')",
+            name="ck_model_usage_events_origin",
+        ),
     )
 
 
@@ -176,6 +189,7 @@ class ModelUsageRemoved(SQLModel, table=True):
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
     )
     source_file: str
+    origin: str | None = Field(default=None, nullable=True)
     # Why and what stayed instead.
     removed_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     reason: str  # "transcript" (same message_id) | "window" (no transcript: 600 s rule)

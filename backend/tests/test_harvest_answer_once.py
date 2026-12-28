@@ -187,7 +187,7 @@ class TestOneRowPerAnswer:
             (base / folder).mkdir(parents=True)
             (base / folder / "s.jsonl").write_text(line(uuid_, "m1", out=80) + "\n")
         await run_harvest(db, agent_base_paths=[], boss_base_paths=[str(base)], agent_slug_map={},
-                          boss_checkout_path="/work/lead")
+                          boss_checkout_path="/work/lead", machine=True)
         (row,) = await rows(db)
         assert row.harness == "host"
 

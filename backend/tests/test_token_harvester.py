@@ -7,7 +7,7 @@ Test fixtures per spec:
 (c) Same uuid twice (counts once — UNIQUE constraint backstop)
 (d) <synthetic> model (skip)
 (e) user line (skip)
-(f) ~/.claude path with private cwd (skip) vs MC cwd (Boss)
+(f) ~/.claude path: read only with the usage-scope switch on, lead dir = Boss
 
 Price matching: glob priority, valid_from, no match → None.
 Offset resume: file grows, second run reads only new lines.
@@ -31,6 +31,27 @@ from app.services.token_harvester import (
     run_harvest,
 )
 from app.models.model_usage import ModelPrice, ModelUsageEvent, ModelUsageHarvestState
+
+
+def _hermes_key(session_id: str) -> str:
+    """A Hermes row's line key: hashed, it would name the session otherwise."""
+    from app.services.usage_scope import line_key
+
+    return line_key(f"hermes:{session_id}")
+
+
+@pytest.fixture(autouse=True)
+def _count_everything_on_this_machine(monkeypatch):
+    """These tests read the host sources (~/.claude, Grok, Hermes) or the box
+    ledger, which only count while "count everything on this machine" is on
+    (services/usage_scope.py). The default-off behaviour is covered in
+    tests/test_usage_scope.py."""
+    from app.services import usage_scope
+
+    async def _on(_session):
+        return True
+
+    monkeypatch.setattr(usage_scope, "machine_enabled", _on)
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────
@@ -969,8 +990,10 @@ class TestRunHarvestIntegration:
         events = result.all()
         assert len(events) == 1
 
-    async def test_private_claude_path_skipped(self, tmp_path, async_db_session):
-        """(f) ~/.claude path with private cwd → skipped_private counts."""
+    async def test_private_claude_path_counted_only_with_the_switch_on(self, tmp_path, async_db_session):
+        """(f) ~/.claude path with a private cwd: outside Argyelan. Not read
+        while "count everything on this machine" is off; counted as a
+        terminal row when it is on (services/usage_scope.py)."""
         from app.services.token_harvester import run_harvest
 
         boss_dir = tmp_path / "boss_projects" / "-Users-testuser-argyelan"
@@ -983,17 +1006,23 @@ class TestRunHarvestIntegration:
         )
         (boss_dir / "session.jsonl").write_text(private_line + "\n")
 
-        stats = await run_harvest(
-            async_db_session,
-            agent_base_paths=[],
-            boss_base_paths=[str(tmp_path / "boss_projects")],
-            agent_slug_map={},
-        )
+        async def harvest(machine):
+            return await run_harvest(
+                async_db_session,
+                agent_base_paths=[],
+                boss_base_paths=[str(tmp_path / "boss_projects")],
+                agent_slug_map={},
+                machine=machine,
+            )
 
-        assert stats["skipped_private"] >= 1
-        result = await async_db_session.exec(select(ModelUsageEvent))
-        events = result.all()
-        assert not any(e.message_uuid == "private-001" for e in events)
+        await harvest(False)
+        assert (await async_db_session.exec(select(ModelUsageEvent))).all() == []
+
+        await harvest(True)
+        event = (await async_db_session.exec(select(ModelUsageEvent))).one()
+        assert event.message_uuid == "private-001"
+        assert event.origin == "terminal"
+        assert event.harness == "operator-session"
 
     async def test_mc_cwd_outside_lead_dir_is_operator_session(self, tmp_path, async_db_session):
         """(f) ~/.claude path with MC cwd, but not the lead's own project dir →
@@ -2112,7 +2141,7 @@ class TestHermesHarvestIntegration:
         assert stats["hermes_sessions_scanned"] == 1
 
         event = (await async_db_session.exec(
-            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == "hermes:hermes-sess-001")
+            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == _hermes_key("hermes-sess-001"))
         )).one()
         assert event.harness == "hermes"
         assert event.agent_id == hermes_agent_id
@@ -2193,7 +2222,7 @@ class TestHermesHarvestIntegration:
         )
 
         event = (await async_db_session.exec(
-            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == "hermes:sess-fallback")
+            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == _hermes_key("sess-fallback"))
         )).one()
         assert event.task_id == fallback_task_id
 
@@ -2330,7 +2359,7 @@ class TestHermesHarvestIntegration:
         )
 
         event = (await async_db_session.exec(
-            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == "hermes:priced-sess")
+            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == _hermes_key("priced-sess"))
         )).one()
         assert event.cost_usd == 0.0  # matched (local model, $0), not None (unmatched)
 
@@ -2364,7 +2393,7 @@ class TestHermesHarvestIntegration:
         )
 
         event = (await async_db_session.exec(
-            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == "hermes:reason-sess")
+            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == _hermes_key("reason-sess"))
         )).one()
         assert event.output_tokens == 70  # 50 + 20, not 50
 
@@ -2398,7 +2427,7 @@ class TestHermesHarvestIntegration:
         )
 
         event = (await async_db_session.exec(
-            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == "hermes:provider-sess")
+            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == _hermes_key("provider-sess"))
         )).one()
         assert event.provider == "openrouter"
 
@@ -2428,7 +2457,7 @@ class TestHermesHarvestIntegration:
         )
 
         event = (await async_db_session.exec(
-            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == "hermes:no-provider-sess")
+            select(ModelUsageEvent).where(ModelUsageEvent.message_uuid == _hermes_key("no-provider-sess"))
         )).one()
         assert event.provider == "lmstudio"  # heuristic: "/" in model name
 
@@ -2699,7 +2728,7 @@ class TestPerSourceIsolation:
 
         hermes_event = (await async_db_session.exec(
             select(ModelUsageEvent).where(
-                ModelUsageEvent.message_uuid == "hermes:isolation-hermes-001"
+                ModelUsageEvent.message_uuid == _hermes_key("isolation-hermes-001")
             )
         )).one()
         assert hermes_event is not None

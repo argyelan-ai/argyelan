@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlalchemy import text
 
@@ -385,6 +385,46 @@ async def update_intelligence_config(
         json.dumps(config.model_dump()),
     )
     return config.model_dump()
+
+
+class UsageScopeUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    machine: StrictBool
+
+
+async def _usage_scope_view(session: AsyncSession) -> dict:
+    from app.services import usage_scope
+
+    return {
+        "machine": await usage_scope.machine_enabled(session),
+        "readers": await usage_scope.readers(session),
+    }
+
+
+@router.get("/api/v1/intelligence/usage-scope")
+async def get_usage_scope(
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(require_role(Role.ADMIN)),
+):
+    """What the usage count reads: only Argyelan's own traffic
+    (``machine=false``, the default) or everything on this machine. ``readers``
+    says which outside sources this install can read at all."""
+    return await _usage_scope_view(session)
+
+
+@router.put("/api/v1/intelligence/usage-scope")
+async def put_usage_scope(
+    payload: UsageScopeUpdate,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(require_role(Role.ADMIN)),
+):
+    """Switch "count everything on this machine" on or off. Off stops
+    reading; what was counted stays stored."""
+    from app.services import usage_scope
+
+    await usage_scope.set_machine(session, payload.machine)
+    return await _usage_scope_view(session)
 
 
 @router.post("/api/v1/intelligence/trigger")

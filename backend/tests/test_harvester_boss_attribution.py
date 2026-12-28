@@ -9,8 +9,9 @@ sessions made Boss look ~150x more expensive than it is.
 Rule now: a transcript belongs to the Boss only if it lives in the Boss's
 own project directory, i.e. the Claude Code encoding of the Boss's working
 directory (the stable host-agent checkout, ``MC_CHECKOUT_PATH``). Every
-other MC-looking transcript is the operator's own usage (agent_id NULL,
-harness ``operator-session``); private ones stay skipped.
+other transcript is the operator's own usage (agent_id NULL, harness
+``operator-session``). All of them are read only while "count everything on
+this machine" is on (services/usage_scope.py; this module switches it on).
 
 All paths here live under tmp_path — no real home directory.
 """
@@ -32,6 +33,20 @@ from app.services.token_harvester import (
     reattribute_operator_sessions,
     run_harvest,
 )
+
+
+@pytest.fixture(autouse=True)
+def _count_everything_on_this_machine(monkeypatch):
+    """These tests read the host sources (~/.claude, Grok, Hermes) or the box
+    ledger, which only count while "count everything on this machine" is on
+    (services/usage_scope.py). The default-off behaviour is covered in
+    tests/test_usage_scope.py."""
+    from app.services import usage_scope
+
+    async def _on(_session):
+        return True
+
+    monkeypatch.setattr(usage_scope, "machine_enabled", _on)
 
 
 def _line(uuid_: str, cwd: str, *, git_branch: str | None = "main",
@@ -167,7 +182,8 @@ async def test_only_the_boss_session_dir_is_booked_on_boss(session, home):
     _write(projects / encode_cwd(str(home / "Workspace")) / "op3.jsonl", _line("op-3", checkout))
     # a dir whose name only starts with the Boss dir name is NOT the Boss dir
     _write(projects / (encode_cwd(checkout) + "-wt") / "op4.jsonl", _line("op-4", checkout + "-wt"))
-    # private, non-MC session → never harvested
+    # a non-MC session: with "count everything on this machine" on (this
+    # module's fixture), the operator's too — counted, never on the Boss
     _write(projects / encode_cwd(str(home / "private")) / "p.jsonl",
            _line("priv-1", str(home / "private"), git_branch="main"))
 
@@ -176,12 +192,11 @@ async def test_only_the_boss_session_dir_is_booked_on_boss(session, home):
 
     assert rows["boss-1"].agent_id == boss_id and rows["boss-1"].harness == "host"
     assert rows["boss-sub-1"].agent_id == boss_id and rows["boss-sub-1"].harness == "host"
-    for op in ("op-1", "op-2", "op-3", "op-4"):
+    for op in ("op-1", "op-2", "op-3", "op-4", "priv-1"):
         assert rows[op].agent_id is None, op
         assert rows[op].harness == OPERATOR_SESSION_HARNESS, op
-    assert "priv-1" not in rows
-    assert stats["skipped_private"] == 1
-    assert stats["operator_session_events"] == 4
+    assert {r.origin for r in rows.values()} == {"terminal"}
+    assert stats["operator_session_events"] == 5
 
 
 async def test_missing_lead_dir_warns_once(session, home, caplog):

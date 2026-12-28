@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from sqlmodel import select
 
 from app.models.host import Host
@@ -27,6 +28,20 @@ from app.services.runtime_token_ledger import (
     counter_delta,
     parse_box_counters,
 )
+
+
+@pytest.fixture(autouse=True)
+def _count_everything_on_this_machine(monkeypatch):
+    """These tests read the host sources (~/.claude, Grok, Hermes) or the box
+    ledger, which only count while "count everything on this machine" is on
+    (services/usage_scope.py). The default-off behaviour is covered in
+    tests/test_usage_scope.py."""
+    from app.services import usage_scope
+
+    async def _on(_session):
+        return True
+
+    monkeypatch.setattr(usage_scope, "machine_enabled", _on)
 
 HOST = uuid.UUID("00000000-0000-4000-8000-0000000000aa")
 T0 = datetime(2026, 10, 11, 10, 0, 30, tzinfo=timezone.utc)
