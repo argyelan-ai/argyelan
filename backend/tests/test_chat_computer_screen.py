@@ -620,7 +620,7 @@ async def test_nothing_typed_is_written_to_a_log_the_history_or_the_database(rig
     ws.send(json.dumps({"type": "text", "text": MARKER * 300}))  # too long: dropped
     ws.send(json.dumps({"type": "key", "key": MARKER, "mods": []}))  # not a key: dropped
     helper.json({"type": "refused", "op": "input", "reason": "not_in_control"})
-    assert await _control(ws, "-") == {"type": "refused", "op": "input", "reason": "failed"}
+    assert await _control(ws, "-") == {"type": "refused", "op": "input", "reason": "not_in_control"}
     ws.send('{"type":"done"}')
     for _ in range(200):
         if await rig.redis_get() is None and not rig.keeper.person:
