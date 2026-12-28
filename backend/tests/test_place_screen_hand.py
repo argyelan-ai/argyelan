@@ -1429,3 +1429,17 @@ async def test_the_new_browser_while_the_person_has_it_is_ready_for_an_address(r
     rig.x.acts.clear()
     await rig.put({"type": "text", "text": "w"})
     assert rig.x.did() == READY + [{"op": "text", "text": "w"}]
+
+
+async def test_an_untold_hand_back_does_not_outlive_its_closed_page(rig):
+    """Given back with a page, taken again before the model read it, every
+    tab closed, given back: there is no page as they left it."""
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    await rig.ask({"op": "take"})
+    for tab in [t for t, i in rig.keeper.targets.items() if keeper_mod.is_tab(i)]:
+        rig.fake._emit({"method": "Target.targetDestroyed", "params": {"targetId": tab}})
+    await asyncio.sleep(0.05)
+    await rig.ask({"op": "done"})
+    assert await _said(rig.port) != "handed_back"

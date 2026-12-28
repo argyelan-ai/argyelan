@@ -1917,6 +1917,8 @@ class Hand:
             if had and self.keeper.shows_a_page():
                 # The model now holds a page of this browser: if it ends, it hears so.
                 self.keeper.untold, self.keeper.page_known = untold(HANDED_BACK), True
+            elif had and (self.keeper.untold or {}).get("kind") == HANDED_BACK:
+                self.keeper.untold = None  # the page it spoke of was closed before the model read it
             await self._open()
             logger.info("control_given_back")
 
