@@ -60,6 +60,7 @@ export function UsageInfo({ data, isAdmin }: { data: UsageOverview; isAdmin: boo
           </Item>
           <Item term={t("tokens")}>{t("tokensText")}</Item>
           <Item term={t("list")}>{t("listText")}{estimate && ` ${estimate}`}</Item>
+          {data.models.some((m) => m.parts) && <Item term={t("cache")}>{t("cacheText")}</Item>}
           {data.paid_week_usd !== null && <Item term={t("paid")}>{t("paidText")}</Item>}
           <Item term={t("before")}>{t("beforeText")}</Item>
           <Item term={t("missing")}>{missing ? t("outsideWith", { names: missing }) : t("outside")}</Item>

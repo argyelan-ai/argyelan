@@ -30,7 +30,7 @@ export function UsageRow({
   testId,
 }: {
   name: ReactNode;
-  /** Only for trouble: a source that went quiet. */
+  /** A second line: a source that went quiet, or the price of one kind. */
   note?: ReactNode;
   tokens?: string;
   price?: string;

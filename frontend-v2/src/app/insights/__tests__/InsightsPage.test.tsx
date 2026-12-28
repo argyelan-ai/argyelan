@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
-import { METRICS, browserTimeZone, formatMoney, formatTokens, type OverviewDay, type UsageOverview, type UsageSlice } from "@/lib/insights";
+import { METRICS, browserTimeZone, formatMoney, formatTokens, pick, splitRows, weekSoFar, type OverviewDay, type UsageOverview, type UsageSlice } from "@/lib/insights";
+import { mkModel, mkOverview } from "@/lib/__tests__/usageFixtures";
 import recorded from "@/lib/__tests__/recorded/insights.json";
 
 vi.mock("@/components/layout/AppShell", () => ({
@@ -320,9 +321,66 @@ describe("the real answer", () => {
   });
 });
 
+describe("what the list price is made of", () => {
+  const row = (kind: string) => screen.queryByTestId(`split-${kind}`);
+
+  it("shows the four kinds, and they follow the switch", async () => {
+    show(mkOverview());
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,904");
+    expect(row("answer")).toHaveTextContent("Answers20.8M$247");
+    expect(row("fresh")).toHaveTextContent("Read fresh29.1M$8.88");
+    expect(row("cache_read")).toHaveTextContent("Read from cache3.0B$798");
+    expect(row("cache_write")).toHaveTextContent("Written to cache174M$850");
+    fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
+    expect(row("cache_read")).toHaveTextContent("620M$8.68");
+    expect(row("cache_write")).toBeNull();
+  });
+
+  it("adds up to the number at the top under every position of the switch", () => {
+    const data = mkOverview();
+    for (const metric of METRICS) {
+      const top = pick(weekSoFar(data.days).now, metric);
+      const rows = splitRows(data.models, metric)!;
+      expect(rows.reduce((a, r) => a + (r.list_usd ?? 0), 0)).toBeCloseTo(top.list_usd!, 6);
+      expect(Math.abs(rows.find((r) => r.kind === "answer")!.tokens - top.tokens)).toBeLessThan(10);
+    }
+  });
+
+  it("opens a model by its name: each kind with its price, both cache prices apart", async () => {
+    show(mkOverview());
+    const opus = await screen.findByRole("button", { name: /^Opus 5\.6/ });
+    expect(screen.queryByTestId("part-answer")).toBeNull();
+    fireEvent.click(opus);
+    expect(opus).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("part-answer")).toHaveTextContent("Answers$20.00 per 1M10.0M$200");
+    expect(screen.getByTestId("part-cache_write_1h")).toHaveTextContent("kept 1 hour · $8.00 per 1M50.0M$400");
+    expect(screen.getByTestId("part-cache_write_5m")).toHaveTextContent("kept 5 min · $5.00 per 1M60.0M$300");
+    fireEvent.click(opus);
+    expect(screen.queryByTestId("part-answer")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Sonnet 5\.5/ }));
+    expect(screen.getByTestId("part-cache_write_5m")).not.toHaveTextContent("kept");
+  });
+
+  it("never turns a missing price into a zero", async () => {
+    show(mkOverview([mkModel("unknown", "local", { answer: [0.2, null], fresh: [3, null] })]));
+    fireEvent.click(await screen.findByRole("button", { name: /^Unknown model.*no price/ }));
+    expect(screen.getByTestId("part-fresh")).toHaveTextContent(/^Read fresh3\.0M$/);
+    expect(row("fresh")).toHaveTextContent(/^Read fresh3\.0M$/);
+  });
+
+  it("shows no split when one model has none, and that model opens nothing", async () => {
+    const data = mkOverview();
+    data.models = data.models.map((m, i) => (i === 0 ? { ...m, parts: undefined } : m));
+    show(data);
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,904");
+    expect(screen.queryByTestId("cost-split")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Opus/ })).toBeNull();
+  });
+});
+
 it("writes tokens in one form, at every border", () => {
-  const values = [0, 840, 999, 1_000, 12_345, 99_999, 100_000, 203_527, 949_999, 950_000, 2_000_000, 28_240_000, 1_250_000_000];
+  const values = [0, 840, 999, 1_000, 12_345, 99_999, 100_000, 203_527, 949_999, 950_000, 2_000_000, 28_240_000, 99_960_000, 174_000_000, 1_250_000_000];
   const forms = (locale: string) => values.map((n) => formatTokens(n, locale).replace(/\u00a0/g, " "));
-  expect(forms("en")).toEqual(["0", "840", "999", "1K", "12K", "100K", "0.1M", "0.2M", "0.9M", "1.0M", "2.0M", "28.2M", "1.3B"]);
-  expect(forms("de")).toEqual(["0", "840", "999", "1 Tsd.", "12 Tsd.", "100 Tsd.", "0,1 Mio.", "0,2 Mio.", "0,9 Mio.", "1,0 Mio.", "2,0 Mio.", "28,2 Mio.", "1,3 Mrd."]);
+  expect(forms("en")).toEqual(["0", "840", "999", "1K", "12K", "100K", "0.1M", "0.2M", "0.9M", "1.0M", "2.0M", "28.2M", "100M", "174M", "1.3B"]);
+  expect(forms("de")).toEqual(["0", "840", "999", "1 Tsd.", "12 Tsd.", "100 Tsd.", "0,1 Mio.", "0,2 Mio.", "0,9 Mio.", "1,0 Mio.", "2,0 Mio.", "28,2 Mio.", "100 Mio.", "174 Mio.", "1,3 Mrd."]);
 });

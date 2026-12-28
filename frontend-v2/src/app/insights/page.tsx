@@ -162,7 +162,7 @@ function InsightsSkeleton() {
   const fill = { background: C.bgElevated };
   return (
     <div aria-busy="true" data-testid="insights-skeleton">
-      <div className={`md:mt-6 h-76 lg:h-52 ${block}`} style={fill} />
+      <div className={`md:mt-6 h-124 lg:h-72 ${block}`} style={fill} />
       <div className={`mt-12 h-76 md:h-72 lg:h-80 ${block}`} style={fill} />
       <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-12">
         <div className={`h-72 ${block}`} style={fill} />

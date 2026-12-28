@@ -2328,6 +2328,16 @@
       "weeksAria": "Anteil der eigenen Boxen, ein Balken pro Woche",
       "weekNo": "KW {week}"
     },
+    "split": {
+      "aria": "Woraus der Listenpreis besteht",
+      "answer": "Antworten",
+      "fresh": "Frisch gelesen",
+      "cache_read": "Zwischenspeicher gelesen",
+      "cache_write": "Zwischenspeicher geschrieben",
+      "perMillion": "{usd} pro 1 Mio.",
+      "hour": "hält 1 Std.",
+      "minutes": "hält 5 Min."
+    },
     "heatmap": {
       "title": "Aktivität",
       "gridAria": "Geschriebene Tokens pro Tag der letzten {weeks} Wochen. Den Tag mit den Pfeilen darunter wählen.",
@@ -2378,12 +2388,14 @@
       "change": "Ändern",
       "changeAria": "Ändern, was gezählt wird",
       "tokens": "Tokens",
-      "tokensText": "Wortstücke, die die KI geschrieben hat.",
+      "tokensText": "Wortstücke. Wo nichts dabeisteht, zählen nur die Antworten: alles, was die KI schreibt, auch beim Nachdenken.",
       "list": "Listenpreis",
       "listText": "Wert laut Preisliste, für Arbeit im Abo und auf deinen Boxen. Keine Rechnung.",
       "listEstimated": "Bei Boxen direkt geschätzt.",
       "listKnownSince": "Bei Boxen direkt geschätzt, Modell bekannt seit {date}.",
       "listEstimatedBefore": "Bei Boxen direkt vor dem {date} geschätzt.",
+      "cache": "Zwischenspeicher",
+      "cacheText": "Was die KI schon gelesen hat, liegt darin kurz bereit. Hineinschreiben kostet mehr als frisch lesen, daraus lesen viel weniger.",
       "paid": "Bezahlt",
       "paidText": "Echtes Geld, zum Beispiel für die Live-Stimme. Nie im Listenpreis enthalten.",
       "before": "Vorwoche",

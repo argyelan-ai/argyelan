@@ -2328,6 +2328,16 @@
       "weeksAria": "Share of your own boxes, one bar per week",
       "weekNo": "Week {week}"
     },
+    "split": {
+      "aria": "What the list price is made of",
+      "answer": "Answers",
+      "fresh": "Read fresh",
+      "cache_read": "Read from cache",
+      "cache_write": "Written to cache",
+      "perMillion": "{usd} per 1M",
+      "hour": "kept 1 hour",
+      "minutes": "kept 5 min"
+    },
     "heatmap": {
       "title": "Activity",
       "gridAria": "Written tokens per day over the last {weeks} weeks. Pick a day with the arrows below.",
@@ -2378,12 +2388,14 @@
       "change": "Change",
       "changeAria": "Change what is counted",
       "tokens": "Tokens",
-      "tokensText": "Pieces of words the AI wrote.",
+      "tokensText": "Pieces of words. Where nothing else is said, only the answers count: everything the AI writes, its thinking included.",
       "list": "List price",
       "listText": "Value by the price list, for work on a subscription and on your boxes. Not a bill.",
       "listEstimated": "Estimated for boxes directly.",
       "listKnownSince": "Estimated for boxes directly, model known since {date}.",
       "listEstimatedBefore": "Estimated for boxes directly before {date}.",
+      "cache": "Cache",
+      "cacheText": "Keeps what the AI has already read at hand for a short time. Writing to it costs more than reading fresh, reading from it far less.",
       "paid": "Paid",
       "paidText": "Real money, for example for the live voice. Never part of the list price.",
       "before": "Last week",
