@@ -116,6 +116,7 @@ Measured on omp 18.14.2 with a real model: after a hand-back the agent loaded th
 
 - **The keeper holds that a hand-back is untold**, in memory: a `done` of somebody who had control, whatever ended it (the button, the line that dropped, the keeper's own time limit). It goes with the browser. The agent's door answers `GET /mc/hand-back` with it, without starting a browser, and `?told=<id>` takes it.
 - **An extension of omp asks before every model request** (`mc-hand-note.mjs`, loaded in a chat's computer only) and puts a note in front of the person's new message, or behind the step's result in a running turn. A custom entry of the session holds its place, so every later request shows it there, also after a restart; the person never sees it. A sub-agent is not told. Two take-overs before the model reads are one note.
+- **A browser that ends by itself is no hand-back**, also while a person has it: their page is gone with it, so no note says it is as they left it. The prompt says `Session closed` keeps the page only after that note; without it the browser started anew and the agent opens the address again (measured: 3 of 3 after a crash, and 3 of 3 hand-backs kept the input).
 - **Not built:** a guard in the keeper that refuses the first page load after a hand-back. Measured: the agent repeated the call, which then loaded.
 
 ## Alternatives
