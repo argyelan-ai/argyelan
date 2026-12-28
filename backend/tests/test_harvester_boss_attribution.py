@@ -214,7 +214,7 @@ async def test_missing_lead_dir_warns_once(session, home, caplog):
     with caplog.at_level(logging.WARNING, logger="mc.token_harvester"):
         await _harvest(session, home, uuid.uuid4())
         await _harvest(session, home, uuid.uuid4())
-    hits = [r for r in caplog.records if "lead session dir" in r.getMessage()]
+    hits = [r for r in caplog.records if "lead's session dir" in r.getMessage()]
     assert len(hits) == 1
     assert "MC_CHECKOUT_PATH" in hits[0].getMessage()
 
@@ -224,7 +224,7 @@ async def test_missing_lead_dir_warns_once(session, home, caplog):
     _write(projects / encode_cwd(lead_checkout_path()) / "b.jsonl", _line("boss-w", lead_checkout_path()))
     with caplog.at_level(logging.WARNING, logger="mc.token_harvester"):
         await _harvest(session, home, uuid.uuid4())
-    assert not [r for r in caplog.records if "lead session dir" in r.getMessage()]
+    assert not [r for r in caplog.records if "lead's session dir" in r.getMessage()]
 
 
 async def test_boss_dir_lines_are_boss_even_without_mc_markers(session, home, tmp_path, monkeypatch):

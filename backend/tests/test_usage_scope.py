@@ -225,6 +225,69 @@ async def test_unchanged_file_with_plain_path_state_loses_the_path_too(session, 
     assert await _rows(session) == {}
 
 
+def _omp_line() -> str:
+    from tests.test_token_harvester import _make_omp_line
+
+    return _make_omp_line(response_id=None, timestamp="2026-12-20T10:00:00.000Z")
+
+
+async def test_an_omp_line_outside_argyelan_keeps_no_file_name_in_its_key(session, home, tmp_path, caplog):
+    """omp keys a line "<file stem>:<id>" — outside Argyelan the stem names
+    the session, so the key is hashed."""
+    f = _private_file(home)
+    _append(f, _omp_line())
+    await usage_scope.set_machine(session, True)
+    with caplog.at_level(logging.DEBUG):
+        await _harvest(session, home, tmp_path)
+    (row,) = (await _rows(session)).values()
+    assert row.message_uuid == usage_scope.line_key(f"{f.stem}:74f7a91e")
+    await _assert_marker_nowhere(session, caplog)
+
+
+async def test_an_omp_line_booked_under_its_plain_key_is_not_booked_again(session, home, tmp_path):
+    f = _private_file(home)
+    _append(f, _omp_line())
+    session.add(ModelUsageEvent(
+        harness="operator-session", model="m", session_id="s", message_uuid=f"{f.stem}:74f7a91e",
+        ts=datetime(2026, 12, 20, tzinfo=timezone.utc), source_file="/old", origin="terminal",
+    ))
+    await session.commit()
+    await usage_scope.set_machine(session, True)
+    stats = await _harvest(session, home, tmp_path)
+    assert stats["new_events"] == 0
+    assert len(await _rows(session)) == 1
+
+
+async def test_backfill_button_never_rereads_an_outside_source(auth_client, session, home, tmp_path):
+    """The admin backfill resets read offsets to 0. For a source outside
+    Argyelan that would book the past — also lines the old filter skipped —
+    so those offsets stay; Argyelan's own files are still reset."""
+    cwd = str(home / "Private" / MARKER)
+    f = _private_file(home)
+    _append(f, _line("skipped-long-ago", cwd))
+    agent = _agent_file(tmp_path)
+    _append(agent, _line("chat-1", "/work/mission-control"))
+    session.add_all([
+        # Read before ADR-125: the private line was skipped, the offset moved on.
+        ModelUsageHarvestState(file_path=str(f), mtime=0.0, processed_lines=1),
+        ModelUsageHarvestState(file_path=usage_scope.file_key("/elsewhere.jsonl"), mtime=0.0, processed_lines=7),
+        ModelUsageHarvestState(file_path=str(agent), mtime=0.0, processed_lines=1),
+    ])
+    await session.commit()
+    await usage_scope.set_machine(session, True)
+
+    resp = await auth_client.post("/api/v1/admin/usage/backfill-attribution")
+    assert resp.status_code == 200
+    assert resp.json()["reset_file_count"] == 1
+    assert resp.json()["skipped_outside_count"] == 2
+
+    await _harvest(session, home, tmp_path)
+    assert set(await _rows(session)) == {"chat-1"}
+    states = {s.file_path: s.processed_lines for s in await _states(session)}
+    assert states[usage_scope.file_key(str(f))] == 1
+    assert states[usage_scope.file_key("/elsewhere.jsonl")] == 7
+
+
 # ── Grok and Hermes follow the same switch ────────────────────────────────
 
 
@@ -299,6 +362,72 @@ async def test_grok_and_hermes_rows_booked_under_the_plain_key_are_not_booked_ag
     stats = await _harvest(session, home, tmp_path)
     assert stats["new_events"] == 0
     assert sorted(await _rows(session)) == sorted(legacy)
+
+
+# ── the key, the logs, the shared settings table ──────────────────────────
+
+
+def test_the_stand_in_is_keyed_by_the_server_secret(monkeypatch):
+    """A plain hash of a folder name can be reproduced by guessing names; only
+    a key the install keeps secret hides them."""
+    from app.config import settings
+
+    path = f"/Users/op/{MARKER}/s.jsonl"
+    first = usage_scope.file_key(path)
+    for plain in (hashlib.sha256(path.encode()).hexdigest(),
+                  hashlib.sha256(f"mc-usage-file:{path}".encode()).hexdigest()):
+        assert plain not in first
+    monkeypatch.setattr(settings, "secrets_encryption_key", "another-secret-for-this-test")
+    assert usage_scope.file_key(path) != first
+    assert usage_scope.session_key("s1") != usage_scope.session_key("s2")
+
+
+async def test_a_failing_outside_source_logs_no_path(session, home, tmp_path, caplog, monkeypatch):
+    from app.services import token_harvester
+
+    async def boom(*args, **kwargs):
+        raise OSError(2, "No such file", kwargs.get("path", ""))
+
+    _append(_private_file(home), _line("x", "/w"))
+    await usage_scope.set_machine(session, True)
+    monkeypatch.setattr(token_harvester, "_process_jsonl_file", boom)
+    with caplog.at_level(logging.DEBUG, logger="mc.token_harvester"):
+        stats = await _harvest(session, home, tmp_path)
+    assert stats["source_errors"] == 1
+    assert MARKER not in caplog.text
+
+
+def test_an_unreadable_transcript_logs_no_path(tmp_path, caplog):
+    from app.services.token_harvester import harvest_file
+
+    unreadable = tmp_path / MARKER / "s.jsonl"
+    unreadable.mkdir(parents=True)  # a directory: open() raises an OSError
+    with caplog.at_level(logging.WARNING, logger="mc.token_harvester"):
+        assert harvest_file(str(unreadable), 0) == []
+    assert "OS error" in caplog.text
+    assert MARKER not in caplog.text
+
+
+def test_the_missing_lead_dir_warning_names_no_host_path(tmp_path, caplog):
+    from app.services import token_harvester
+
+    token_harvester._warned_missing_lead_dirs.clear()
+    base = tmp_path / MARKER / ".claude" / "projects"
+    (base / "some-session-dir").mkdir(parents=True)
+    with caplog.at_level(logging.WARNING, logger="mc.token_harvester"):
+        token_harvester._warn_if_lead_dir_missing(base, base / "lead-dir")
+    assert "lead's session dir" in caplog.text
+    assert MARKER not in caplog.text and str(tmp_path) not in caplog.text
+
+
+async def test_the_switch_is_no_unknown_channel_setting(session, caplog):
+    from app.services import channel_config
+
+    await usage_scope.set_machine(session, True)
+    with caplog.at_level(logging.WARNING):
+        out = await channel_config.stored_overrides(session)
+    assert usage_scope.MACHINE_KEY not in out
+    assert usage_scope.MACHINE_KEY not in caplog.text
 
 
 # ── every writer says where a row came from ───────────────────────────────

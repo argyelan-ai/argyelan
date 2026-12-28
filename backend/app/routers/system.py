@@ -419,8 +419,10 @@ async def put_usage_scope(
     session: AsyncSession = Depends(get_session),
     current_user=Depends(require_role(Role.ADMIN)),
 ):
-    """Switch "count everything on this machine" on or off. Off stops
-    reading; what was counted stays stored."""
+    """Switch "count everything on this machine" on or off. On also reads
+    what is already on disk and was not read before, including what was
+    written while it was off. Off stops reading; what was counted stays
+    stored."""
     from app.services import usage_scope
 
     await usage_scope.set_machine(session, payload.machine)
@@ -856,21 +858,32 @@ async def backfill_usage_attribution(
 
     Runs asynchronously: this endpoint only flips the offset state, the
     actual attribution happens on the harvester's own schedule.
+
+    Sources outside Argyelan (host Claude Code, Grok, Hermes — keyed
+    ``terminal:…`` or still by their old plain path) are NOT reset: read from
+    the start with "count everything on this machine" on, they would book
+    the past, including lines that were never counted before. That is the
+    guarded re-read's job (backup, dry run, table per week), not this
+    button's. ``skipped_outside_count`` says how many were left alone.
     """
     from sqlmodel import select
 
     from app.models.model_usage import ModelUsageHarvestState
+    from app.services.token_harvester import is_outside_state_key, outside_source_paths
 
+    paths = outside_source_paths()
     result = await session.exec(select(ModelUsageHarvestState))
     states = list(result.all())
-    for state in states:
+    reset = [st for st in states if not is_outside_state_key(st.file_path, paths)]
+    for state in reset:
         state.processed_lines = 0
         state.mtime = 0.0
         session.add(state)
     await session.commit()
 
     return {
-        "reset_file_count": len(states),
+        "reset_file_count": len(reset),
+        "skipped_outside_count": len(states) - len(reset),
         "note": (
             "Backfill runs asynchronously on the next Token Harvester cycle "
             "(watchdog, ~2.5min interval) — task_id is only updated for "

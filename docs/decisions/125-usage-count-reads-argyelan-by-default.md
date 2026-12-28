@@ -40,7 +40,12 @@ Loosening it to count more would open chat content.
    books no hours (a known box only moves its stored counters forward, a box
    never seen is not recorded).
 3. **On:** those sources are read in full (no per-line filter any more) and
-   the box ledger books. Only numbers are stored.
+   the box ledger books. Only numbers are stored. Switching on also reads
+   what is already on disk and was not read before: lines written while the
+   switch was off, files never read, and (with no stored offset) old files
+   from their start. The admin backfill button
+   (`POST /api/v1/admin/usage/backfill-attribution`) never resets the offsets
+   of these sources; re-reading their past is the guarded re-read's job.
 4. **Off again:** reading stops; what was counted stays in the table. Which
    rows a view shows for the current scope is the view's job (Insights).
 5. **Where a row came from is decided when it is booked:**
@@ -52,7 +57,8 @@ Loosening it to count more would open chat content.
    marker) and leaves paths as they are.
 6. **No names from outside Argyelan:** a `terminal` row stores
    `terminal:<HMAC>` instead of its file path, an HMAC instead of its session
-   id, and Grok/Hermes line keys that carry a session id as an HMAC too
+   id, and line keys that carry a session id or file name (Grok, Hermes,
+   omp lines) as an HMAC too
    (`usage_scope.file_key`, `session_key`, `line_key`; key: the installation's
    server secret, `browser_access.server_key`). The harvest state uses the
    same key; a state row still keyed by a plain path is moved to the key with
@@ -89,8 +95,28 @@ the same switch.
   admin switches on; the box card shows no new hours meanwhile.
 - With the switch on, sessions are counted whole, also lines that do not look
   like Argyelan work.
-- If the server secret changes, the keys change: outside files are read again
-  from the start; the answer keys keep it from counting twice.
+- If the server secret changes, every key changes and outside files are read
+  again from the start, also lines never counted before. Claude Code rows
+  still count once (the answer key `message_id` is not hashed); Grok and
+  Hermes rows are booked a second time, since their only key is the hashed
+  line key. Proposal, not built: keep a short key id with each hashed value,
+  or dedupe Grok/Hermes on (source, timestamp, tokens), so a new secret does
+  not double them.
+- **Way back to older code** (before this ADR) after the switch was on: the
+  old code books Grok, Hermes and omp lines under their plain line keys and
+  does not know the hashed ones, so delete the `terminal` rows whose
+  `message_uuid` starts with `terminal:` (Grok, Hermes, omp) booked since
+  switch-on first, or they count twice. Claude Code rows are safe. Then
+  downgrade 0252.
+- Host agents (a lead or other agent that runs as a host Claude Code, Grok or
+  Hermes session) are Argyelan's own work, but their transcripts lie in the
+  host folders: while the switch is off they count 0. A group chat's spending
+  limit and the loop limit read the same table and do not see them either.
+  Decided: they stay behind the switch (operator lead, 2026-12-28).
+- Box: when the switch goes on, up to one flush interval
+  (`runtime_token_flush_interval`, 300 s) of traffic from the off period is
+  booked with the first hour; a box that restarted while off books its whole
+  counter since that restart.
 - `task_id` of terminal rows is still resolved as before (dispatch marker,
   workspace) — it names an Argyelan task, not an outside folder.
 

@@ -877,11 +877,13 @@ def _warn_if_lead_dir_missing(base: Path, lead_dir: Path) -> None:
     if not has_sessions:
         return
     _warned_missing_lead_dirs.add(key)
+    # No path in the message: it would carry the host's home folder.
     logger.warning(
-        "token_harvester: lead session dir %s not found under %s — host Claude Code "
-        "usage is booked as operator sessions. Check that MC_CHECKOUT_PATH is the "
-        "same for the backend and the host agents (empty = %s).",
-        lead_dir.name, base, "~/.mc/checkouts/mission-control",
+        "token_harvester: the lead's session dir was not found under the host's "
+        "Claude Code projects — host Claude Code usage is booked as operator "
+        "sessions. Check that MC_CHECKOUT_PATH is the same for the backend and the "
+        "host agents (empty = %s).",
+        "~/.mc/checkouts/mission-control",
     )
 
 
@@ -896,6 +898,17 @@ def _is_under(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def is_outside_state_key(key: str, paths: dict[str, Any] | None = None) -> bool:
+    """A harvest-state key of a source outside Argyelan: the hashed key, or
+    the plain path such a source was stored under before (a file below a host
+    Claude Code root, Grok's log, the Hermes ledger)."""
+    if key.startswith(usage_scope.TERMINAL_KEY_PREFIX):
+        return True
+    paths = paths or outside_source_paths()
+    roots = [root.rstrip("/") + "/" for root in paths["claude"]]
+    return key in (paths["grok"], paths["hermes"]) or any(key.startswith(r) for r in roots)
 
 
 def outside_source_paths() -> dict[str, Any]:
@@ -1408,12 +1421,26 @@ async def _process_jsonl_file(
         await _update_harvest_state(session, state_map, key, current_mtime, total_lines)
         return
 
+    # An omp line's key is "<file stem>:<id>": outside Argyelan it would name
+    # the session, so it is hashed. Rows booked under the plain key still
+    # count as booked (legacy → hashed below), nothing is booked twice.
+    legacy_of: dict[str, str] = {}
+    if outside:
+        for rec in records:
+            if rec.get("harness") == "omp":
+                hashed = usage_scope.line_key(rec["uuid"])
+                legacy_of[hashed] = rec["uuid"]
+                rec["uuid"] = hashed
+    hashed_of = {legacy: hashed for hashed, legacy in legacy_of.items()}
+
     # Batch dedup: which uuids are already in the DB, and which of those
     # still have task_id IS NULL (candidates for the backfill pass below)?
     booked_lines = {
-        row.message_uuid: row
+        hashed_of.get(row.message_uuid, row.message_uuid): row
         for row in await _booked_rows(
-            session, ModelUsageEvent.message_uuid, [r["uuid"] for r in records]
+            session,
+            ModelUsageEvent.message_uuid,
+            [r["uuid"] for r in records] + list(hashed_of),
         )
     }
     # uuid → event.id, only for rows still missing task_id
@@ -1473,7 +1500,9 @@ async def _process_jsonl_file(
             locality=head["locality"] if head else None,
         )
 
-    new_events_count = await _book_answers(session, records, booked_lines, _new_event, stats)
+    new_events_count = await _book_answers(
+        session, records, booked_lines, _new_event, stats, legacy_of=legacy_of
+    )
     stats["new_events"] += new_events_count
     if harness == OPERATOR_SESSION_HARNESS:
         stats["operator_session_events"] += new_events_count
@@ -1615,6 +1644,7 @@ async def _book_answers(
     booked_lines: dict[str, Any],
     new_event: Callable[[dict[str, Any]], ModelUsageEvent],
     stats: dict[str, int],
+    legacy_of: dict[str, str] | None = None,
 ) -> int:
     """Books the records of one file, one row per answer; returns the new rows.
 
@@ -1629,6 +1659,8 @@ async def _book_answers(
        in the row that stayed, nothing is booked.
 
     Lines without a key (no message.id, omp) are booked per uuid.
+    ``legacy_of`` (hashed uuid → plain uuid, omp lines outside Argyelan): a
+    line the cleanup removed under its plain key stays removed.
     """
     answers: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
@@ -1649,7 +1681,9 @@ async def _book_answers(
         for rec in lines
         if rec["uuid"] not in booked_lines
     ]
-    removed = await _removed_uuids(session, unknown)
+    legacy_of = legacy_of or {}
+    removed = await _removed_uuids(session, unknown + [legacy_of[u] for u in unknown if u in legacy_of])
+    removed |= {u for u in unknown if legacy_of.get(u) in removed}
 
     new_rows = 0
     for lines in answers.values():

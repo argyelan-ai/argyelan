@@ -10,7 +10,9 @@ itself and nothing else.
 
 On (an admin's decision, ``PUT /api/v1/intelligence/usage-scope``): those
 sources are read too, every line of them, and booked with
-``origin = "terminal"``. Only numbers are stored, never content; folder
+``origin = "terminal"`` — also what is already on disk and was not read
+yet, including what was written while the switch was off. Only numbers are
+stored, never content; folder
 names, file paths and session ids of these sources never reach a row, the
 harvest state or a log line — a keyed hash (:func:`private_key`) stands in.
 
