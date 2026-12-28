@@ -29,8 +29,18 @@ carries the time of its answer, so one answer can land in two neighbouring
 hours. Rule: an hour's own shortfall (its rows above its counter) is used
 once — first against the box-only tokens of the hour before, the rest against
 the next hour — and an inherited shortfall is never carried further. Box
-traffic has no model in the ledger: it is listed as model ``unknown`` (local,
-no price).
+traffic is listed under the model the box booked in that hour (``runtime_token_hours.model``; two
+models in an hour share its rest in proportion to their own counts) and its
+list price: ``match_price`` valid at that hour, (prompt − cached) × input +
+cached × cache read + written × output, each field netted on its own. An
+hour whose cache counter is 0 although prompts came takes the box's cache
+ratio of that UTC week. No model, or a price whose fields are all 0 ("no
+marginal cost" is not what the work is worth): ``list_usd`` stays null for
+that part, and so does a local row stored at 0. ``sources[boxes].estimate``
+says, for this week, how many written box tokens have a model taken from
+the chats nearby (``inferred_tokens``), a guessed cache share
+(``cache_guessed_tokens``) or no price (``unpriced_tokens``); null when
+none. Without a model the traffic is listed as ``unknown``.
 
 The sums add up: the sources (``services`` included) = the days of this week
 = the models, for cloud and local, tokens and list price; and the running
@@ -60,10 +70,11 @@ Never in the answer: a title, a folder, a session id or a source file.
 from __future__ import annotations
 
 import statistics
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -150,8 +161,11 @@ async def _rows(session: AsyncSession, start: datetime, now: datetime):
                 ModelUsageEvent.model,
                 ModelUsageEvent.box_host_id,
                 func.sum(ModelUsageEvent.output_tokens).label("out"),
+                func.sum(ModelUsageEvent.input_tokens + ModelUsageEvent.cache_write_tokens).label("fresh"),
+                func.sum(ModelUsageEvent.cache_read_tokens).label("cached"),
                 func.sum(ModelUsageEvent.cost_usd).label("cost"),
                 func.count(ModelUsageEvent.cost_usd).label("priced"),
+                func.count(case((ModelUsageEvent.cost_usd > 0, 1))).label("priced_above_0"),
                 func.max(ModelUsageEvent.ts).label("last_ts"),
             )
             .where(ModelUsageEvent.ts >= start, ModelUsageEvent.ts <= now)
@@ -183,34 +197,108 @@ def net_hours(box: list[int], rows: list[int]) -> list[int]:
     return out
 
 
-async def _box_only(session: AsyncSession, rows, start: datetime, now: datetime) -> dict[datetime, int]:
-    """UTC hour → tokens only the boxes saw (summed over all counted boxes)."""
+#: How a box hour's model is known: read when booking, or taken once from
+#: the chats on that box (migration 0253) — the latter is an estimate.
+MEASURED_SOURCES = frozenset({"engine", "runtime"})
+
+
+@dataclass
+class BoxPart:
+    """One model's share of a box hour, after the rows on the box are taken off."""
+    hour: datetime
+    model: str | None
+    tokens: int          # written tokens only the box saw
+    usd: float | None    # list price of all three fields; None = no model or no price
+    inferred: bool       # model taken from the chats nearby
+    cache_guessed: bool  # the hour had no cache counter: the week's ratio was used
+
+
+def _list_price(model: str | None, at: datetime, prices) -> dict | None:
+    """The price valid at ``at``; one whose fields are all 0 is no list price
+    ("Lokal …" rows say "no marginal cost", not what the work is worth)."""
+    from app.services.token_harvester import match_price
+
+    if not model:
+        return None
+    price = match_price(model, at, prices)
+    if not price or not (price["input_per_mtok"] or price["output_per_mtok"] or price["cache_read_per_mtok"]):
+        return None
+    return price
+
+
+def _week_of(at: datetime) -> datetime:
+    day = at.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return day - timedelta(days=day.weekday())
+
+
+def _split(total: int, weights: list[int]) -> list[int]:
+    """``total`` over ``weights`` in proportion, summing exactly to ``total``."""
+    whole = sum(weights)
+    if not whole:
+        return [total] + [0] * (len(weights) - 1) if weights else []
+    parts = [total * w // whole for w in weights]
+    parts[-1] += total - sum(parts)
+    return parts
+
+
+async def _box_parts(session: AsyncSession, rows, start: datetime, now: datetime) -> list[BoxPart]:
+    """What only the boxes saw, per hour and model, with its list price
+    (module docstring, "Boxes"). Per counted box and field (fresh prompt,
+    cached prompt, written), the box minus every row placed on it, hour by
+    hour (``net_hours``); each hour's rest is shared over the models the box
+    booked in it, in proportion to their own counts."""
+    from app.models.model_usage import ModelPrice
+
     first_seen: dict = {}
     for c in (await session.exec(select(RuntimeTokenCounter))).all():
         seen = ensure_aware(c.first_seen_at).replace(minute=0, second=0, microsecond=0)
         first_seen[c.host_id] = min(first_seen.get(c.host_id, seen), seen)
     if not first_seen:
-        return {}
+        return []
 
-    box: dict = {}
-    for host, at, generated in (await session.exec(
-        select(RuntimeTokenHour.host_id, RuntimeTokenHour.hour,
-               func.sum(RuntimeTokenHour.generated_tokens))
-        .where(RuntimeTokenHour.hour >= start)
-        .group_by(RuntimeTokenHour.host_id, RuntimeTokenHour.hour)
+    # host → hour → [[model, source, prompt, cached, generated]]
+    booked: dict = {}
+    for host, at, model, source, p, c, g in (await session.exec(
+        select(RuntimeTokenHour.host_id, RuntimeTokenHour.hour, RuntimeTokenHour.model,
+               RuntimeTokenHour.model_source, func.sum(RuntimeTokenHour.prompt_tokens),
+               func.sum(RuntimeTokenHour.cached_tokens), func.sum(RuntimeTokenHour.generated_tokens))
+        .where(RuntimeTokenHour.hour >= _week_of(start))
+        .group_by(RuntimeTokenHour.host_id, RuntimeTokenHour.hour, RuntimeTokenHour.model,
+                  RuntimeTokenHour.model_source)
     )).all():
         if host in first_seen:
-            key = (host, _hour_at(at))
-            box[key] = box.get(key, 0) + int(generated or 0)
+            booked.setdefault(host, {}).setdefault(_hour_at(at), []).append(
+                [model, source, int(p or 0), int(c or 0), int(g or 0)])
+
+    # The week's cache ratio per box, from its hours that have a cache counter.
+    ratio: dict = {}
+    for host, hours in booked.items():
+        for at, parts in hours.items():
+            for _m, _s, p, c, _g in parts:
+                if p and c:
+                    w = ratio.setdefault((host, _week_of(at)), [0, 0])
+                    w[0] += c
+                    w[1] += p
+    guessed: set = set()
+    for host, hours in booked.items():
+        for at, parts in hours.items():
+            w = ratio.get((host, _week_of(at)))
+            for part in parts:
+                if part[2] and not part[3] and w:
+                    part[3] = min(part[2], round(part[2] * w[0] / w[1]))
+                    guessed.add((host, at))
 
     taken: dict = {}
     for r in rows:
         if r.box_host_id in first_seen:
-            key = (r.box_host_id, _hour_at(r.hour))
-            taken[key] = taken.get(key, 0) + int(r.out or 0)
+            t = taken.setdefault((r.box_host_id, _hour_at(r.hour)), [0, 0, 0])
+            t[0] += int(r.fresh or 0)
+            t[1] += int(r.cached or 0)
+            t[2] += int(r.out or 0)
 
+    prices = (await session.exec(select(ModelPrice))).all()
     now_hour = now.replace(minute=0, second=0, microsecond=0)
-    out: dict[datetime, int] = {}
+    out: list[BoxPart] = []
     for host, begin in first_seen.items():
         # Nothing before the box's first reading is taken from it.
         hour = max(begin, start.replace(minute=0, second=0, microsecond=0))
@@ -218,10 +306,37 @@ async def _box_only(session: AsyncSession, rows, start: datetime, now: datetime)
         while hour <= now_hour:
             hours.append(hour)
             hour += timedelta(hours=1)
-        only = net_hours([box.get((host, h), 0) for h in hours], [taken.get((host, h), 0) for h in hours])
-        for h, v in zip(hours, only):
-            if v:
-                out[h] = out.get(h, 0) + v
+        mine = booked.get(host, {})
+        sums = [[sum(p[2] - p[3] for p in mine.get(h, ())), sum(p[3] for p in mine.get(h, ())),
+                 sum(p[4] for p in mine.get(h, ()))] for h in hours]
+        nets = [net_hours([s[f] for s in sums], [taken.get((host, h), (0, 0, 0))[f] for h in hours])
+                for f in range(3)]
+        for k, h in enumerate(hours):
+            parts = mine.get(h)
+            if not parts:
+                continue
+            fresh = _split(nets[0][k], [p[2] - p[3] for p in parts])
+            cached = _split(nets[1][k], [p[3] for p in parts])
+            written = _split(nets[2][k], [p[4] for p in parts])
+            for n, (model, source, *_counts) in enumerate(parts):
+                if not (fresh[n] or cached[n] or written[n]):
+                    continue
+                price = _list_price(model, h, prices)
+                usd = None if price is None else (
+                    fresh[n] * price["input_per_mtok"] + cached[n] * price["cache_read_per_mtok"]
+                    + written[n] * price["output_per_mtok"]) / 1_000_000
+                out.append(BoxPart(hour=h, model=model, tokens=written[n], usd=usd,
+                                   inferred=bool(model) and source not in MEASURED_SOURCES,
+                                   cache_guessed=(host, h) in guessed))
+    return out
+
+
+async def _box_only(session: AsyncSession, rows, start: datetime, now: datetime) -> dict[datetime, int]:
+    """UTC hour → written tokens only the boxes saw (summed over all boxes)."""
+    out: dict[datetime, int] = {}
+    for part in await _box_parts(session, rows, start, now):
+        if part.tokens:
+            out[part.hour] = out.get(part.hour, 0) + part.tokens
     return out
 
 
@@ -408,13 +523,21 @@ async def compute_overview(
         if not machine and origin not in ARGYELAN_ORIGINS:
             continue
         day = _hour_at(r.hour).astimezone(tzinfo).date()
-        usd = float(r.cost or 0.0) if int(r.priced or 0) > 0 else None
-        book(day, "local" if local_of(r) else "cloud", int(r.out or 0), usd,
+        local = local_of(r)
+        # A stored 0 for a local model is "no list price known", not a price.
+        usd = float(r.cost or 0.0) if int((r.priced_above_0 if local else r.priced) or 0) > 0 else None
+        book(day, "local" if local else "cloud", int(r.out or 0), usd,
              SOURCE_OF_ORIGIN.get(origin, "chats"), r.model, _as_dt(r.last_ts))
 
+    estimate = {"inferred_tokens": 0, "cache_guessed_tokens": 0, "unpriced_tokens": 0}
     if machine:
-        for hour, tokens in (await _box_only(session, rows, start, now)).items():
-            book(hour.astimezone(tzinfo).date(), "local", tokens, None, "boxes", BOX_MODEL)
+        for part in await _box_parts(session, rows, start, now):
+            day = part.hour.astimezone(tzinfo).date()
+            book(day, "local", part.tokens, part.usd, "boxes", part.model or BOX_MODEL)
+            if monday <= day <= today:
+                estimate["inferred_tokens"] += part.tokens if part.inferred else 0
+                estimate["cache_guessed_tokens"] += part.tokens if part.cache_guessed else 0
+                estimate["unpriced_tokens"] += part.tokens if part.usd is None else 0
 
     services, paid = await _services(session, week_start, now, bench, admin)
     readings = await _readings(session, now, machine)
@@ -455,7 +578,8 @@ async def compute_overview(
                   for m in mondays],
         "sources": [{"id": sid, **_rounded(pair), "measured_at":
                      readings[sid][0].isoformat() if readings[sid][0] else None,
-                     "stale": readings[sid][1]}
+                     "stale": readings[sid][1],
+                     **({"estimate": estimate if any(estimate.values()) else None} if sid == "boxes" else {})}
                     for sid, pair in sources.items()],
         "services": services,
         "models": model_list,

@@ -1,9 +1,9 @@
 """Usage readings and the box of each answer.
 
 1. ``usage_reads``: one row per reader (``chats``, ``terminal``) with the time
-   of its last successful pass (also an empty one), the last two intervals
-   between passes (the real rhythm) and, for ``terminal``, when the switch was
-   last turned on (three intervals: their median is the rhythm). The Insights overview reads it for ``measured_at`` and
+   of its last successful pass (also an empty one), the last three intervals
+   between passes (their median is the real rhythm) and, for ``terminal``,
+   when the switch was last turned on. The Insights overview reads it for ``measured_at`` and
    ``stale`` (services/usage_overview.py).
 2. ``runtime_token_counters.gap_s`` / ``prev_gap_s`` / ``prev2_gap_s``: the
    same three intervals for the box ledger.
@@ -16,10 +16,15 @@
    cloud runtime serve it. Only rows booked as local are placed (locality
    ``local``, or no locality and a local engine as provider). Everything else
    stays NULL and is never taken from a box counter.
+4. ``runtime_token_hours.model`` / ``model_source``: the model a box served
+   in that hour (booked from now on by the ledger; the past filled once from
+   the chats on that box, ``same_hour`` or ``near``, else NULL). The unique
+   key becomes host × engine × hour × model (NULLs not distinct): two models
+   in one hour are two rows. Downgrade sums them back into one row.
 
 No path, no name: reader ids, times, a host id.
 
-Way back: the table and the columns go; nothing else reads them.
+Way back: the table and the columns go, the old key of runtime_token_hours returns; nothing else reads them.
 
 Revision ID: 0253_usage_reads
 Revises: 0252_usage_origin
@@ -65,6 +70,45 @@ WHERE {_KEY.format(col="e.model")} = p.k
 """
 
 
+# The model of each box hour so far, once: the chats placed on that box in the
+# same hour (the one with the most written tokens), else the nearest such hour
+# within 12 h (the earlier on a tie), else NULL. ``model_source`` says which.
+_BEST = """
+WITH per_hour AS (
+    SELECT box_host_id AS host_id, date_trunc('hour', ts, 'UTC') AS hour, model, sum(output_tokens) AS out
+    FROM model_usage_events
+    WHERE box_host_id IS NOT NULL
+    GROUP BY 1, 2, 3
+), best AS MATERIALIZED (
+    SELECT DISTINCT ON (host_id, hour) host_id, hour, model
+    FROM per_hour
+    ORDER BY host_id, hour, out DESC, model
+)
+"""
+
+_SAME_HOUR = _BEST + """
+UPDATE runtime_token_hours h SET model = b.model, model_source = 'same_hour'
+FROM best b
+WHERE h.model IS NULL AND b.host_id = h.host_id AND b.hour = h.hour
+"""
+
+_NEAR = _BEST + """
+, near AS (
+    SELECT h.id, (
+        SELECT b.model FROM best b
+        WHERE b.host_id = h.host_id AND abs(extract(epoch FROM b.hour - h.hour)) <= 43200
+        ORDER BY abs(extract(epoch FROM b.hour - h.hour)), b.hour
+        LIMIT 1
+    ) AS model
+    FROM runtime_token_hours h
+    WHERE h.model IS NULL
+)
+UPDATE runtime_token_hours h SET model = n.model, model_source = 'near'
+FROM near n
+WHERE n.id = h.id AND n.model IS NOT NULL
+"""
+
+
 def upgrade() -> None:
     op.create_table(
         "usage_reads",
@@ -81,9 +125,35 @@ def upgrade() -> None:
     for table in ("model_usage_events", "model_usage_events_removed"):
         op.add_column(table, sa.Column("box_host_id", sa.Uuid(), nullable=True))
         op.execute(_PLACE.format(table=table))
+    op.add_column("runtime_token_hours", sa.Column("model", sa.String(length=255), nullable=True))
+    op.add_column("runtime_token_hours", sa.Column("model_source", sa.String(length=16), nullable=True))
+    op.drop_constraint("uq_runtime_token_hours_host_engine_hour", "runtime_token_hours", type_="unique")
+    op.execute("ALTER TABLE runtime_token_hours ADD CONSTRAINT uq_runtime_token_hours_host_engine_hour_model "
+               "UNIQUE NULLS NOT DISTINCT (host_id, engine, hour, model)")
+    op.execute(_SAME_HOUR)
+    op.execute(_NEAR)
 
 
 def downgrade() -> None:
+    # Two models in one hour become one row again (summed) before the old key returns.
+    op.execute("""
+        WITH merged AS (
+            SELECT host_id, engine, hour, min(id::text)::uuid AS keep, sum(prompt_tokens) AS p,
+                   sum(cached_tokens) AS c, sum(generated_tokens) AS g, max(updated_at) AS u
+            FROM runtime_token_hours GROUP BY 1, 2, 3 HAVING count(*) > 1
+        ), gone AS (
+            DELETE FROM runtime_token_hours h USING merged m
+            WHERE h.host_id = m.host_id AND h.engine = m.engine AND h.hour = m.hour AND h.id <> m.keep
+        )
+        UPDATE runtime_token_hours h SET prompt_tokens = m.p, cached_tokens = m.c, generated_tokens = m.g,
+               updated_at = m.u
+        FROM merged m WHERE h.id = m.keep
+    """)
+    op.drop_constraint("uq_runtime_token_hours_host_engine_hour_model", "runtime_token_hours", type_="unique")
+    op.create_unique_constraint("uq_runtime_token_hours_host_engine_hour", "runtime_token_hours",
+                                ["host_id", "engine", "hour"])
+    op.drop_column("runtime_token_hours", "model_source")
+    op.drop_column("runtime_token_hours", "model")
     for table in ("model_usage_events", "model_usage_events_removed"):
         op.drop_column(table, "box_host_id")
     op.drop_column("runtime_token_counters", "prev2_gap_s")

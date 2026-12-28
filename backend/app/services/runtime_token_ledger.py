@@ -54,6 +54,11 @@ machine" is on. While off, a box already known only moves its stored
 counters forward (nothing booked, so switching on never books the off period
 as one lump), and a box never seen is not recorded at all.
 
+Model (``box_model``, runtime_pulse._feed_ledger): each scrape is booked
+under the model the engine names in its own metrics; if it names none (or
+two), under the slot runtime's model at that moment; else under NULL. A
+model change inside an hour gives a second row for that hour.
+
 Not covered: if the engine restarts while the backend is down, the tokens
 between the last booking and the restart are lost; if the backend is down
 for long, the catch-up delta lands in the hour it is booked.
@@ -121,6 +126,26 @@ def _sum_metric(text: str, name: str) -> float | None:
     return total if found else None
 
 
+_ENGINE_PREFIX = {"tensorfold": ("tensorfold:", "tensorfold_health:"), "vllm": ("vllm:",), "sglang": ("sglang:",)}
+_MODEL_LABEL = re.compile(r'(?:^|[{,])\s*model(?:_name)?="([^"]+)"')
+
+
+def box_model(text: str, engine: str) -> str | None:
+    """The model the engine names in its own metrics (vLLM/SGLang label
+    ``model_name`` on their counters, TensorFold ``model`` on
+    ``tensorfold:server_info``). Two different names, or none: None — no
+    evidence which model counted."""
+    prefixes = _ENGINE_PREFIX.get(engine, ())
+    names: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith(prefixes) or "{" not in line:
+            continue
+        labels = line[line.index("{"):line.find("}") + 1]
+        names.update(_MODEL_LABEL.findall(labels))
+    return names.pop() if len(names) == 1 else None
+
+
 def parse_box_counters(text: str, engine: str) -> dict[str, float | None]:
     """Prompt/cached/generated counter totals for ``engine``; None = not exposed."""
     names = _BOX_COUNTERS.get(engine, {})
@@ -157,9 +182,12 @@ async def book_counters(
     counters: dict[str, float | None],
     at: datetime,
     book_hours: bool = True,
+    model: str | None = None,
+    model_source: str | None = None,
 ) -> dict[str, int]:
     """Book the delta between ``counters`` and the last booked values into
-    the UTC hour of ``at`` and remember ``counters``. Idempotent.
+    the UTC hour of ``at`` under ``model`` (what the box served at ``at``,
+    None = no evidence) and remember ``counters``. Idempotent.
 
     ``book_hours=False`` (usage scope off): only an existing state moves
     forward, nothing is booked and no new box is recorded."""
@@ -198,11 +226,13 @@ async def book_counters(
                     RuntimeTokenHour.host_id == host_id,
                     RuntimeTokenHour.engine == engine,
                     RuntimeTokenHour.hour == hour,
+                    RuntimeTokenHour.model == model if model is not None else RuntimeTokenHour.model.is_(None),
                 )
             )
         ).first()
         if row is None:
-            row = RuntimeTokenHour(host_id=host_id, engine=engine, hour=hour,
+            row = RuntimeTokenHour(host_id=host_id, engine=engine, hour=hour, model=model,
+                                   model_source=model_source if model is not None else None,
                                    prompt_tokens=0, cached_tokens=0, generated_tokens=0)
             session.add(row)
         row.prompt_tokens += deltas["prompt"]
@@ -218,6 +248,8 @@ class _Seen:
     counters: dict[str, float | None]
     at: datetime
     booked: bool
+    model: str | None = None
+    model_source: str | None = None
 
 
 def _default_session_factory() -> AbstractAsyncContextManager[AsyncSession]:
@@ -242,7 +274,8 @@ class TokenLedger:
         self._last_booked: dict[tuple[uuid.UUID, str], datetime] = {}
 
     async def observe(
-        self, host_id: uuid.UUID, engine: str, counters: dict[str, float | None], now: datetime
+        self, host_id: uuid.UUID, engine: str, counters: dict[str, float | None], now: datetime,
+        *, model: str | None = None, model_source: str | None = None,
     ) -> None:
         if not self._interval or self._interval <= 0:
             return
@@ -258,7 +291,7 @@ class TokenLedger:
         )
         new_hour = prev is not None and _hour(prev.at) != _hour(now)
         if prev is not None and not prev.booked and (reset or new_hour):
-            await self._book(key, prev.counters, prev.at)
+            await self._book(key, prev.counters, prev.at, prev.model, prev.model_source)
 
         last = self._last_booked.get(key)
         due = (
@@ -268,18 +301,21 @@ class TokenLedger:
             or last is None
             or (now - last).total_seconds() >= self._interval
         )
-        self._seen[key] = _Seen(counters=dict(counters), at=now, booked=False)
+        self._seen[key] = _Seen(counters=dict(counters), at=now, booked=False,
+                                model=model, model_source=model_source)
         if due:
-            await self._book(key, counters, now)
+            await self._book(key, counters, now, model, model_source)
             self._seen[key].booked = True
 
-    async def _book(self, key: tuple[uuid.UUID, str], counters: dict, at: datetime) -> None:
+    async def _book(self, key: tuple[uuid.UUID, str], counters: dict, at: datetime,
+                    model: str | None = None, model_source: str | None = None) -> None:
         from app.services import usage_scope
 
         async with self._session_factory() as session:
             await book_counters(
                 session, host_id=key[0], engine=key[1], counters=counters, at=at,
                 book_hours=await usage_scope.machine_enabled(session),
+                model=model, model_source=model_source,
             )
         self._last_booked[key] = at
 

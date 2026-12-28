@@ -256,7 +256,7 @@ async def test_a_later_change_to_a_runtime_changes_nothing_in_the_past(session):
     before = await _overview(session, "machine")
     assert _source(before, "boxes")["local"]["tokens"] == 0
     assert before["days"][-1] == {"date": "2026-12-22", "cloud": {"tokens": 0, "list_usd": None},
-                                  "local": {"tokens": 1000, "list_usd": 0.0}}
+                                  "local": {"tokens": 1000, "list_usd": None}}  # stored 0: no list price
 
     rt = (await session.exec(select(Runtime).where(Runtime.slug == "rt-a"))).one()
     rt.model_identifier = "something-else"                  # id replaced in place
@@ -537,6 +537,91 @@ def _check_invariant(ov: dict, monday: date) -> None:
     services_source = _source(ov, "services")
     assert service_tokens == (services_source["cloud"]["tokens"] + services_source["local"]["tokens"]
                               if services_source else 0)
+
+
+# ── box traffic under its model, at its list price ───────────────────────
+
+
+def _box_hour(session, host_id, at, *, model=LOCAL_MODEL, source="engine", prompt=0, cached=0, generated=0):
+    session.add(RuntimeTokenHour(host_id=host_id, engine="vllm", hour=at, model=model, model_source=source,
+                                 prompt_tokens=prompt, cached_tokens=cached, generated_tokens=generated))
+
+
+def _price(session, pattern, *, inp=0.0, out=0.0, cache_read=0.0, since=datetime(2026, 1, 1, tzinfo=UTC)):
+    from app.models.model_usage import ModelPrice
+
+    session.add(ModelPrice(model_pattern=pattern, input_per_mtok=inp, output_per_mtok=out,
+                           cache_read_per_mtok=cache_read, valid_from=since, priority=50))
+
+
+async def test_box_traffic_has_its_model_and_its_list_price(session):
+    """Fresh, cached and written tokens each priced, the box minus every local
+    row on it per field; the rows keep their own cost."""
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3))
+    at = NOW - timedelta(hours=2)
+    _price(session, LOCAL_MODEL, inp=1.0, out=2.0, cache_read=0.1)
+    _box_hour(session, host, at, prompt=3_000_000, cached=2_000_000, generated=500_000)
+    session.add(_row(at + timedelta(minutes=5), model=LOCAL_MODEL, out=100_000, inp=400_000,
+                     cache_read=1_000_000, cost=0.3, box=host))
+    await session.commit()
+    ov = await _overview(session, "machine")
+    boxes = _source(ov, "boxes")
+    assert boxes["local"] == {"tokens": 400_000, "list_usd": pytest.approx(0.6 + 0.1 + 0.8)}
+    assert boxes["estimate"] is None
+    assert [(m["model"], m["where"], m["tokens"]) for m in ov["models"]] == [(LOCAL_MODEL, "local", 500_000)]
+    assert ov["models"][0]["list_usd"] == pytest.approx(1.8)
+    for scope in ("machine", "argyelan"):
+        _check_invariant(await _overview(session, scope), NOW.date() - timedelta(days=NOW.weekday()))
+
+
+async def test_a_box_hour_is_priced_at_the_price_valid_then(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3))
+    _price(session, LOCAL_MODEL, out=2.0)
+    _price(session, LOCAL_MODEL, out=4.0, since=NOW - timedelta(hours=1))
+    _box_hour(session, host, NOW - timedelta(hours=3), generated=1_000_000)
+    _box_hour(session, host, NOW, generated=1_000_000)
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["local"]["list_usd"] == pytest.approx(6.0)
+
+
+async def test_no_model_or_no_price_is_null_never_zero(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3))
+    _price(session, "zero-model")  # a stored 0 for a local model: no list price known
+    _box_hour(session, host, NOW - timedelta(hours=3), model=None, source=None, generated=1000)
+    _box_hour(session, host, NOW - timedelta(hours=2), model="zero-model", generated=200)
+    session.add(_row(NOW - timedelta(hours=5), model=LOCAL_MODEL, locality="local", cost=0.0, out=7))
+    await session.commit()
+    ov = await _overview(session, "machine")
+    boxes = _source(ov, "boxes")
+    assert boxes["local"] == {"tokens": 1200, "list_usd": None}
+    assert boxes["estimate"] == {"inferred_tokens": 0, "cache_guessed_tokens": 0, "unpriced_tokens": 1200}
+    by = {m["model"]: m for m in ov["models"]}
+    assert by["unknown"]["tokens"] == 1000 and by["unknown"]["list_usd"] is None
+    assert by["zero-model"]["list_usd"] is None
+    assert by[LOCAL_MODEL]["list_usd"] is None  # the chat row's stored 0
+    _check_invariant(ov, NOW.date() - timedelta(days=NOW.weekday()))
+
+
+async def test_an_hour_without_a_cache_counter_takes_the_weeks_ratio(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3))
+    _price(session, LOCAL_MODEL, inp=1.0, cache_read=0.1)
+    _box_hour(session, host, NOW - timedelta(hours=4), prompt=1_000_000, cached=900_000, generated=50)
+    _box_hour(session, host, NOW - timedelta(hours=2), prompt=1_000_000, cached=0, generated=100)
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["local"]["list_usd"] == pytest.approx(2 * (0.1 + 0.09))
+    assert boxes["estimate"] == {"inferred_tokens": 0, "cache_guessed_tokens": 100, "unpriced_tokens": 0}
+
+
+async def test_a_model_taken_from_the_chats_nearby_is_marked(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=3))
+    _price(session, LOCAL_MODEL, out=1.0)
+    _box_hour(session, host, NOW - timedelta(hours=2), source="near", generated=1000)
+    _box_hour(session, host, NOW - timedelta(hours=3), source="same_hour", generated=10)
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["local"]["list_usd"] == pytest.approx(1010 / 1e6)
+    assert boxes["estimate"] == {"inferred_tokens": 1010, "cache_guessed_tokens": 0, "unpriced_tokens": 0}
 
 
 # Around midnight and a week change in Zurich, on the autumn clock change
