@@ -1374,3 +1374,18 @@ def test_the_agent_said_nothing_ran_so_nothing_is_called_off(tmp_path, listing):
     assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
     assert sess._stop_to_tell() is None
     sess.close()
+
+
+def test_a_stop_over_a_hanging_opening_calls_nothing_off(tmp_path):
+    """`/new` on the process that serves hangs and Stop ends that process: the
+    conversation it had is done, and stays."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    opened = threading.Event()
+    opened.set()
+    sess._jobs_command, sess._stop_requested = "jobs", True
+    sess._hung = {"done": opened, "problem": None, "opening": True}
+    assert sess._settle_stop()["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()
