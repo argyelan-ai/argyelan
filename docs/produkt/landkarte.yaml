@@ -478,8 +478,12 @@ features:
       - "GET /api/v1/intelligence/insights"
       - "GET /api/v1/intelligence/reports"
       - "GET /api/v1/intelligence/config"
+      # The admin switch "count everything on this machine" (ADR-125); the
+      # page shows it with the rebuild of Insights.
+      - "GET /api/v1/intelligence/usage-scope"
+      - "PUT /api/v1/intelligence/usage-scope"
     status: active
-    source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table)"
+    source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table); ADR-125 (usage scope)"
     tables:
       # Cost rollups read model_usage_events (written by the token
       # harvester; the old cost_events table is only a historical archive,
