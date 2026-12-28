@@ -130,7 +130,7 @@ async def test_migration_0253_gives_each_box_hour_the_model_of_its_chats():
                     "output_tokens, cache_read_tokens, cache_write_tokens, ts, harvested_at, source_file, origin, "
                     "provider) VALUES ($1, 'h', $2, 's', $3, 1, $4, 0, 0, $5, now(), 'f', 'chat', 'mc-openai')",
                     uuid.uuid4(), model, f"c{i}", out, ts)
-            offsets = (0, 3, 10, 20, 30, 50)
+            offsets = (0, 3, 10, 20, 30, 33, 50)  # 33: 13 h from the nearest chat
             for k in offsets:
                 await db.execute("INSERT INTO runtime_token_hours (id, host_id, engine, hour, prompt_tokens, "
                                  "cached_tokens, generated_tokens, updated_at) VALUES ($1, $2, 'vllm', $3, 10, 0, "
@@ -140,7 +140,8 @@ async def test_migration_0253_gives_each_box_hour_the_model_of_its_chats():
             got = {int((r["hour"] - h0).total_seconds() // 3600): (r["model"], r["model_source"]) for r in await db.fetch(
                 "SELECT hour, model, model_source FROM runtime_token_hours")}
             assert got == {0: ("second", "same_hour"), 3: ("second", "near"), 10: ("second", "near"),
-                           20: ("one-box", "same_hour"), 30: ("one-box", "near"), 50: (None, None)}
+                           20: ("one-box", "same_hour"), 30: ("one-box", "near"), 33: (None, None),
+                           50: (None, None)}
 
             insert = ("INSERT INTO runtime_token_hours (id, host_id, engine, hour, model, prompt_tokens, cached_tokens, "
                       "generated_tokens, updated_at) VALUES ($1, $2, 'vllm', $3, $4, 1, 0, 100, now())")
