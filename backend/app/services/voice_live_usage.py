@@ -27,7 +27,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable
+from typing import Callable
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -241,34 +241,6 @@ async def record_usage(
     return UsageResult(
         call_cost_usd=row.cost_usd, today_usd=budget.spent_usd, budget_usd=budget.limit_usd, hang_up=hang_up
     )
-
-
-# ── summary for Insights ─────────────────────────────────────────────────
-
-
-async def summary(session: AsyncSession, now: datetime | None = None) -> dict[str, Any]:
-    now = now or utcnow()
-    today0 = day_start(now)
-    week0 = day_start(now, days_back=6)
-    rows = (await session.exec(select(VoiceLiveCall).where(col(VoiceLiveCall.started_at) >= week0))).all()
-
-    def bucket(since: datetime) -> dict[str, Any]:
-        picked = [r for r in rows if _aware(r.started_at) >= since]
-        talked = [r for r in picked if duration_s(r) > 0 or (r.cost_usd or 0) > 0]
-        secs = sum(duration_s(r) for r in talked)
-        cost = round(sum(float(r.cost_usd or 0) for r in talked), 4)
-        return {"calls": len(talked), "seconds": secs, "cost_usd": cost}
-
-    today = bucket(today0)
-    week = bucket(week0)
-    limit = float(settings.voice_live_daily_budget_usd or 0)
-    return {
-        "today": today,
-        "week": week,
-        "budget_usd": limit,
-        "budget_reached": limit > 0 and today["cost_usd"] >= limit,
-        "per_minute_usd": round(week["cost_usd"] / (week["seconds"] / 60), 4) if week["seconds"] >= 60 else None,
-    }
 
 
 # ── server-side hang-up (max length) ─────────────────────────────────────

@@ -243,36 +243,6 @@ async def test_boss_dir_lines_are_boss_even_without_mc_markers(session, home, tm
     assert rows["boss-x"].agent_id == boss_id
 
 
-async def test_cost_view_shows_operator_sessions_apart_from_boss(auth_client, session, make_agent):
-    boss = await make_agent("Boss", agent_runtime="host")
-    now = datetime.now(timezone.utc)
-
-    def row(harness, cost, agent_id=None):
-        return ModelUsageEvent(
-            id=uuid.uuid4(), harness=harness, agent_id=agent_id, model="m", session_id="s",
-            message_uuid=f"c-{uuid.uuid4()}", input_tokens=1, output_tokens=1,
-            cost_usd=cost, ts=now, source_file="/f.jsonl",
-        )
-
-    session.add_all([
-        row("host", 1.0, boss.id),
-        row(OPERATOR_SESSION_HARNESS, 7.0),
-        row(OPERATOR_SESSION_HARNESS, 3.0),
-        row("host", 0.5),  # boss line without an agent row
-    ])
-    await session.commit()
-
-    resp = await auth_client.get("/api/v1/intelligence/costs?days=30&include_sessions=true")
-    assert resp.status_code == 200
-    by_name = {r["agent_name"]: r for r in resp.json()["agents"]}
-    assert by_name["Boss"]["cost_usd"] == pytest.approx(1.0)
-    assert by_name["Operator sessions"]["cost_usd"] == pytest.approx(10.0)
-    assert by_name["Operator sessions"]["event_count"] == 2
-    assert by_name["Unattributed"]["cost_usd"] == pytest.approx(0.5)
-    assert by_name["Operator sessions"]["agent_id"] not in ("", by_name["Unattributed"]["agent_id"])
-    assert "Operator sessions" in {s["agent_name"] for s in resp.json()["sessions"]}
-
-
 async def test_usage_baseline_counts_operator_session_rows_as_operator(session, home):
     from app.services.usage_baseline import compute_weekly_baseline
 

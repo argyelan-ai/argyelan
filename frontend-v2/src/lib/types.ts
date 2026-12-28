@@ -1068,36 +1068,6 @@ export interface SystemMetrics {
 
 // ── Intelligence ──────────────────────────────────────────────────────────────
 
-export interface IntelligenceTaskDurations {
-  avg_minutes: number;
-  total: number;
-  outliers: { task_id: string; title: string; agent_id: string | null; minutes: number; agent?: string }[];
-  per_agent: Record<string, number>;
-}
-
-export interface IntelligenceAgentPerformance {
-  name: string;
-  agent_id: string;
-  done: number;
-  failed: number;
-  success_rate: number;
-  avg_minutes: number;
-}
-
-export interface IntelligenceFailurePatterns {
-  total: number;
-  patterns: Record<string, number>;
-  details: { title: string; agent: string; reason: string; pattern: string }[];
-}
-
-export interface IntelligenceAnomaly {
-  type: string;
-  description: string;
-  severity: "info" | "warning";
-  agent_name?: string;
-  agent_id?: string;
-}
-
 export interface IntelligenceConfig {
   enabled: boolean;
   interval_seconds: number;
@@ -1109,14 +1079,6 @@ export interface IntelligenceConfig {
   outlier_multiplier: number;
   success_rate_threshold: number;
   failure_count_threshold: number;
-}
-
-export interface IntelligenceInsights {
-  task_durations: IntelligenceTaskDurations;
-  agent_performance: IntelligenceAgentPerformance[];
-  failure_patterns: IntelligenceFailurePatterns;
-  anomalies: IntelligenceAnomaly[];
-  analyzed_at: string | null;
 }
 
 // ── OpenClaw Skills ───────────────────────────────────────────────────────────
@@ -1758,37 +1720,6 @@ export interface UsageAnalytics {
   total_tasks_completed: number;
 }
 
-// ── Cost Tracking ─────────────────────────────────────────────────────────────
-
-export interface CostAgentSummary {
-  agent_id: string;
-  agent_name: string;
-  tokens_in: number;
-  tokens_out: number;
-  cost_usd: number | null; // null = no price known
-  event_count: number;
-}
-
-export interface CostSessionSummary {
-  agent_id: string;
-  agent_name: string;
-  session_key: string;
-  tokens_in: number;
-  tokens_out: number;
-  cost_usd: number | null; // null = no price known
-  event_count: number;
-  last_event_at: string | null;
-}
-
-export interface CostOverview {
-  period_days: number;
-  total_tokens_in: number;
-  total_tokens_out: number;
-  total_cost_usd: number;
-  agents: CostAgentSummary[];
-  sessions?: CostSessionSummary[];
-}
-
 // ── Model Prices (Settings → Kosten) ─────────────────────────────────────────
 
 export interface ModelPrice {
@@ -1833,35 +1764,6 @@ export interface UnmatchedModel {
   event_count: number;
   total_input_tokens: number;
   total_output_tokens: number;
-}
-
-// ── Cost Aggregation (Insights → Kosten-Tab) ──────────────────────────────────
-
-export interface CostByModel {
-  model: string;
-  harness_list: string[];
-  event_count: number;
-  input_tokens: number;
-  output_tokens: number;
-  cache_read_tokens: number;
-  cache_write_tokens: number;
-  cost_usd: number | null; // null = no price known
-}
-
-export interface CostTimeseries {
-  date: string; // "YYYY-MM-DD"
-  tokens_in: number;
-  tokens_out: number;
-  cost_usd: number;
-}
-
-export interface CostByTask {
-  task_id: string;
-  task_title: string;
-  event_count: number;
-  input_tokens: number;
-  output_tokens: number;
-  cost_usd: number | null; // null = no price known
 }
 
 // ── Runtimes ──────────────────────────────────────────────────────────────────

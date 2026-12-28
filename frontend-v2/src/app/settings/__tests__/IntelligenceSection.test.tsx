@@ -144,6 +144,13 @@ describe("IntelligenceSection (Settings)", () => {
     vi.spyOn(api.aiProviders, "getSettings").mockResolvedValue(AI_SETTINGS);
   });
 
+  it("shows what is counted at once, before the service config has loaded", async () => {
+    vi.spyOn(api.intelligence, "config").mockReturnValue(new Promise(() => {}));
+    vi.spyOn(api.intelligence, "usageScope").mockResolvedValue({ machine: false, readers: [] });
+    renderPage();
+    expect(await screen.findByRole("switch")).toHaveAttribute("aria-checked", "false");
+  });
+
   it("shows the effective insights LLM read-only instead of a second model field", async () => {
     renderPage();
 

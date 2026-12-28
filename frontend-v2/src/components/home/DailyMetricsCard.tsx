@@ -10,6 +10,8 @@
  *   cards idle     reviews at the    double dispatch  manual     week 39 · list price
  *   over 4 h       lead              / healer         changes    4.9 % local
  *
+ * The week is the running week of Insights: same number, same way to write it.
+ *
  * One status colour only: idle cards turn warning when there are any.
  * Renders nothing while the numbers are loading or unavailable.
  */
@@ -20,14 +22,16 @@ import { useQuery } from "@tanstack/react-query";
 import { Activity, ChevronRight } from "lucide-react";
 import { api } from "@/lib/api";
 import { C, STATUS_TEXT } from "@/lib/colors";
-import { formatShare, formatUsd, usageWeekOf, weekNumber, type DailyMetrics } from "@/lib/usage";
+import { browserTimeZone, formatMoney, formatPercent } from "@/lib/insights";
+import { usageWeekOf, weekNumber, type DailyMetrics } from "@/lib/usage";
 
 export const DAILY_METRICS_KEY = ["system", "dailyMetrics"] as const;
 
 export function DailyMetricsCard() {
+  const tz = browserTimeZone();
   const q = useQuery<DailyMetrics>({
-    queryKey: DAILY_METRICS_KEY,
-    queryFn: () => api.system.dailyMetrics(),
+    queryKey: [...DAILY_METRICS_KEY, tz],
+    queryFn: () => api.system.dailyMetrics(tz),
     retry: false,
     refetchInterval: 5 * 60_000,
   });
@@ -45,6 +49,7 @@ interface Stat {
 
 export function DailyMetricsCardView({ data }: { data: DailyMetrics }) {
   const t = useTranslations("home.metrics");
+  const tp = useTranslations("insights");
   const locale = useLocale();
   const usage = usageWeekOf(data);
   const stale = data.stale_cards.length;
@@ -56,12 +61,11 @@ export function DailyMetricsCardView({ data }: { data: DailyMetrics }) {
     { key: "hand", value: String(data.hand_status_changes_24h), label: t("hand") },
   ];
   if (usage) {
-    const share = formatShare(usage.local_output_share, locale);
     stats.push({
       key: "week",
-      value: formatUsd(usage.cost_usd, locale),
+      value: usage.list_usd === null ? tp("noPrice") : formatMoney(usage.list_usd, locale),
       label: t("week", { week: weekNumber(usage.week) }),
-      sub: share ? t("local", { share }) : null,
+      sub: usage.local_share === null ? null : t("local", { share: formatPercent(usage.local_share, locale) }),
     });
   }
 

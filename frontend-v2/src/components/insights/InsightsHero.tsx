@@ -1,142 +1,144 @@
 "use client";
 
 /**
- * Insights → hero: the one answer at the top of the page — what this week's
- * AI work cost so far (list-price equivalent) and how much of it ran locally
- * (ADR-086: local first). Cost is compared with the same weekdays of last
- * week; the line shows the finished weeks only. The page's switch (All ·
- * Cloud · Local) picks which cost: cloud = cost − the local part; local is
- * the API list price of the local rows (calls straight to a box's API have
- * no price).
+ * Insights → the head: what this week's AI work is worth and how much of it
+ * the own boxes did. Numbers with a word or two; every explanation stands in
+ * the sheet behind the "i" (UsageInfo).
  *
- *   $1,339                                  ╱╲_╱‾╲__●
- *   This week so far · list-price equivalent — flat-rate plans …
- *   28 % less than the same days last week
+ *   This week (i)
+ *   $3,962  list price             26 %  on your own boxes        $24
+ *   5× last week                   ▁▂▂▃▄▄▁▁▂▂▃▄
+ *   $0.29  paid
  *
- *   12 %  ran locally
- *   ▓▓▓░░░░░░░░░░░░░░░░░░░
- *   Share of output tokens · last week 5 %
+ * List price and paid money are never added up. On Local the tokens lead and
+ * the price stands small beside them.
  */
 
+import type { ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { C } from "@/lib/colors";
-import { formatShare, formatUsd, type UsageByWeek } from "@/lib/usage";
-import { costOf, fullWeeks, weekSoFar, type HeatMetric, type UsageByDay } from "@/lib/insights";
+import { C, alpha } from "@/lib/colors";
+import { weekNumber } from "@/lib/usage";
+import { formatMoney, formatPercent, formatTokens, hasUsage, localShare, pick, weekSoFar, type HeatMetric, type OverviewWeek, type UsageOverview } from "@/lib/insights";
 
-const COST_HINT: Record<HeatMetric, string> = { all: "costHint", cloud: "costHintCloud", local: "costHintLocal" };
-
-export function InsightsHero({
-  days,
-  weeks,
-  metric = "all",
-}: {
-  days: UsageByDay;
-  weeks: UsageByWeek;
-  metric?: HeatMetric;
-}) {
+export function InsightsHero({ data, metric, info }: { data: UsageOverview; metric: HeatMetric; info: ReactNode }) {
   const t = useTranslations("insights.hero");
+  const tp = useTranslations("insights");
   const locale = useLocale();
-  const now = weekSoFar(days.days, metric);
-  const finished = fullWeeks(weeks.weeks);
-  const current = weeks.weeks[weeks.weeks.length - 1];
-  const previous = weeks.weeks[weeks.weeks.length - 2];
-  const share = current?.totals.local_output_share ?? null;
-  const previousShare = formatShare(previous?.totals.local_output_share, locale);
-  const hasUsage = days.days.some((d) => d.events > 0) || weeks.weeks.some((w) => w.totals.events > 0);
-
-  if (!hasUsage) {
-    return (
-      <section data-region="hero" className="mt-6">
-        <p className="text-sm" style={{ color: C.textSecondary }}>{t("empty")}</p>
-      </section>
-    );
-  }
-
-  const change = now.change;
-  let changeText: string | null = null;
-  if (change !== null) {
-    const pct = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(Math.abs(change));
-    changeText = Math.abs(change) < 0.005 ? t("same") : change < 0 ? t("down", { pct }) : t("up", { pct });
-  }
+  const { now, before } = weekSoFar(data.days, data.complete_since);
+  const slice = pick(now, metric);
+  const share = localShare(now);
+  // Weeks before counting was complete would show a share of something else.
+  const weeks = data.weeks.filter((w) => !data.complete_since || w.week_start >= data.complete_since);
+  const localUsd = now.local.list_usd;
+  const localPrice =
+    now.local.tokens > 0 ? (
+      <span
+        className="ml-auto text-sm tabular-nums"
+        style={{ color: C.textMuted }}
+        aria-label={localUsd === null ? undefined : t("localPriceAria", { usd: formatMoney(localUsd, locale) })}
+      >
+        {localUsd === null ? tp("noPrice") : formatMoney(localUsd, locale)}
+      </span>
+    ) : null;
 
   return (
-    <section
-      data-region="hero"
-      className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-16 lg:items-end"
-    >
-      <div>
-        <div className="flex items-end justify-between gap-4">
-          <p
-            className="display text-2xl font-medium tabular-nums"
-            style={{ color: C.textPrimary }}
-            data-testid="hero-cost"
-          >
-            {formatUsd(now.cost, locale)}
-          </p>
-          <Sparkline values={finished.map((w) => costOf(w.totals, metric))} label={t("trendAria", { count: finished.length })} />
-        </div>
-        <p className="mt-2 text-xs" style={{ color: C.textMuted }}>{t(COST_HINT[metric])}</p>
-        {changeText && (
-          <p className="mt-1 text-xs" style={{ color: C.textSecondary }} data-testid="hero-change">
-            {changeText}
-          </p>
+    <section data-region="hero" aria-labelledby="hero-heading">
+      <div className="flex items-center">
+        <h2 id="hero-heading" className="text-sm" style={{ color: C.textMuted }}>{t("week")}</h2>
+        {info}
+      </div>
+      <div className="mt-1 grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-8 lg:grid-rows-[auto_1fr]">
+        {metric === "local" ? (
+          <div data-testid="hero-local">
+            <Fact value={formatTokens(now.local.tokens, locale)} word={t("tokens")} loud end={localPrice} />
+            {share !== null && <Below>{t("share", { share: formatPercent(share, locale) })}</Below>}
+          </div>
+        ) : (
+          <div data-testid="hero-list">
+            {!hasUsage(slice) ? (
+              <Fact value={tp("sources.empty")} word={null} loud />
+            ) : (
+              <Fact value={slice.list_usd === null ? tp("noPrice") : formatMoney(slice.list_usd, locale)} word={slice.list_usd === null ? null : t("list")} loud />
+            )}
+            <Change now={slice.list_usd} before={before && pick(before, metric).list_usd} />
+          </div>
+        )}
+
+        {metric === "cloud" ? (
+          <div data-testid="hero-cloud">
+            <Fact value={formatTokens(now.cloud.tokens, locale)} word={t("tokens")} />
+            {share !== null && <Below>{t("share", { share: formatPercent(1 - share, locale) })}</Below>}
+          </div>
+        ) : (
+          <div className="lg:row-span-2" data-testid="hero-share">
+            {metric === "all" && share !== null && <Fact value={formatPercent(share, locale)} word={t("local")} end={localPrice} />}
+            <WeekBars weeks={weeks} />
+          </div>
+        )}
+
+        {/* Own boxes send no bill, so there is nothing to say on Local. */}
+        {metric !== "local" && data.paid_week_usd !== null && (
+          <div data-testid="hero-paid">
+            <Fact value={formatMoney(data.paid_week_usd, locale)} word={t("paid")} />
+          </div>
         )}
       </div>
-
-      {/* On Cloud or Local the share is 0 % or 100 % by definition. */}
-      {metric === "all" && share !== null && (
-        <div data-testid="hero-local">
-          <p className="flex items-baseline gap-2">
-            <span className="display text-xl font-medium tabular-nums" style={{ color: C.textPrimary }}>
-              {formatShare(share, locale)}
-            </span>
-            <span className="text-xs" style={{ color: C.textSecondary }}>{t("local")}</span>
-          </p>
-          <div
-            className="mt-2 h-2 rounded-full overflow-hidden"
-            style={{ background: C.borderActive }}
-            role="meter"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(share * 100)}
-            aria-label={t("local")}
-          >
-            <div className="h-full rounded-full" style={{ width: `${Math.min(100, share * 100)}%`, background: C.accent }} />
-          </div>
-          <p className="mt-2 text-xs" style={{ color: C.textMuted }}>
-            {previousShare ? t("localHint", { share: previousShare }) : t("localHintFirst")}
-          </p>
-        </div>
-      )}
     </section>
   );
 }
 
-/** A quiet line over the finished weeks, the last one marked. Plain SVG. */
-function Sparkline({ values, label }: { values: number[]; label: string }) {
-  if (values.length < 2) return null;
-  const w = 120;
-  const h = 40;
-  const max = Math.max(...values) || 1;
-  const pts = values.map((v, i) => [(i / (values.length - 1)) * (w - 4) + 2, h - 3 - (v / max) * (h - 6)] as const);
-  const [lx, ly] = pts[pts.length - 1];
+function Fact({ value, word, loud = false, end = null }: { value: string; word: string | null; loud?: boolean; end?: ReactNode }) {
   return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      className="w-32 h-10 shrink-0"
-      role="img"
-      aria-label={label}
-      data-testid="hero-sparkline"
-    >
-      <polyline
-        fill="none"
-        stroke={C.textMuted}
-        strokeWidth={1.5}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        points={pts.map(([x, y]) => `${x},${y}`).join(" ")}
-      />
-      <circle cx={lx} cy={ly} r={2.5} fill={C.accent} />
-    </svg>
+    <p className="flex items-baseline gap-x-2">
+      <span className={`display font-medium tabular-nums ${loud ? "text-2xl" : "text-xl"}`} style={{ color: C.textPrimary }}>
+        {value}
+      </span>
+      {word && <span className="text-sm" style={{ color: C.textSecondary }}>{word}</span>}
+      {end}
+    </p>
+  );
+}
+
+function Below({ children, testId }: { children: ReactNode; testId?: string }) {
+  return <p className="mt-1 text-sm tabular-nums" style={{ color: C.textMuted }} data-testid={testId}>{children}</p>;
+}
+
+/** Against the same weekdays of last week; nothing when one side is unknown. */
+function Change({ now, before }: { now: number | null; before: number | null }) {
+  const t = useTranslations("insights.hero");
+  const locale = useLocale();
+  if (now === null || before === null || before <= 0) return null;
+  const change = now / before - 1;
+  const pct = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(Math.abs(change));
+  const text =
+    Math.abs(change) < 0.005 ? t("same") : change < 0 ? t("down", { pct }) : change >= 1 ? t("times", { times: Math.round(change + 1) }) : t("up", { pct });
+  return <Below testId="hero-change">{text}</Below>;
+}
+
+/** The direction (local first, ADR-086): one bar per week, this week bright. */
+function WeekBars({ weeks }: { weeks: OverviewWeek[] }) {
+  const t = useTranslations("insights.hero");
+  const locale = useLocale();
+  if (weeks.length < 2) return null;
+  const shares = weeks.map((w) => localShare(w));
+  const max = Math.max(0.05, ...shares.map((s) => s ?? 0));
+  const label = (w: OverviewWeek) => t("weekNo", { week: weekNumber(w.week) });
+  return (
+    <div className="mt-4">
+      <ol className="flex items-end gap-1 h-16" style={{ borderBottom: `1px solid ${C.border}` }} aria-label={t("weeksAria")} data-testid="hero-weeks">
+        {weeks.map((w, i) => (
+          <li key={w.week} className="flex-1 h-full flex flex-col justify-end" aria-label={`${label(w)}: ${formatPercent(shares[i] ?? 0, locale)}`} title={`${label(w)}: ${formatPercent(shares[i] ?? 0, locale)}`}>
+            <span
+              className="block rounded-t-sm"
+              style={{ height: `${Math.max(3, ((shares[i] ?? 0) / max) * 100)}%`, background: i === weeks.length - 1 ? C.accent : alpha(C.accent, 0.42) }}
+            />
+          </li>
+        ))}
+      </ol>
+      <div className="mt-1 flex justify-between text-xs tabular-nums" style={{ color: C.textMuted }} aria-hidden>
+        <span>{label(weeks[0])}</span>
+        <span>{label(weeks[weeks.length - 1])}</span>
+      </div>
+    </div>
   );
 }

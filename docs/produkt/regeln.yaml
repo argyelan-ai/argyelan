@@ -535,10 +535,10 @@ rules:
     checked: 2026-12-28
 
   - id: R-usage-overview-one-answer
-    says: "The Insights page reads one answer (GET /api/v1/intelligence/overview): tokens are written (output) tokens everywhere; list_usd is null when no row has a price and is never added to paid money; paid money and the services set up (voice, dictation, Ollama Cloud) only for an admin; scope machine (terminal rows and the boxes) only for an admin while the usage-scope switch is on, every other account gets argyelan (origin chat and service). The box a row ran on is stored on the row when booked (box_host_id) and is the only thing the box calculation reads; boxes are the box counter minus those rows, per hour, never below 0, an hour's own shortfall used once (back, then forward). Sources (services included) = days of this week = models, cloud and local, tokens and list price; one spelling per model; rows dated in the future in no day. measured_at moves on every successful reading, also an empty one; stale after three of the source's own passes (the median of its last three intervals), never without a known rhythm, never before the first due pass after switching on, never for a box switched off on purpose. No title, folder, session id or source file in the answer."
+    says: "The Insights page reads one answer (GET /api/v1/intelligence/overview): tokens are written (output) tokens everywhere; list_usd is null when no row has a price and is never added to paid money; paid money and the services set up (voice, dictation, Ollama Cloud) only for an admin; scope machine (terminal rows and the boxes) only for an admin while the usage-scope switch is on, every other account gets argyelan (origin chat and service). The box a row ran on is stored on the row when booked (box_host_id) and is the only thing the box calculation reads; boxes are the box counter minus those rows, per hour, never below 0, an hour's own shortfall used once (back, then forward). Sources (services included) = days of this week = models, cloud and local, tokens and list price; one spelling per model; rows dated in the future in no day. measured_at moves on every successful reading, also an empty one; stale after three of the source's own passes (the median of its last three intervals), never without a known rhythm, never before the first due pass after switching on, never for a box switched off on purpose. No title, folder, session id or source file in the answer. It is the only answer under /api/v1/intelligence/ a member may read; Home's card and the daily digest take their week from it, in the reader's scope."
     source: "docs/decisions/126-insights-overview-one-answer.md"
     owner: backend/app/services/usage_overview.py
-    applies_to: ["backend/app/services/usage_overview.py", "backend/app/services/usage_scope.py", "backend/app/services/token_harvester.py", "backend/app/services/runtime_token_ledger.py", "backend/app/routers/system.py", "backend/app/models/usage_read.py"]
+    applies_to: ["backend/app/services/usage_overview.py", "backend/app/services/daily_metrics_digest.py", "backend/app/services/usage_scope.py", "backend/app/services/token_harvester.py", "backend/app/services/runtime_token_ledger.py", "backend/app/routers/system.py", "backend/app/models/usage_read.py"]
     enforced_by:
       - {test: "backend/tests/test_usage_overview.py::test_sources_days_and_models_add_up"}
       - {test: "backend/tests/test_usage_overview.py::test_only_an_admin_sees_the_machine"}
@@ -574,6 +574,9 @@ rules:
       - {test: "backend/tests/test_runtime_token_ledger.py::test_the_pulse_hands_the_model_to_the_ledger"}
       - {test: "backend/tests/test_usage_overview_postgres.py::test_migration_0253_gives_each_box_hour_the_model_of_its_chats"}
       - {test: "backend/tests/test_usage_overview.py::test_the_answer_names_no_title_folder_session_or_file"}
+      - {test: "backend/tests/test_usage_overview.py::test_no_other_usage_answer_is_open_to_a_member"}
+      - {test: "backend/tests/test_usage_overview.py::test_home_and_insights_show_the_same_week_to_every_account"}
+      - {test: "backend/tests/test_insights_page_contract.py::test_the_page_s_requests_get_the_recorded_answers"}
     status: active
     checked: 2026-12-28
 

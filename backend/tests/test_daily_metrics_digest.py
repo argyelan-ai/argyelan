@@ -460,17 +460,17 @@ def test_format_digest_shows_token_week():
     metrics = {
         "usage_week": {
             "week": "2026-W39",
-            "total_tokens": 1_863_200_000,
-            "output_tokens": 4_700_000,
-            "local_share": 0.0623,
-            "local_output_share": 0.0817,
-            "cost_usd": 851.81,
+            "tokens": 4_700_000,
+            "list_usd": 851.81,
+            "local_share": 0.0817,
         },
     }
 
     lines = format_digest(metrics).splitlines()
 
-    assert "M5: Tokens 2026-W39 bisher 1863.2 M (Output 4.7 M), lokal 6.2 % (Output 8.2 %), Listenpreis 852 USD" in lines
+    assert "M5: Tokens 2026-W39 bisher 4.7 M, lokal 8.2 %, Listenpreis 852 USD" in lines  # lang-de-ok
+    metrics["usage_week"]["list_usd"] = None
+    assert "M5: Tokens 2026-W39 bisher 4.7 M, lokal 8.2 %, kein Listenpreis" in format_digest(metrics).splitlines()  # lang-de-ok
 
 
 def test_format_digest_token_week_without_data():
@@ -498,10 +498,30 @@ async def test_compute_daily_metrics_includes_token_week(session, monkeypatch):
 
     metrics = await compute_daily_metrics(session, now=now)
 
-    assert metrics["usage_week"]["week"] == "2026-W39"
-    assert metrics["usage_week"]["total_tokens"] == 10
-    assert metrics["usage_week"]["output_tokens"] == 3
-    assert metrics["usage_week"]["cost_usd"] == pytest.approx(0.5)
+    assert metrics["usage_week"] == {"week": "2026-W39", "tokens": 3, "list_usd": pytest.approx(0.5), "local_share": 0.0}
+
+
+@pytest.mark.asyncio
+async def test_token_week_ends_in_the_readers_zone(session):
+    """Monday 02:00 UTC is still Sunday evening in New York: another week."""
+    from datetime import datetime, timezone
+    import uuid as _uuid
+
+    from app.models.model_usage import ModelUsageEvent
+    from app.services.daily_metrics_digest import compute_daily_metrics
+
+    session.add(ModelUsageEvent(
+        id=_uuid.uuid4(), harness="host", model="claude-opus-5", session_id="s",
+        message_uuid=f"z-{_uuid.uuid4()}", input_tokens=7, output_tokens=3,
+        cache_read_tokens=0, cache_write_tokens=0, cost_usd=0.5,
+        ts=datetime(2026, 12, 21, 2, 0, tzinfo=timezone.utc), source_file="/x.jsonl",
+    ))
+    await session.commit()
+
+    now = datetime(2026, 12, 21, 3, 0, tzinfo=timezone.utc)
+    weeks = {tz: (await compute_daily_metrics(session, now=now, tz=tz))["usage_week"]["week"]
+             for tz in ("America/New_York", "Europe/Berlin")}
+    assert weeks == {"America/New_York": "2026-W51", "Europe/Berlin": "2026-W52"}
 
 
 @pytest.mark.asyncio
@@ -543,8 +563,8 @@ async def test_daily_metrics_endpoint_serves_the_digest_numbers(auth_client, ses
     body = resp.json()
     assert body["stale_cards"] == []
     assert body["reviews_total_24h"] == 0
-    assert body["usage_week"]["total_tokens"] == 9
-    assert body["usage_week"]["cost_usd"] == pytest.approx(0.25)
+    assert body["usage_week"]["tokens"] == 4
+    assert body["usage_week"]["list_usd"] == pytest.approx(0.25)
     assert "computed_at" in body
 
 

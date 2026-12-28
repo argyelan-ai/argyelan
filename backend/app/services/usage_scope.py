@@ -67,6 +67,12 @@ async def machine_enabled(session: AsyncSession) -> bool:
     return row is not None and (row.value or "").strip().lower() == "true"
 
 
+async def scope_for(session: AsyncSession, *, admin: bool) -> str:
+    """What an account may see: ``machine`` only for an admin while the
+    switch is on, else ``argyelan`` (ADR-126). The one place that decides it."""
+    return "machine" if admin and await machine_enabled(session) else "argyelan"
+
+
 async def set_machine(session: AsyncSession, enabled: bool) -> bool:
     from datetime import timezone
 

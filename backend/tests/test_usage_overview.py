@@ -1301,10 +1301,63 @@ async def test_the_endpoint_answers_the_whole_shape(auth_client):
         assert set(s) == {"id", "cloud", "local", "measured_at", "stale"}
 
 
-async def test_the_endpoint_refuses_an_unknown_zone_and_needs_a_login(client, auth_client):
-    assert (await auth_client.get("/api/v1/intelligence/overview?tz=Mars/Olympus")).status_code == 422
+async def test_an_unknown_zone_counts_in_the_servers_and_a_login_is_needed(client, auth_client, monkeypatch):
+    """A browser can name a zone nobody knows ("Etc/Unknown"): the answer then
+    counts in the server's own zone and names it, the page is never dead."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "usage_timezone", "America/New_York")
+    for path in ("intelligence/overview", "system/daily-metrics"):
+        for unknown in ("Etc/Unknown", "Mars/Olympus", "../x"):
+            assert (await auth_client.get(f"/api/v1/{path}", params={"tz": unknown})).status_code == 200
+    ov = (await auth_client.get("/api/v1/intelligence/overview?tz=Etc/Unknown")).json()
+    assert ov["tz"] == "America/New_York"
     client.headers.pop("Authorization", None)
     assert (await client.get("/api/v1/intelligence/overview")).status_code in (401, 403)
+
+
+async def test_no_other_usage_answer_is_open_to_a_member(client):
+    """The page's answer is the only one under /intelligence a member may read
+    (its numbers follow the account); everything else there is for admins."""
+    from app.main import app
+
+    await _login_as(client, "viewer")
+    routes = {(m, r.path) for r in app.routes if getattr(r, "path", "").startswith("/api/v1/intelligence/")
+              for m in r.methods if m != "HEAD"}
+    open_to_a_member = {(m, p) for m, p in routes if (await client.request(m, p)).status_code != 403}
+    assert open_to_a_member == {("GET", "/api/v1/intelligence/overview")}
+
+
+@pytest.mark.parametrize("role", ["viewer", "operator", "admin"])
+@pytest.mark.parametrize("on", [True, False])
+async def test_home_and_insights_show_the_same_week_to_every_account(client, role, on):
+    """The card on Home reads the overview's own week, in the scope the
+    account may see: no other sum, and never the operator's terminal."""
+    from sqlmodel.ext.asyncio.session import AsyncSession
+
+    from tests.conftest import test_engine
+
+    now = datetime.now(UTC)
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        s.add_all([_row(now - timedelta(seconds=5), origin="terminal", out=987_654, cost=4321.5),
+                   _row(now - timedelta(seconds=5), origin="chat", out=1_000, cost=0.5),
+                   _row(now - timedelta(seconds=5), origin="chat", out=3_000, cost=None, locality="local")])
+        await s.commit()
+    await _switch(on)
+    await _login_as(client, role)
+    zone = "tz=America/New_York"
+    resp = await client.get(f"/api/v1/system/daily-metrics?{zone}")
+    week = resp.json()["usage_week"]
+    ov = (await client.get(f"/api/v1/intelligence/overview?{zone}")).json()["weeks"][-1]
+    assert week == {
+        "week": ov["week"],
+        "tokens": ov["cloud"]["tokens"] + ov["local"]["tokens"],
+        "list_usd": _add_known(ov["cloud"]["list_usd"], ov["local"]["list_usd"]),
+        "local_share": ov["local"]["tokens"] / (ov["cloud"]["tokens"] + ov["local"]["tokens"]),
+    }
+    assert week["tokens"] == (991_654 if role == "admin" and on else 4_000)
+    if not (role == "admin" and on):
+        assert "4321" not in resp.text and "987654" not in resp.text
 
 
 async def _seed_money() -> None:

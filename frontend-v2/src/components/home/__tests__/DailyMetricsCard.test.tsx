@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api } from "@/lib/api";
 import { STATUS_TEXT } from "@/lib/colors";
+import { browserTimeZone } from "@/lib/insights";
 import { mkDaily } from "@/lib/__tests__/usageFixtures";
 import { DailyMetricsCard, DailyMetricsCardView } from "../DailyMetricsCard";
 
@@ -37,6 +38,15 @@ describe("DailyMetricsCardView", () => {
     expect(within(metric("stale")).getByText("0")).not.toHaveStyle({ color: STATUS_TEXT.warning });
   });
 
+  it("writes the week like Insights does, a missing price as a word", () => {
+    const { unmount } = wrap(<DailyMetricsCardView data={mkDaily({ usage_week: { week: "2026-W40", tokens: 5, list_usd: 24.21, local_share: 0.049 } })} />);
+    expect(within(metric("week")).getByText("$24")).toBeInTheDocument();
+    expect(within(metric("week")).getByText("4.9% local")).toBeInTheDocument();
+    unmount();
+    wrap(<DailyMetricsCardView data={mkDaily({ usage_week: { week: "2026-W40", tokens: 5, list_usd: null, local_share: 1 } })} />);
+    expect(within(metric("week")).getByText("no price")).toBeInTheDocument();
+  });
+
   it("leaves the week out when there is no usage or the query failed", () => {
     const { unmount } = wrap(<DailyMetricsCardView data={mkDaily({ usage_week: null })} />);
     expect(screen.queryByTestId("daily-metric-week")).toBeNull();
@@ -53,7 +63,7 @@ describe("DailyMetricsCard", () => {
     const spy = vi.spyOn(api.system, "dailyMetrics").mockResolvedValue(mkDaily());
     wrap(<DailyMetricsCard />);
     expect(await screen.findByTestId("daily-metrics-card")).toBeInTheDocument();
-    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls).toEqual([[browserTimeZone()]]);
   });
 
   it("renders nothing when the numbers are unavailable", async () => {

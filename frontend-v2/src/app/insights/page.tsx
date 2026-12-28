@@ -1,37 +1,34 @@
 "use client";
 
 /**
- * Insights — one page that answers five questions in this order:
- *   1. What did my AI work cost this week, and how much ran locally?  (hero)
- *   2. When was there work?                                            (heatmap)
- *   3. Where does the usage come from?                                 (sources)
- *   4. Is the local share going the right way?                         (trend)
- *      How much ran on the local boxes, and how much of it bypassed MC?  (box)
- *      What did the live voice cost, today and this week?               (voice)
- *   5. What got done?                                                  (done)
- * The switch All · Cloud · Local in the title row moves the hero's cost, the
- * heatmap with its day row and the source split together. Everything the old tabs showed lives folded away in
- * "Details".
+ * Insights — what the AI work is worth, and how much of it the own boxes did.
+ * Four blocks: this week (InsightsHero), when (UsageHeatmap), where from
+ * (UsageSources) and which models (UsageModels). One answer from the backend
+ * feeds all of them, so no two numbers on the page can disagree. The switch
+ * All · Cloud · Local moves everything together. Numbers and shapes carry the
+ * page; what they mean and what is missing stands in one sheet (UsageInfo).
  * Days and weeks are counted in the browser's time zone.
  */
 
 import { useState } from "react";
-import { useTranslations } from "next-intl";
+import Link from "next/link";
+import { useLocale, useTranslations } from "next-intl";
 import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle } from "lucide-react";
 import AppShell from "@/components/layout/AppShell";
 import { PAGE_WIDE } from "@/components/layout/AppShellWidth";
 import { api } from "@/lib/api";
-import { C } from "@/lib/colors";
-import { browserTimeZone, type HeatMetric } from "@/lib/insights";
+import { NEW_CHAT_HREF } from "@/lib/chatLinks";
+import { C, STATUS_TEXT } from "@/lib/colors";
+import { browserTimeZone, hasUsage, type HeatMetric, type UsageOverview } from "@/lib/insights";
+import { useAppStore } from "@/lib/store";
 import { MetricSwitch } from "@/components/insights/MetricSwitch";
 import { InsightsHero } from "@/components/insights/InsightsHero";
 import { UsageHeatmap } from "@/components/insights/UsageHeatmap";
-import { SourceSplit } from "@/components/insights/SourceSplit";
-import { LocalShareTrend } from "@/components/insights/LocalShareTrend";
-import { BoxTokens } from "@/components/insights/BoxTokens";
-import { VoiceUsage } from "@/components/insights/VoiceUsage";
-import { DoneSummary } from "@/components/insights/DoneSummary";
-import { InsightsDetails } from "@/components/insights/InsightsDetails";
+import { UsageModels } from "@/components/insights/UsageModels";
+import { UsageInfo } from "@/components/insights/UsageInfo";
+import { UsageSources } from "@/components/insights/UsageSources";
+import { measuredDate } from "@/components/insights/words";
 
 const DAYS = 371; // 53 weeks: the desktop grid shows 52 plus the running one
 const WEEKS = 12;
@@ -39,102 +36,137 @@ const WEEKS = 12;
 export default function InsightsPage() {
   const t = useTranslations("insights");
   const tz = browserTimeZone();
+  const isAdmin = useAppStore((s) => s.currentUser?.role === "admin");
   const [metric, setMetric] = useState<HeatMetric>("all");
-
-  const byDay = useQuery({
-    queryKey: ["intelligence", "byDay", DAYS, tz],
-    queryFn: () => api.intelligence.byDay(DAYS, tz),
+  const overview = useQuery({
+    queryKey: ["intelligence", "overview", DAYS, WEEKS, tz],
+    queryFn: () => api.intelligence.overview(DAYS, WEEKS, tz),
     refetchInterval: 5 * 60_000,
   });
-  const byWeek = useQuery({
-    queryKey: ["intelligence", "byWeek", WEEKS, tz],
-    queryFn: () => api.intelligence.byWeek(WEEKS, tz),
-    refetchInterval: 5 * 60_000,
-  });
-  const insights = useQuery({
-    queryKey: ["intelligence-insights"],
-    queryFn: () => api.intelligence.insights(),
-    refetchInterval: 60_000,
-  });
-  // Analysis window is a backend config (analysis_window_days).
-  const config = useQuery({
-    queryKey: ["intelligence-config"],
-    queryFn: () => api.intelligence.config(),
-    staleTime: 5 * 60_000,
-  });
-  // 404 `heads_disabled` while the launcher is off → no heads row.
-  const heads = useQuery({
-    queryKey: ["heads", "list", "insights"],
-    queryFn: () => api.heads.list(),
-    retry: false,
-    refetchInterval: 60_000,
-  });
+  const data = overview.data;
+  const failed = !data && overview.isError;
+  const empty = data !== undefined && isEmpty(data);
 
-  const failed = byDay.isError || byWeek.isError;
-  const ready = byDay.data && byWeek.data;
-  const weeks = byWeek.data?.weeks ?? [];
+  const switchable = !failed && !empty;
 
   return (
-    <AppShell>
+    <AppShell mobileAction={switchable ? <MetricSwitch value={metric} onChange={setMetric} compact /> : undefined}>
       <div className={PAGE_WIDE}>
-        <div className="flex items-center justify-between gap-3">
+        {/* The phone has both, title and switch, in its app bar. */}
+        <div className="hidden md:flex items-center justify-between gap-3">
           <h1 className="hidden md:block display tracking-tight text-title font-semibold" style={{ color: C.textPrimary }}>
             {t("title")}
           </h1>
           {/* Rendered at once, not after the data: the switch is part of the
               title row, and appearing late moved the row (CLS 0.51). */}
-          {!failed && <MetricSwitch value={metric} onChange={setMetric} />}
+          {switchable && <MetricSwitch value={metric} onChange={setMetric} />}
         </div>
 
         {failed ? (
-          <p className="mt-6 text-sm" style={{ color: C.textSecondary }}>{t("loadFailed")}</p>
-        ) : !ready ? (
+          <div className="mt-6" role="alert" data-testid="insights-failed">
+            <p className="text-sm" style={{ color: C.textSecondary }}>{t("loadFailed")}</p>
+            <button
+              type="button"
+              onClick={() => overview.refetch()}
+              disabled={overview.isFetching}
+              className="mt-4 min-h-11 px-4 rounded-md text-sm font-medium cursor-pointer disabled:cursor-default"
+              style={{ background: C.accent, color: C.onAccent }}
+            >
+              {t("retry")}
+            </button>
+          </div>
+        ) : !data ? (
           <InsightsSkeleton />
+        ) : empty ? (
+          <div className="mt-6 max-w-prose" data-testid="insights-empty">
+            <div className="flex items-center">
+              <h2 className="text-base font-semibold" style={{ color: C.textPrimary }}>{t("empty.title")}</h2>
+              <UsageInfo data={data} isAdmin={isAdmin} />
+            </div>
+            <StaleNote data={data} />
+            <Link
+              href={NEW_CHAT_HREF}
+              className="mt-4 inline-flex items-center min-h-11 px-4 rounded-md text-sm font-medium"
+              style={{ background: C.accent, color: C.onAccent }}
+            >
+              {t("empty.action")}
+            </Link>
+          </div>
         ) : (
           <>
-            <InsightsHero days={byDay.data} weeks={byWeek.data} metric={metric} />
+            {overview.isError && <OldNumbers at={data.generated_at} again={() => overview.refetch()} busy={overview.isFetching} />}
+            <StaleNote data={data} />
+            <InsightsHero data={data} metric={metric} info={<UsageInfo data={data} isAdmin={isAdmin} />} />
             <div className="mt-12">
-              <UsageHeatmap data={byDay.data} metric={metric} />
+              <UsageHeatmap days={data.days} metric={metric} completeSince={data.complete_since} staleSince={staleDay(data)} />
             </div>
-            <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-12">
-              <SourceSplit week={weeks[weeks.length - 1]} metric={metric} />
-              <LocalShareTrend weeks={weeks} />
-              <BoxTokens week={weeks[weeks.length - 1]} since={byWeek.data.box_tracking_since} />
-              <VoiceUsage />
+            <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-12">
+              <UsageSources data={data} metric={metric} />
+              <UsageModels models={data.models} metric={metric} />
             </div>
           </>
         )}
-
-        <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-12 lg:items-start">
-          <DoneSummary
-            insights={insights.data}
-            windowDays={config.data?.analysis_window_days ?? 7}
-            heads={heads.data?.runs ?? null}
-          />
-          <InsightsDetails />
-        </div>
       </div>
     </AppShell>
   );
 }
 
-/**
- * Placeholder at the final height of hero, heatmap and the four cards, so
- * "What got done" and the details below stay where they land once the data
- * is in (no jump on the phone). Heights measured at 390, 1024 and 1440 px.
- */
+/** The calendar day on which the first of the quiet sources stopped. */
+function staleDay(data: UsageOverview): string | null {
+  const at = data.sources.flatMap((s) => (s.stale && s.measured_at ? [s.measured_at] : [])).sort()[0];
+  return at ? new Intl.DateTimeFormat("en-CA", { timeZone: data.tz }).format(new Date(at)) : null;
+}
+
+function isEmpty(data: UsageOverview): boolean {
+  return !data.paid_week_usd && data.days.every((d) => !hasUsage(d.cloud) && !hasUsage(d.local));
+}
+
+/** Loading again failed: the numbers on the page stay, with their age and a way to try again. */
+function OldNumbers({ at, again, busy }: { at: string; again: () => void; busy: boolean }) {
+  const t = useTranslations("insights");
+  const locale = useLocale();
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-x-2 text-sm md:mt-3" role="alert" data-testid="insights-old" style={{ color: C.textPrimary }}>
+      <AlertTriangle size={16} aria-hidden className="shrink-0" style={{ color: STATUS_TEXT.warning }} />
+      <span>{t("old", { date: measuredDate(at, locale) })}</span>
+      <button type="button" onClick={again} disabled={busy} className="min-h-11 cursor-pointer underline underline-offset-2 disabled:cursor-default">
+        {t("retry")}
+      </button>
+    </div>
+  );
+}
+
+/** A source that went quiet looks like little usage — so it is said up here. */
+function StaleNote({ data }: { data: UsageOverview }) {
+  const t = useTranslations("insights");
+  const locale = useLocale();
+  const stale = data.sources.filter((s) => s.stale);
+  if (stale.length === 0) return null;
+  return (
+    <div className="mb-2 flex flex-col gap-2 md:mt-3" role="status" data-testid="insights-stale">
+      {stale.map((s) => (
+        <p key={s.id} className="flex max-w-prose items-center gap-2 text-sm" style={{ color: C.textPrimary }}>
+          <AlertTriangle size={16} aria-hidden className="shrink-0" style={{ color: STATUS_TEXT.warning }} />
+          <span>{s.measured_at
+              ? t("stale", { source: t(`sources.short.${s.id as "chats"}`), date: measuredDate(s.measured_at, locale, false) })
+              : t("staleNever", { source: t(`sources.short.${s.id as "chats"}`) })}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/** Placeholder at about the final height of the blocks (no jump on the phone). */
 function InsightsSkeleton() {
   const block = "rounded-lg motion-safe:animate-pulse";
-  const fill = { background: C.bgSurface };
+  const fill = { background: C.bgElevated };
   return (
     <div aria-busy="true" data-testid="insights-skeleton">
-      <div className={`mt-6 h-52 md:h-24 ${block}`} style={fill} />
+      <div className={`md:mt-6 h-76 lg:h-52 ${block}`} style={fill} />
       <div className={`mt-12 h-76 md:h-72 lg:h-80 ${block}`} style={fill} />
-      <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-12">
-        <div className={`h-56 lg:h-52 ${block}`} style={fill} />
-        <div className={`h-44 lg:h-52 ${block}`} style={fill} />
-        <div className={`h-72 lg:h-64 ${block}`} style={fill} />
-        <div className={`h-24 lg:h-64 ${block}`} style={fill} />
+      <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-12">
+        <div className={`h-72 ${block}`} style={fill} />
+        <div className={`h-72 ${block}`} style={fill} />
       </div>
     </div>
   );

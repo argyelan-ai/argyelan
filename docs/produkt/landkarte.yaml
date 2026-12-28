@@ -56,11 +56,11 @@ journeys:
     test: e2e/journeys/J-vault.spec.ts
 
   - id: J-usage
-    job: "When I want to know what the work cost and how much ran locally, I want tokens and cost per week, source and task."
+    job: "When I want to know what the work cost and how much ran locally, I want tokens and list price per week, day, source and model."
     source: "operator decision 2026-09-29; ROADMAP E0 (baseline per week x source); PRINCIPLES section 5 rule 4"
     steps:
       - {feature: F-more}  # Insights sits under More (not one of the three tabs)
-      - {feature: F-insights}  # cost/token rollups by week, day, model, task, source
+      - {feature: F-insights}  # one answer: week, day, source, model
     end_state: "The operator can see cost and local share and steer accordingly"
     test: e2e/journeys/J-usage.spec.ts
 
@@ -349,7 +349,8 @@ features:
       - "POST /api/v1/system/update/resume"
       - "GET /api/v1/system/update/history"
       # Intelligence analysis-window config + manual trigger (intelligence
-      # tab); the insights page also reads the config (listed in F-insights).
+      # tab).
+      - "GET /api/v1/intelligence/config"
       - "PUT /api/v1/intelligence/config"
       - "POST /api/v1/intelligence/trigger"
       # Model cost prices CRUD, unmatched list and cost recompute
@@ -462,24 +463,12 @@ features:
   - id: F-insights
     name: "Insights: usage and metrics"
     ui: {route: /insights}
-    # E0 measuring layer: token baseline per week x source, page-usage beacon;
-    # per-day tokens for the heatmap (same query as by-week, in the browser's
-    # zone). The details sheet reads the cost rollups (total, by model, by
-    # task, sessions split), the insights cards and the board-memory reports;
-    # the analysis window comes from the config (edited in F-settings).
+    # One answer feeds the whole page (ADR-126): this week, the days, where
+    # from, which models. What is counted is set in Settings, Insights
+    # (UsageScopeCard, admins only). The page-usage beacon is sent by every page.
     api:
-      - "GET /api/v1/intelligence/costs/by-week"
-      - "GET /api/v1/intelligence/costs/by-day"
       - "POST /api/v1/usage/page"
-      - "GET /api/v1/usage/pages"
-      - "GET /api/v1/intelligence/costs"
-      - "GET /api/v1/intelligence/costs/by-model"
-      - "GET /api/v1/intelligence/costs/by-task"
-      - "GET /api/v1/intelligence/insights"
-      - "GET /api/v1/intelligence/reports"
-      - "GET /api/v1/intelligence/config"
-      # The admin switch "count everything on this machine" (ADR-125); the
-      # page shows it with the rebuild of Insights.
+      # The admin switch "count everything on this machine" (ADR-125).
       - "GET /api/v1/intelligence/usage-scope"
       - "PUT /api/v1/intelligence/usage-scope"
       # The page's one answer (ADR-126).
@@ -487,13 +476,13 @@ features:
     status: active
     source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table); ADR-125 (usage scope); ADR-126 (overview)"
     tables:
-      # Cost rollups read model_usage_events (written by the token
+      # The overview reads model_usage_events (written by the token
       # harvester; the old cost_events table is only a historical archive,
       # listed under internal).
       - model_usage_events
       # Box token ledger: the local boxes' own counter deltas per hour
-      # (written by the runtime pulse), shown as box total / via MC /
-      # direct API next to MC's own local tokens.
+      # (written by the runtime pulse); minus the rows that ran there they
+      # are the line "Boxes directly".
       - runtime_token_hours
       - runtime_token_counters
       # When each usage reader last answered (measured_at / stale, ADR-126).
@@ -874,7 +863,7 @@ internal:
   - "endpoint:POST /api/v1/voice/graph-highlight"
   # Platform leftovers without a page caller (E3b R8): client helpers exist
   # in api.ts but no component calls them (settings list, analytics usage,
-  # intelligence timeseries, system mode read/write); the single-credential
+  # system mode read/write); the single-credential
   # GET, POST /auth/logout (the frontend logs out by dropping the token
   # locally) and the admin usage-backfill (manual maintenance) have no
   # caller at all. GET/PUT /api/v1/settings/{key} moved to F-settings (voice
@@ -882,7 +871,10 @@ internal:
   - "endpoint:POST /api/v1/auth/logout"
   - "endpoint:GET /api/v1/settings"
   - "endpoint:GET /api/v1/analytics/usage"
-  - "endpoint:GET /api/v1/intelligence/costs/timeseries"
+  # Page views per week: the beacon writes them (F-insights); Insights no
+  # longer shows them (ADR-126). Admins only, read by hand for the keep or
+  # remove verdicts (ROADMAP, docs/metrics).
+  - "endpoint:GET /api/v1/usage/pages"
   - "endpoint:GET /api/v1/credentials/{credential_id}"
   - "endpoint:GET /api/v1/system/mode"
   - "endpoint:PUT /api/v1/system/mode"

@@ -12,9 +12,10 @@ report:
                                   otherwise -> healer_repeat
   M4 hand_status_changes       — task_events with changed_by='user' of the
                                   last 24h, grouped by reason
-  M5 usage_week                — tokens of the current ISO week, local
-                                  share, list price (E0 baseline,
-                                  app/services/usage_baseline.py)
+  M5 usage_week                — written tokens of the current ISO week,
+                                  local share, list price: the running week
+                                  of the Insights answer
+                                  (app/services/usage_overview.py)
   M6 operator_minutes_7d       — operator minutes per finished job, median
                                   of the last 7 days (estimate, rules:
                                   app/services/operator_minutes.py)
@@ -54,8 +55,14 @@ _DISPATCH_EVENT_TYPES = (
 _DISPATCH_PAIR_WINDOW = timedelta(minutes=15)
 
 
-async def compute_daily_metrics(session: AsyncSession | None, *, now=None) -> dict:
+async def compute_daily_metrics(
+    session: AsyncSession | None, *, now=None, admin: bool = False, tz: str | None = None
+) -> dict:
     """Compute the metrics.
+
+    ``admin``: who reads them. The usage of the week follows it exactly as
+    Insights does (usage_scope.scope_for); without it only what ran through
+    Argyelan. ``tz`` (IANA) defaults to settings.usage_timezone.
 
     ``session`` is used when given (the caller manages its lifetime
     itself); without a session, an own one is opened via
@@ -65,18 +72,18 @@ async def compute_daily_metrics(session: AsyncSession | None, *, now=None) -> di
     """
     now = ensure_aware(now) if now is not None else utcnow()
     if session is not None:
-        return await _compute(session, now)
+        return await _compute(session, now, admin, tz)
     async with async_session_maker() as own_session:
-        return await _compute(own_session, now)
+        return await _compute(own_session, now, admin, tz)
 
 
-async def _compute(session: AsyncSession, now) -> dict:
+async def _compute(session: AsyncSession, now, admin: bool, tz: str | None) -> dict:
     stale_cards = await _stale_cards(session, now)
     reviews_to_lead, reviews_total = await _reviews_to_lead(session, now)
     double_dispatch, healer_repeats = await _dispatch_pairs(session, now)
     hand_total, hand_by_reason = await _hand_status_changes(session, now)
     try:
-        usage_week = await _usage_week(session, now)
+        usage_week = await _usage_week(session, now, admin, tz)
     except Exception as e:
         # M5 is additive — a broken usage query must not swallow M1–M4.
         logger.warning("DailyMetricsDigest: usage week failed (non-critical): %s", e)
@@ -229,22 +236,27 @@ async def _hand_status_changes(session: AsyncSession, now) -> tuple[int, dict[st
     return len(events), by_reason
 
 
-async def _usage_week(session: AsyncSession, now) -> dict | None:
-    """M5: totals of the current ISO week from the E0 baseline (up to now).
-    None when no usage has been harvested this week yet."""
-    from app.services.usage_baseline import compute_weekly_baseline
+async def _usage_week(session: AsyncSession, now, admin: bool, tz: str | None) -> dict | None:
+    """M5: the running week of the Insights answer, same scope and same
+    window, so the two can never name different numbers. None when nothing
+    was counted this week."""
+    from app.services import usage_scope
+    from app.services.usage_overview import compute_overview
 
-    week = (await compute_weekly_baseline(session, weeks=1, now=now))["weeks"][-1]
-    totals = week["totals"]
-    if not totals["events"]:
+    overview = await compute_overview(
+        session, scope=await usage_scope.scope_for(session, admin=admin),
+        tz=tz or settings.usage_timezone, now=now)
+    week = overview["weeks"][-1]
+    cloud, local = week["cloud"], week["local"]
+    tokens = cloud["tokens"] + local["tokens"]
+    prices = [side["list_usd"] for side in (cloud, local) if side["list_usd"] is not None]
+    if not tokens and not any(prices):
         return None
     return {
         "week": week["week"],
-        "total_tokens": totals["total_tokens"],
-        "output_tokens": totals["output_tokens"],
-        "local_share": totals["local_share"],
-        "local_output_share": totals["local_output_share"],
-        "cost_usd": totals["cost_usd"],
+        "tokens": tokens,
+        "list_usd": sum(prices) if prices else None,
+        "local_share": local["tokens"] / tokens if tokens else None,
     }
 
 
@@ -324,10 +336,8 @@ def format_digest(metrics: dict, *, now=None) -> str:
             return "-" if share is None else f"{share * 100:.1f} %"
 
         lines.append(
-            f"M5: Tokens {usage['week']} bisher {usage['total_tokens'] / 1e6:.1f} M "
-            f"(Output {usage['output_tokens'] / 1e6:.1f} M), lokal {_pct(usage['local_share'])} "
-            f"(Output {_pct(usage['local_output_share'])}), "
-            f"Listenpreis {usage['cost_usd']:.0f} USD"
+            f"M5: Tokens {usage['week']} bisher {usage['tokens'] / 1e6:.1f} M, lokal {_pct(usage['local_share'])}, "
+            + ("kein Listenpreis" if usage["list_usd"] is None else f"Listenpreis {usage['list_usd']:.0f} USD")
         )
     elif "usage_week" in metrics:
         lines.append("M5: Tokens diese Woche: keine Daten")
@@ -416,7 +426,8 @@ class DailyMetricsDigest:
                 return
 
             try:
-                metrics = await compute_daily_metrics(None, now=now)
+                # To the operator's own channel, so in the operator's scope.
+                metrics = await compute_daily_metrics(None, now=now, admin=True)
                 delivered, results = await send_report(format_digest(metrics, now=now))
                 # N2 (review report): evaluate send_report's return value.
                 # Without a configured channel send_report returns (False, [])

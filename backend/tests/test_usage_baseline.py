@@ -145,22 +145,32 @@ async def test_weeks_parameter_is_bounded(session):
     assert len((await compute_weekly_baseline(session, weeks=500, now=NOW))["weeks"]) == 26
 
 
-async def test_endpoint_returns_week_table(auth_client, session):
-    session.add(_row(ts=datetime.now(timezone.utc), cost=0.25))
+async def test_weeks_can_follow_a_zone(session):
+    # Mon 26.10. 00:30 in Berlin = Sun 25.10. 23:30 UTC (ISO week 43 in UTC, 44 there)
+    session.add(_row(ts=datetime(2026, 10, 25, 23, 30, tzinfo=timezone.utc)))
     await session.commit()
 
-    resp = await auth_client.get("/api/v1/intelligence/costs/by-week?weeks=2")
-
-    assert resp.status_code == 200
-    body = resp.json()
-    assert len(body["weeks"]) == 2
-    assert body["weeks"][-1]["totals"]["events"] == 1
-    assert body["weeks"][-1]["totals"]["cost_usd"] == pytest.approx(0.25)
+    now = datetime(2026, 10, 28, 12, 0, tzinfo=timezone.utc)
+    local = await compute_weekly_baseline(session, weeks=2, now=now, tz="Europe/Berlin")
+    utc = await compute_weekly_baseline(session, weeks=2, now=now)
+    assert [w["totals"]["events"] for w in local["weeks"]] == [0, 1]
+    assert [w["totals"]["events"] for w in utc["weeks"]] == [1, 0]
 
 
-async def test_endpoint_requires_login(client):
-    resp = await client.get("/api/v1/intelligence/costs/by-week")
-    assert resp.status_code in (401, 403)
+async def test_local_cost_is_split_off_so_cloud_cost_is_the_rest(session):
+    session.add_all([
+        _row(cost=2.0),
+        _row(harness="head-omp", locality="local", cost=0.25),
+        _row(harness="head-omp", locality="local", cost=None),
+        _row(harness="head-omp", locality="cloud", cost=0.5),
+    ])
+    await session.commit()
+
+    week = (await compute_weekly_baseline(session, weeks=1, now=NOW))["weeks"][-1]
+    assert week["totals"]["cost_usd"] == pytest.approx(2.75)
+    assert week["totals"]["local_cost_usd"] == pytest.approx(0.25)
+    assert _sources(week)["heads:local"]["local_cost_usd"] == pytest.approx(0.25)
+    assert _sources(week)["heads:cloud"]["local_cost_usd"] == 0
 
 
 async def test_harvested_before_freezes_a_snapshot(session):

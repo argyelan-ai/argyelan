@@ -6,7 +6,7 @@ Rules and storage: app/services/usage_pages.py.
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from app.auth import require_user
+from app.auth import Role, require_role, require_user
 from app.redis_client import get_redis
 from app.services.usage_pages import normalize_route, page_views_by_week, record_page_view
 
@@ -29,6 +29,7 @@ async def post_page_view(body: PageView, redis=Depends(get_redis), current_user=
 
 
 @router.get("/pages")
-async def get_page_views(weeks: int = 6, redis=Depends(get_redis), current_user=Depends(require_user)):
-    """Views per ISO week × route pattern (weeks clamped to 1..26)."""
+async def get_page_views(weeks: int = 6, redis=Depends(get_redis), current_user=Depends(require_role(Role.ADMIN))):
+    """Views per ISO week × route pattern (weeks clamped to 1..26). Admins only;
+    no page shows them, they answer which pages can go (ROADMAP)."""
     return await page_views_by_week(redis, weeks=weeks)

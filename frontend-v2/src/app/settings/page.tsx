@@ -56,6 +56,7 @@ import { BoardsCard } from "@/components/settings/BoardsCard";
 import { PhoneSectionList } from "@/components/settings/PhoneSectionList";
 import { MCUpdateCard, useUpdateCardGate } from "@/components/settings/MCUpdateCard";
 import { GROUP_ORDER, SECTIONS, sectionHref } from "@/components/settings/sections";
+import { UsageScopeCard } from "@/components/settings/UsageScopeCard";
 import { SECTION_BODIES } from "@/components/settings/sectionBodies";
 import { useJarvisView } from "@/components/settings/JarvisSection";
 import { useNavLayout } from "@/hooks/useNavLayout";
@@ -814,7 +815,6 @@ function IntelligenceSection({
     onSuccess: () => {
       setTriggerSuccess(true);
       setTimeout(() => setTriggerSuccess(false), 3000);
-      queryClient.invalidateQueries({ queryKey: ["intelligence-insights"] });
     },
     onError: (err: Error) => setError(err.message),
   });
@@ -822,6 +822,7 @@ function IntelligenceSection({
   if (isLoading || !config) {
     return (
       <SectionMotion sectionKey="intelligence">
+        <UsageScopeCard />
         <div className="flex items-center justify-center py-12">
           <Loader2 className="animate-spin" size={20} style={{ color: "var(--color-text-muted)" }} />
         </div>
@@ -833,6 +834,8 @@ function IntelligenceSection({
 
   return (
     <SectionMotion sectionKey="intelligence">
+      <UsageScopeCard />
+      <div className="h-8" />
       <SectionHeader title={t("title")} description={t("description")} />
 
       {error && <ErrorBanner message={error} />}

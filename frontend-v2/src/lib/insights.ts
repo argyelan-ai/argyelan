@@ -1,30 +1,102 @@
 /**
- * Insights page: pure helpers for the heatmap (tokens per day), the week
- * comparison in the hero and the source split. Backend:
- * /api/v1/intelligence/costs/by-day and /by-week (app/services/usage_baseline.py),
- * both counted in the browser's time zone.
+ * Insights page: the shape of the one answer the page reads
+ * (`GET /api/v1/intelligence/overview`) and pure helpers around it.
+ *
+ * One measure everywhere: written tokens (what the model produced). The head,
+ * the map and the day row therefore can never name two different local shares.
+ *
+ * Two kinds of money that are never added up:
+ *   list_usd — the value by the providers' price list (subscription, own boxes)
+ *   paid_usd — a service that sends a bill
+ * `null` always means "unknown" (no price, not measured), never zero.
  */
 
-import type { UsageTotals, UsageWeek } from "./usage";
-
-export interface UsageDay extends UsageTotals {
-  date: string; // "2026-09-30", a calendar day in `tz`
-  generated_tokens: number; // input + output, no cache
-  local_generated_tokens: number;
-  top_source: string | null;
-  top_source_local?: string | null; // the same over only local / only cloud rows
-  top_source_cloud?: string | null; // (missing from older backends)
+/** Written tokens and their list price on one side (cloud or own boxes). */
+export interface UsageSlice {
+  tokens: number;
+  list_usd: number | null; // null: none of it has a price
 }
 
-export interface UsageByDay {
+export interface UsagePair {
+  cloud: UsageSlice;
+  local: UsageSlice;
+}
+
+export interface OverviewDay extends UsagePair {
+  date: string; // "2026-12-27", a calendar day in `tz`
+}
+
+export interface OverviewWeek extends UsagePair {
+  week: string; // "2026-W52"
+  week_start: string;
+}
+
+/** Where usage comes from. `terminal` and `boxes` exist only with the wide scope; `services` holds the services that write tokens. */
+export type SourceId = "chats" | "terminal" | "boxes" | "services";
+export type ServiceId = "voice" | "dictation" | "ollama_cloud" | "bench";
+
+export interface OverviewSource extends UsagePair {
+  id: SourceId;
+  /** Last time this source was read, also when it had nothing new. */
+  measured_at: string | null;
+  /** The source should have answered by now and did not. */
+  stale: boolean;
+  /**
+   * Only on `boxes`, for this week: the list price that is an estimate (the
+   * model taken from chats nearby, the cache share guessed; the two overlap,
+   * never add them up) and the prompt and written tokens without a price.
+   * null: all measured and priced.
+   */
+  estimate?: { inferred_usd: number; cache_guessed_usd: number; unpriced_tokens: number } | null;
+}
+
+export interface OverviewService {
+  id: ServiceId | string;
+  name: string; // for a service the page has no words for
+  measured: boolean;
+  measured_at: string | null;
+  tokens: number | null;
+  list_usd: number | null;
+  paid_usd: number | null;
+}
+
+export interface OverviewModel {
+  model: string;
+  name: string | null; // the catalogue's display name
+  where: "cloud" | "local";
+  tokens: number;
+  list_usd: number | null;
+}
+
+/** The id the server books usage under whose model nobody knows (some requests straight to a box). */
+export const UNKNOWN_MODEL = "unknown";
+
+export type UsageScope = "argyelan" | "machine";
+
+export interface UsageOverview {
   generated_at: string;
-  start: string;
   tz: string;
-  box_tracking_since?: string | null; // first time a local box was seen
-  days: UsageDay[]; // every day of the window, oldest first, today last
+  scope: UsageScope;
+  /** Days before this one hold only what ran through Argyelan. */
+  complete_since: string | null;
+  /** The first whole day on which every box hour knows its model; amounts before it are estimated, nothing is promised for the days after. */
+  box_models_known_since: string | null;
+  paid_week_usd: number | null; // null: no service with a bill is measured, or the account is no admin
+  days: OverviewDay[]; // every day of the window, oldest first, today last
+  weeks: OverviewWeek[]; // oldest first, the running week last
+  sources: OverviewSource[]; // this week
+  services: OverviewService[]; // this week; voice, dictation and Ollama Cloud only for an admin
+  models: OverviewModel[]; // this week
 }
 
-/** The page-wide switch: all usage, only cloud, or only what ran locally. */
+/** Settings: what gets counted (`/api/v1/intelligence/usage-scope`, admin). */
+export interface UsageScopeSetting {
+  machine: boolean;
+  /** What the wide scope reads, and whether it can be read right now. */
+  readers: { id: "claude" | "grok" | "hermes" | "boxes"; readable: boolean }[];
+}
+
+/** The page-wide switch: all usage, only cloud, or only the own boxes. */
 export type HeatMetric = "all" | "cloud" | "local";
 export const METRICS: readonly HeatMetric[] = ["all", "cloud", "local"];
 export type HeatLevel = 0 | 1 | 2 | 3 | 4;
@@ -45,52 +117,74 @@ export function browserTimeZone(): string | undefined {
   }
 }
 
-/**
- * A day's tokens including the ones sent straight to a local box's API from
- * another machine (`external.fresh_tokens`: the boxes' own counters minus
- * what MC booked, prompt − cached + generated — the same "no cache" measure
- * as `generated_tokens`). Those ran on a local box, so they count as local.
- * Days before the boxes were first seen have no `external`: MC's own numbers.
- */
-export function dayTotals(day: UsageDay) {
-  const external = Math.max(0, day.external?.fresh_tokens ?? 0);
-  const all = day.generated_tokens + external;
-  const local = day.local_generated_tokens + external;
-  return { all, cloud: all - local, local, external, localShare: all > 0 ? local / all : null };
+/** The part of a day, week or source the switch asks for. */
+export function pick(pair: UsagePair, metric: HeatMetric): UsageSlice {
+  if (metric !== "all") return pair[metric];
+  return { tokens: pair.cloud.tokens + pair.local.tokens, list_usd: addKnown(pair.cloud.list_usd, pair.local.list_usd) };
 }
 
-export function dayValue(day: UsageDay, metric: HeatMetric): number {
-  const t = dayTotals(day);
-  return t[metric];
+/** Unknown plus unknown stays unknown. */
+function addKnown(a: number | null, b: number | null): number | null {
+  return a === null && b === null ? null : (a ?? 0) + (b ?? 0);
 }
 
-/**
- * The day row under the heatmap for the switch: that slice's tokens, cost and
- * biggest source. Direct API tokens ran on a box, so they belong to All and
- * Local only; the local share only means something on All (on Cloud or Local
- * it is 0 % or 100 % by definition).
- */
-export function dayView(day: UsageDay, metric: HeatMetric) {
-  const t = dayTotals(day);
-  const topSource = metric === "all" ? day.top_source : (metric === "local" ? day.top_source_local : day.top_source_cloud) ?? null;
-  return {
-    tokens: t[metric],
-    external: metric === "cloud" ? 0 : t.external,
-    cost: costOf(day, metric),
-    localShare: metric === "all" ? t.localShare : null,
-    topSource,
-  };
+export function sum(pairs: UsagePair[]): UsagePair {
+  return pairs.reduce<UsagePair>(
+    (acc, p) => ({
+      cloud: { tokens: acc.cloud.tokens + p.cloud.tokens, list_usd: addKnown(acc.cloud.list_usd, p.cloud.list_usd) },
+      local: { tokens: acc.local.tokens + p.local.tokens, list_usd: addKnown(acc.local.list_usd, p.local.list_usd) },
+    }),
+    { cloud: { tokens: 0, list_usd: null }, local: { tokens: 0, list_usd: null } },
+  );
 }
 
 /**
- * The list-price cost of a day or week for the switch: cloud = cost − the
- * local part. A backend without `local_cost_usd` reads as no local cost.
+ * The rows under "Where from", the services apart: together they are the
+ * number at the top. A quiet source stays also with nothing to show, that is
+ * the news.
  */
-export function costOf(t: Pick<UsageTotals, "cost_usd" | "local_cost_usd">, metric: HeatMetric): number {
-  const local = t.local_cost_usd ?? 0;
-  if (metric === "local") return local;
-  if (metric === "cloud") return t.cost_usd - local;
-  return t.cost_usd;
+export function sourceRows(data: UsageOverview, metric: HeatMetric): { id: SourceId; slice: UsageSlice; source: OverviewSource }[] {
+  return data.sources
+    .filter((s) => s.id !== "services")
+    .map((source) => ({ id: source.id, slice: pick(source, metric), source }))
+    .filter(({ id, slice, source }) => hasUsage(slice) || (source.stale && metric !== (id === "boxes" ? "cloud" : "local")))
+    .sort((a, b) => b.slice.tokens - a.slice.tokens);
+}
+
+/**
+ * The services under the switch. `slice` is what they wrote (part of the
+ * number at the top, null without any). A service entry carries no cloud and
+ * local halves, only the source does; with one writing service the halves are
+ * that service's. A service nobody measures and a bill belong to the cloud.
+ */
+export function serviceRows(data: UsageOverview, metric: HeatMetric): { slice: UsageSlice | null; services: OverviewService[] } {
+  const source = data.sources.find((s) => s.id === "services");
+  const slice = source ? pick(source, metric) : null;
+  const writes = data.services.filter((s) => s.tokens !== null);
+  const others = metric === "local" ? [] : data.services.filter((s) => s.tokens === null);
+  const used = slice !== null && hasUsage(slice);
+  const mine = metric === "all" ? writes : used && writes.length === 1 ? [{ ...writes[0], ...slice }] : [];
+  return { slice: used ? slice : null, services: [...mine, ...others] };
+}
+
+/** The models under the switch, most tokens first; one that ran on both sides is one line on All. */
+export function modelRows(models: OverviewModel[], metric: HeatMetric): OverviewModel[] {
+  const rows = new Map<string, OverviewModel>();
+  for (const m of models) {
+    if (metric !== "all" && m.where !== metric) continue;
+    const seen = rows.get(m.model);
+    rows.set(m.model, seen ? { ...seen, tokens: seen.tokens + m.tokens, list_usd: addKnown(seen.list_usd, m.list_usd) } : m);
+  }
+  return [...rows.values()].sort((a, b) => b.tokens - a.tokens);
+}
+
+/** Tokens, or a price without any (a row that only read). */
+export const hasUsage = (s: UsageSlice) => s.tokens > 0 || (s.list_usd ?? 0) > 0;
+
+/** Share of the written tokens that came from the own boxes; null without any. */
+export function localShare(pair: UsagePair): number | null {
+  const all = pair.cloud.tokens + pair.local.tokens;
+  return all > 0 ? pair.local.tokens / all : null;
 }
 
 /**
@@ -125,11 +219,11 @@ const weekday = (ms: number) => (new Date(ms).getUTCDay() + 6) % 7;
  * empty cells. `months` names the column that holds the 1st of a month that
  * has begun (month 0 = January).
  */
-export function heatmapGrid(days: UsageDay[], weeks: number, metric: HeatMetric) {
+export function heatmapGrid(days: OverviewDay[], weeks: number, metric: HeatMetric) {
   const byDate = new Map(days.map((d) => [d.date, d]));
   const today = days.length ? utc(days[days.length - 1].date) : Date.now();
   const firstMonday = today - weekday(today) * DAY_MS - (weeks - 1) * 7 * DAY_MS;
-  const level = heatLevels(days.map((d) => dayValue(d, metric)));
+  const level = heatLevels(days.map((d) => pick(d, metric).tokens));
 
   const columns: (HeatCell | null)[][] = [];
   const months: { col: number; month: number }[] = [];
@@ -144,7 +238,7 @@ export function heatmapGrid(days: UsageDay[], weeks: number, metric: HeatMetric)
       }
       if (new Date(ms).getUTCDate() === 1) months.push({ col, month: new Date(ms).getUTCMonth() });
       const day = byDate.get(date);
-      const value = day ? dayValue(day, metric) : 0;
+      const value = day ? pick(day, metric).tokens : 0;
       cells.push({ date, value, level: day ? level(value) : 0, inWindow: !!day });
     }
     columns.push(cells);
@@ -153,93 +247,52 @@ export function heatmapGrid(days: UsageDay[], weeks: number, metric: HeatMetric)
 }
 
 /** The next/previous day inside the window (stops at both ends). */
-export function shiftDay(days: UsageDay[], date: string, step: 1 | -1): string {
+export function shiftDay(days: OverviewDay[], date: string, step: 1 | -1): string {
   const i = days.findIndex((d) => d.date === date);
   if (i < 0) return days[days.length - 1]?.date ?? date;
   return days[Math.min(days.length - 1, Math.max(0, i + step))].date;
 }
 
 /**
- * This week so far (Monday up to today) against the same weekdays of last
- * week — a running week is never compared with a whole one.
+ * This week so far (Monday up to today) and the same weekdays of last week —
+ * a running week is never compared with a whole one, and never with one from
+ * the time only Argyelan was counted (`before` null).
  */
-export function weekSoFar(days: UsageDay[], metric: HeatMetric = "all") {
-  const empty = { cost: 0, previousCost: 0, change: null as number | null };
-  if (days.length === 0) return empty;
+export function weekSoFar(days: OverviewDay[], completeSince: string | null = null): { now: UsagePair; before: UsagePair | null } {
+  if (days.length === 0) return { now: sum([]), before: null };
   const today = utc(days[days.length - 1].date);
   const monday = today - weekday(today) * DAY_MS;
-  let cost = 0;
-  let previousCost = 0;
-  for (const d of days) {
-    const ms = utc(d.date);
-    if (ms >= monday && ms <= today) cost += costOf(d, metric);
-    else if (ms >= monday - 7 * DAY_MS && ms <= today - 7 * DAY_MS) previousCost += costOf(d, metric);
-  }
-  return { cost, previousCost, change: previousCost > 0 ? cost / previousCost - 1 : null };
-}
-
-/** Finished weeks only: a trend line must not dip at the running week. */
-export function fullWeeks(weeks: UsageWeek[]): UsageWeek[] {
-  return weeks.filter((w) => !w.partial);
-}
-
-export interface SourceRow {
-  source: string;
-  cost_usd: number;
-  share: number;
-}
-
-/** Top `n` sources of a week by cost with their share; the rest folded into one row. */
-export function sourceSplit(week: UsageWeek | undefined, n = 4, metric: HeatMetric = "all") {
-  const sources = (week?.sources ?? [])
-    .map((s) => ({ source: s.source, cost_usd: costOf(s, metric) }))
-    .filter((s) => s.cost_usd > 0)
-    .sort((a, b) => b.cost_usd - a.cost_usd);
-  const total = sources.reduce((sum, s) => sum + s.cost_usd, 0);
-  if (total <= 0) return { rows: [] as SourceRow[], rest: null };
-  const rows = sources.slice(0, n).map((s) => ({ source: s.source, cost_usd: s.cost_usd, share: s.cost_usd / total }));
-  const others = sources.slice(n);
-  const restCost = others.reduce((sum, s) => sum + s.cost_usd, 0);
-  return {
-    rows,
-    rest: others.length ? { count: others.length, cost_usd: restCost, share: restCost / total } : null,
-  };
-}
-
-export interface BoxSplit {
-  total: number; // fresh tokens on the boxes: prompt − cached + generated
-  viaMc: number; // the part MC's own transcripts account for
-  external: number; // the rest: requests straight to a box's API
-  cached: number; // cached prompt tokens, apart from the total
-  viaMcShare: number;
-  externalShare: number;
-  clamped: boolean; // MC counted more than the boxes saw somewhere
+  const between = (from: number, to: number) => days.filter((d) => utc(d.date) >= from && utc(d.date) <= to);
+  const before = monday - 7 * DAY_MS;
+  const comparable = completeSince === null || utc(completeSince) <= before;
+  return { now: sum(between(monday, today)), before: comparable ? sum(between(before, today - 7 * DAY_MS)) : null };
 }
 
 /**
- * A week's box total split into "via MC" and "external" (direct API). Via MC
- * is box − external, so the two always add up to the box total even when MC
- * counted more than the box saw. Null before counting started.
+ * Tokens in one form everywhere: from 100 000 on millions with one decimal
+ * ("0.2M", "2,0 Mio."), from 1 000 on whole thousands ("12K", "12 Tsd."),
+ * below that the plain number. Billions keep the shape of the millions.
  */
-export function boxSplit(week: UsageWeek | undefined): BoxSplit | null {
-  const box = week?.totals.box;
-  const ext = week?.totals.external;
-  if (!box || !ext) return null;
-  const total = box.fresh_tokens;
-  const external = Math.min(ext.fresh_tokens, total);
-  const viaMc = total - external;
-  return {
-    total,
-    viaMc,
-    external,
-    cached: box.cached_tokens,
-    viaMcShare: total > 0 ? viaMc / total : 0,
-    externalShare: total > 0 ? external / total : 0,
-    clamped: ext.clamped,
-  };
+export function formatTokens(value: number, locale: string): string {
+  if (value < 1_000) return new Intl.NumberFormat(locale).format(value);
+  // German has no compact form for thousands in Intl, so its unit stands here.
+  if (value < 100_000) return `${Math.round(value / 1_000)}${locale.startsWith("de") ? "\u00a0Tsd." : "K"}`;
+  const short = new Intl.NumberFormat(locale, { notation: "compact", minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  if (value >= 1_000_000) return short.format(value);
+  const number = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value / 1_000_000);
+  // The unit and its gap as the locale writes them after a million.
+  const parts = short.formatToParts(1_000_000);
+  return number + parts.slice(parts.findIndex((p) => p.type === "fraction") + 1).map((p) => p.value).join("");
 }
 
-/** Tokens short: 1.2M / 340k / 900 in the operator's locale. */
-export function formatTokens(value: number, locale: string): string {
-  return new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }).format(value);
+/** List price and paid money: cents only below ten dollars; less than a cent is "<$0.01", never zero. */
+export function formatMoney(value: number, locale: string): string {
+  if (value > 0 && value < 0.01) return `<${formatMoney(0.01, locale)}`;
+  const digits = value >= 10 ? 0 : 2;
+  return new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+}
+
+/** A share in whole percent, one decimal below ten. */
+export function formatPercent(share: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: share > 0 && share < 0.1 ? 1 : 0 }).format(share);
 }

@@ -110,11 +110,15 @@
     "heads.summary.testsLabel",
     "home.events",
     "inbox.screenshotAlt",
-    "insights.details.title",
-    "insights.done.avg",
-    "insights.done.heads",
     "insights.metric.cloud",
-    "insights.source.headsUnknown",
+    "insights.info.tokens",
+    "insights.sources.chats",
+    "insights.sources.service.bench",
+    "insights.sources.service.ollama_cloud",
+    "insights.sources.short.chats",
+    "insights.sources.short.terminal",
+    "insights.sources.terminal",
+    "insights.sources.tokens",
     "login.name",
     "loops.card.start",
     "loops.create.backlogMarkdown",
@@ -333,6 +337,9 @@
     "vault.graph.agentHeader",
     "vault.scopeLabel",
     "vault.tabGraph",
-    "vault.tagsLabel"
+    "vault.tagsLabel",
+    "usageScope.always",
+    "usageScope.reader.grok",
+    "usageScope.reader.hermes"
   ]
 }

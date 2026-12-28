@@ -212,33 +212,3 @@ async def test_head_rows_are_liveness_evidence_for_their_task(session, tmp_path,
 
     (event,) = await _events(session)
     assert await latest_model_event_at(session, task.id) == ensure_aware(event.ts)
-
-
-def _usage(harness: str, cost: float, agent_id=None, locality=None, head_run_id=None) -> ModelUsageEvent:
-    from datetime import datetime, timezone
-
-    return ModelUsageEvent(
-        id=uuid.uuid4(), harness=harness, agent_id=agent_id, model="m", session_id="s",
-        message_uuid=f"cost-{uuid.uuid4()}", input_tokens=100, output_tokens=10,
-        cache_read_tokens=0, cache_write_tokens=0, cost_usd=cost,
-        ts=datetime.now(timezone.utc), source_file="/f.jsonl",
-        locality=locality, head_run_id=head_run_id,
-    )
-
-
-async def test_insights_costs_show_heads_apart_from_unattributed(auth_client, session):
-    session.add(_usage("host", 1.0))  # boss line without cwd match
-    session.add(_usage("head-omp", 0.25, locality="local", head_run_id=str(uuid.uuid4())))
-    session.add(_usage("head-claude", 0.5, locality="local", head_run_id=str(uuid.uuid4())))
-    await session.commit()
-
-    resp = await auth_client.get("/api/v1/intelligence/costs?days=30&include_sessions=true")
-
-    assert resp.status_code == 200
-    rows = {r["agent_name"]: r for r in resp.json()["agents"]}
-    assert rows["Heads"]["event_count"] == 2
-    assert abs(rows["Heads"]["cost_usd"] - 0.75) < 1e-6
-    assert rows["Unattributed"]["event_count"] == 1
-    # distinct ids: the Insights table keys its rows by agent_id
-    assert rows["Heads"]["agent_id"] != rows["Unattributed"]["agent_id"]
-    assert {s["agent_name"] for s in resp.json()["sessions"]} >= {"Heads", "Unattributed"}
