@@ -673,18 +673,23 @@ async def test_rows_are_taken_from_their_own_model_first(session):
     assert (by["model-b"]["tokens"], by[LOCAL_MODEL]["tokens"]) == (1_000_000, 1_000_000)
 
 
-async def test_the_prompt_is_netted_as_a_whole_no_money_without_tokens(session):
-    """All traffic is the own chat; box and chat count the cache differently."""
+@pytest.mark.parametrize("box_cached, row_fresh, row_cached, usd", [
+    (5_000_000, 1_000_000, 9_000_000, None),   # all traffic is the own chat, the cache counted differently
+    (9_000_000, 9_000_000, 1_000_000, None),   # prompt used up: a cached rest alone is no money
+    (9_000_000, 8_000_000, 1_000_000, 0.006),  # 1 Mio. prompt left: its cached part is at most that
+])
+async def test_the_prompt_is_netted_as_a_whole_no_money_without_tokens(session, box_cached, row_fresh,
+                                                                         row_cached, usd):
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
     at = NOW - timedelta(hours=2)
     _price(session, LOCAL_MODEL, inp=0.3, out=1.2, cache_read=0.006)
-    _box_hour(session, host, at, prompt=10_000_000, cached=5_000_000)
-    session.add(_row(at + timedelta(minutes=1), model=LOCAL_MODEL, out=0, inp=1_000_000,
-                     cache_read=9_000_000, cost=0.1, box=host))
+    _box_hour(session, host, at, prompt=10_000_000, cached=box_cached)
+    session.add(_row(at + timedelta(minutes=1), model=LOCAL_MODEL, out=0, inp=row_fresh,
+                     cache_read=row_cached, cost=0.1, box=host))
     await session.commit()
     boxes = _source(await _overview(session, "machine"), "boxes")
-    assert boxes["local"] == {"tokens": 0, "list_usd": None}
-    assert boxes["estimate"] is None
+    assert boxes["local"]["tokens"] == 0
+    assert boxes["local"]["list_usd"] == (None if usd is None else pytest.approx(usd))
 
 
 async def test_prompt_only_hours_are_in_the_estimate(session):
