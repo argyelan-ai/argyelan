@@ -50,8 +50,18 @@ behind an admin switch. The page needs one answer that respects that.
    runtime changes nothing in the past. **The hour edge, in one sentence:** an
    hour's own shortfall (its rows above its counter) is used once — first
    against the box-only tokens of the hour before, the rest against the next
-   hour — and an inherited shortfall is never carried further. The ledger
-   knows no model: box traffic is listed as model `unknown`.
+   hour — and an inherited shortfall is never carried further. Box traffic is
+   listed under the model the box booked in that hour
+   (`runtime_token_hours.model`: the engine's own metrics, else the slot
+   runtime at that moment, read when booking; the past filled once from the
+   chats on that box in the same hour, else the nearest within 12 h, else
+   NULL — `model_source` says which). Its list price is `match_price` valid
+   at that hour: (prompt − cached) × input + cached × cache read + written ×
+   output, each field netted on its own. An hour whose cache counter is 0
+   although prompts came takes the box's cache ratio of that UTC week. No
+   model, or a price whose fields are all 0, gives `null` for that part.
+   `sources[boxes].estimate` counts this week's written box tokens with an
+   inferred model, a guessed cache share or no price (null when none).
 5. **The sums add up:** sources (`services` included) = days of this week =
    models, for cloud and local, tokens and list price, both scopes; the
    running week = those days. Proven with random data around midnight, the
@@ -94,10 +104,17 @@ behind an admin switch. The page needs one answer that respects that.
   rows are not subtracted, so if one of those boxes has a counter its box-only
   traffic is too high by them. Live on 2026-12-28: 0 such rows (32 706 rows
   placed, every local row).
-- Rows priced 0 in `model_prices` (the own boxes today) show a list price of
-  0, not `null`.
+- A price whose fields are all 0 (`Lokal …` rows in `model_prices`) is "no
+  list price known": a local row stored at 0 and a box part at such a price
+  show `null`. A cloud row stored at 0 (a flat rate) still shows 0.
+- Measured on a copy of the real rows (28.12.): the week of 21 December is
+  25.0 USD local at list price (0.80 chats + 24.2 boxes), all of the boxes'
+  share with a model taken from the chats (the ledger did not book models
+  before this change); the earlier estimate of 21.0 USD stopped on 27.12.
+  at 16:00 UTC, and up to that hour this answer gives 20.95.
 
 ## Way back
 
 Remove the endpoint and the module; migration 0253 drops `usage_reads`,
-`box_host_id` and the two interval columns. Nothing else reads them.
+`box_host_id`, the interval columns and the model columns of
+`runtime_token_hours` (two models in one hour are summed back into one row). Nothing else reads them.

@@ -6,8 +6,14 @@ machine never show up there. The engine's Prometheus counters do see them, so
 the runtime pulse (services/runtime_pulse.py) also books the counter deltas
 here (services/runtime_token_ledger.py):
 
-  runtime_token_hours     one row per host × engine × UTC hour: prompt,
-                          cached and generated token DELTAS.
+  runtime_token_hours     one row per host × engine × UTC hour × model:
+                          prompt, cached and generated token DELTAS. The
+                          model is what the box served then (``model_source``
+                          says how it is known: ``engine`` its own metrics,
+                          ``runtime`` the slot runtime at that moment — both
+                          read when booking; ``same_hour`` / ``near`` taken
+                          once from the chats on that box, migration 0253).
+                          NULL = no evidence.
   runtime_token_counters  the last counter values booked per host × engine,
                           so a backend restart neither double counts nor
                           loses tokens.
@@ -18,7 +24,7 @@ the history of what its box served.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Float, UniqueConstraint, text
+from sqlalchemy import BigInteger, DateTime, Float, String, UniqueConstraint, text
 from sqlmodel import Column, Field, SQLModel
 
 
@@ -29,6 +35,8 @@ class RuntimeTokenHour(SQLModel, table=True):
     host_id: uuid.UUID = Field(index=True)
     engine: str = Field(max_length=32)
     hour: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False, index=True))
+    model: str | None = Field(default=None, sa_column=Column(String(255), nullable=True))
+    model_source: str | None = Field(default=None, sa_column=Column(String(16), nullable=True))
     prompt_tokens: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     cached_tokens: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     generated_tokens: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
@@ -37,7 +45,8 @@ class RuntimeTokenHour(SQLModel, table=True):
     )
 
     __table_args__ = (
-        UniqueConstraint("host_id", "engine", "hour", name="uq_runtime_token_hours_host_engine_hour"),
+        UniqueConstraint("host_id", "engine", "hour", "model", name="uq_runtime_token_hours_host_engine_hour_model",
+                         postgresql_nulls_not_distinct=True),
     )
 
 

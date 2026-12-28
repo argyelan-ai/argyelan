@@ -565,6 +565,14 @@ rules:
       - {test: "backend/tests/test_usage_overview.py::test_a_box_model_from_an_unknown_provider_is_warned_not_dropped"}
       - {test: "backend/tests/test_usage_overview.py::test_the_provider_lists_are_the_same_in_the_code_and_the_migration"}
       - {test: "backend/tests/test_usage_overview.py::test_the_terminal_without_chats_follows_the_harvest_rhythm"}
+      - {test: "backend/tests/test_usage_overview.py::test_box_traffic_has_its_model_and_its_list_price"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_box_hour_is_priced_at_the_price_valid_then"}
+      - {test: "backend/tests/test_usage_overview.py::test_no_model_or_no_price_is_null_never_zero"}
+      - {test: "backend/tests/test_usage_overview.py::test_an_hour_without_a_cache_counter_takes_the_weeks_ratio"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_model_taken_from_the_chats_nearby_is_marked"}
+      - {test: "backend/tests/test_runtime_token_ledger.py::test_each_model_of_an_hour_gets_its_own_row"}
+      - {test: "backend/tests/test_runtime_token_ledger.py::test_the_pulse_hands_the_model_to_the_ledger"}
+      - {test: "backend/tests/test_usage_overview_postgres.py::test_migration_0253_gives_each_box_hour_the_model_of_its_chats"}
       - {test: "backend/tests/test_usage_overview.py::test_the_answer_names_no_title_folder_session_or_file"}
     status: active
     checked: 2026-12-28
