@@ -12,7 +12,10 @@ a view can tell Argyelan's own traffic from the rest without reading a path:
   terminal  harness ``operator-session``, ``grok`` or ``hermes`` (only the
             host log / ledger book these), and ``host`` rows read from a
             ``.claude/projects/`` folder (the lead's and the operator's
-            sessions on this machine)
+            sessions on this machine), and every row whose ``source_file``
+            is a keyed stand-in (``terminal:...``, usage_scope.file_key:
+            only a source outside Argyelan is booked so; seen when 0252
+            runs again after a downgrade)
   service   bench studio rows (``source_file`` ``bench-entry:...``)
   chat      everything else (agent folders, chats, head runs)
 
@@ -39,6 +42,7 @@ _PLACE = """
 UPDATE model_usage_events SET origin = CASE
     WHEN harness IN ('operator-session', 'grok', 'hermes') THEN 'terminal'
     WHEN harness = 'host' AND source_file LIKE '%/.claude/projects/%' THEN 'terminal'
+    WHEN source_file LIKE 'terminal:%' THEN 'terminal'
     WHEN source_file LIKE 'bench-entry:%' THEN 'service'
     ELSE 'chat'
 END

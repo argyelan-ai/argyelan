@@ -21,6 +21,9 @@
    the chats on that box, ``same_hour`` or ``near``, else NULL). The unique
    key becomes host × engine × hour × model (NULLs not distinct): two models
    in one hour are two rows. Downgrade sums them back into one row.
+5. ``runtime_token_hours.uncounted``: the box worked in that hour while the
+   usage-scope switch was off (booked by the ledger from now on; false for
+   the past, when nothing switched the ledger off).
 
 No path, no name: reader ids, times, a host id.
 
@@ -127,6 +130,8 @@ def upgrade() -> None:
         op.execute(_PLACE.format(table=table))
     op.add_column("runtime_token_hours", sa.Column("model", sa.String(length=255), nullable=True))
     op.add_column("runtime_token_hours", sa.Column("model_source", sa.String(length=16), nullable=True))
+    op.add_column("runtime_token_hours", sa.Column("uncounted", sa.Boolean(), nullable=False,
+                                                   server_default=sa.false()))
     op.drop_constraint("uq_runtime_token_hours_host_engine_hour", "runtime_token_hours", type_="unique")
     op.execute("ALTER TABLE runtime_token_hours ADD CONSTRAINT uq_runtime_token_hours_host_engine_hour_model "
                "UNIQUE NULLS NOT DISTINCT (host_id, engine, hour, model)")
@@ -152,6 +157,7 @@ def downgrade() -> None:
     op.drop_constraint("uq_runtime_token_hours_host_engine_hour_model", "runtime_token_hours", type_="unique")
     op.create_unique_constraint("uq_runtime_token_hours_host_engine_hour", "runtime_token_hours",
                                 ["host_id", "engine", "hour"])
+    op.drop_column("runtime_token_hours", "uncounted")
     op.drop_column("runtime_token_hours", "model_source")
     op.drop_column("runtime_token_hours", "model")
     for table in ("model_usage_events", "model_usage_events_removed"):

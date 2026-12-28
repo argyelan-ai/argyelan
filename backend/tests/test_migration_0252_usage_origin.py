@@ -17,6 +17,8 @@ ROWS = {
     ("grok", "/h/.grok/logs/unified.jsonl"): "terminal",
     ("hermes", "/h/.hermes/state.db"): "terminal",
     ("host", "/h/.claude/projects/-h-lead/s.jsonl"): "terminal",
+    # booked by the switch since ADR-125: only a keyed stand-in of the path
+    ("host", "terminal:" + "a" * 64): "terminal",
     ("host", "/h/.mc/agents/boss/claude-config/projects/p/s.jsonl"): "chat",
     ("cli-bridge", "/h/.mc/agents/rex/claude-config/projects/p/s.jsonl"): "chat",
     ("cli-bridge", "/h/.mc/agents/alpha/omp-sessions/s.jsonl"): "chat",
@@ -72,6 +74,11 @@ async def test_existing_rows_are_placed_and_the_way_back_keeps_them():
 
             _alembic(url, "upgrade", "0252_usage_origin")
             assert await db.fetchval("SELECT count(*) FROM model_usage_events WHERE origin IS NULL") == 0
+            # Run again: every row lands where it did, the keyed stand-ins in terminal too.
+            assert {
+                (r["harness"], r["source_file"]): r["origin"]
+                for r in await db.fetch("SELECT harness, source_file, origin FROM model_usage_events")
+            } == ROWS
         finally:
             await db.close()
     finally:

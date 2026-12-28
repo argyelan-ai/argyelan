@@ -13,7 +13,9 @@ here (services/runtime_token_ledger.py):
                           ``runtime`` the slot runtime at that moment — both
                           read when booking; ``same_hour`` / ``near`` taken
                           once from the chats on that box, migration 0253).
-                          NULL = no evidence.
+                          NULL = no evidence. ``uncounted``: the box
+                          worked in that hour while the usage-scope switch
+                          was off, so the hour is only partly counted.
   runtime_token_counters  the last counter values booked per host × engine,
                           so a backend restart neither double counts nor
                           loses tokens.
@@ -24,7 +26,7 @@ the history of what its box served.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, Float, String, UniqueConstraint, text
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, String, UniqueConstraint, false, text
 from sqlmodel import Column, Field, SQLModel
 
 
@@ -40,6 +42,9 @@ class RuntimeTokenHour(SQLModel, table=True):
     prompt_tokens: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     cached_tokens: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
     generated_tokens: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
+    # The box worked in this hour while "count everything" was off: part of
+    # the hour went uncounted (runtime_token_ledger.book_counters).
+    uncounted: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     updated_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), nullable=False, server_default=text("CURRENT_TIMESTAMP"))
     )

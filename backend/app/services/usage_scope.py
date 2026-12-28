@@ -142,12 +142,13 @@ async def box_map(session: AsyncSession) -> dict[str, object]:
     return (await _box_rules(session))[0]
 
 
-async def _box_rules(session: AsyncSession) -> tuple[dict[str, object], set[str]]:
+async def _box_rules(session: AsyncSession) -> tuple[dict[str, object], set[str], set[str]]:
     """model key → the one box (hosts.id) that serves it. The enabled
     runtimes decide; a model no enabled runtime serves falls back to the
     disabled ones (an old recipe stays disabled when a box moves). A model on
     two boxes, or also on a cloud runtime, has no box: it cannot be known
-    where an answer ran. Also returns every model key some box serves."""
+    where an answer ran. Also returns every model key some box serves, and
+    every model key some runtime serves."""
     from app.models.runtime import Runtime
 
     seen: dict[bool, dict[str, tuple[set, bool]]] = {True: {}, False: {}}
@@ -163,7 +164,8 @@ async def _box_rules(session: AsyncSession) -> tuple[dict[str, object], set[str]
             seen[bool(rt.enabled)][model_key(ident)] = (hosts, cloud)
     decided = {**seen[False], **seen[True]}
     on_a_box = {k for k, (h, _) in decided.items() if h}
-    return {k: next(iter(h)) for k, (h, cloud) in decided.items() if len(h) == 1 and not cloud}, on_a_box
+    return ({k: next(iter(h)) for k, (h, cloud) in decided.items() if len(h) == 1 and not cloud}, on_a_box,
+            set(decided))
 
 
 async def box_for(session: AsyncSession, model: str | None, *, provider: str | None,
@@ -175,9 +177,33 @@ async def box_for(session: AsyncSession, model: str | None, *, provider: str | N
     return (await box_map(session)).get(model_key(model))
 
 
+def _hour_of(at: datetime) -> datetime:
+    from app.utils import ensure_aware
+
+    return ensure_aware(at).replace(minute=0, second=0, microsecond=0)
+
+
+async def _booked_by_ledger(session: AsyncSession, hours: set[datetime]) -> dict[tuple, set]:
+    """(UTC hour, model key) → the boxes whose ledger booked that model in
+    that hour."""
+    from app.models.runtime_token import RuntimeTokenHour
+
+    out: dict[tuple, set] = {}
+    wanted = sorted(hours)
+    for i in range(0, len(wanted), 500):
+        for host, at, model in (await session.exec(
+            select(RuntimeTokenHour.host_id, RuntimeTokenHour.hour, RuntimeTokenHour.model).where(
+                RuntimeTokenHour.hour.in_(wanted[i:i + 500]), RuntimeTokenHour.model.is_not(None))
+        )).all():
+            out.setdefault((_hour_of(at), model_key(model)), set()).add(host)
+    return out
+
+
 async def place_boxes(session: AsyncSession, since: datetime) -> int:
     """Fix the box of the rows booked since ``since`` (``box_host_id``), from
-    the runtimes of this moment. Only rows booked as local; rows already
+    the runtimes of this moment; a model no runtime serves any more (the box
+    changed recipes since the answer) takes the one box whose ledger booked
+    that model in the row's hour. Only rows booked as local; rows already
     placed are never touched, so a later change to a runtime changes nothing
     in the past. Local rows left without a box are counted in the log (no
     names): they are not taken from any box counter, so a box that served
@@ -186,22 +212,28 @@ async def place_boxes(session: AsyncSession, since: datetime) -> int:
 
     from app.models.model_usage import ModelUsageEvent
 
-    where, on_a_box = await _box_rules(session)
+    where, on_a_box, served = await _box_rules(session)
     rows = (await session.exec(
         select(ModelUsageEvent.id, ModelUsageEvent.model, ModelUsageEvent.provider,
-               ModelUsageEvent.locality).where(
+               ModelUsageEvent.locality, ModelUsageEvent.ts).where(
             ModelUsageEvent.box_host_id.is_(None),
             ModelUsageEvent.harvested_at >= since,
         )
     )).all()
+    booked = await _booked_by_ledger(session, {
+        _hour_of(ts) for _id, model, provider, locality, ts in rows
+        if booked_local(provider, locality) and model_key(model) not in served})
     by_box: dict[object, list] = {}
     unplaced = 0
-    for row_id, model, provider, locality in rows:
+    for row_id, model, provider, locality, ts in rows:
         if not booked_local(provider, locality):
             if locality is None and provider not in CLOUD_PROVIDERS and model_key(model) in on_a_box:
                 unplaced += 1
             continue
         host = where.get(model_key(model))
+        if host is None and model_key(model) not in served:
+            hosts = booked.get((_hour_of(ts), model_key(model)), set())
+            host = next(iter(hosts)) if len(hosts) == 1 else None
         if host is None:
             if locality == "local" or model_key(model) in on_a_box:
                 unplaced += 1

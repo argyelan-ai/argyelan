@@ -1224,8 +1224,9 @@ async def run_harvest(
     from app.services.claude_chat_runner import CHATS_DIRNAME
 
     # Which passes finished (usage_reads: the overview's measured_at/stale).
-    # A missing agent folder is no reading.
-    chats_read = any(Path(b).exists() for b in agent_base_paths)
+    # The chats are read from the agent folders and the head runs; neither
+    # folder there is no reading.
+    chats_read = any(Path(b).exists() for b in agent_base_paths) or Path(heads_root).is_dir()
     outside_read = True
     try:
         for base_str in agent_base_paths:
