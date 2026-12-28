@@ -17,7 +17,7 @@ import shutil
 from pathlib import Path
 from typing import Awaitable, Callable
 
-HOST_FREE_MIN_BYTES = 30 * 10**9
+HOST_FREE_MIN_BYTES = 15 * 10**9
 DOCKER_FREE_MIN_BYTES = 10 * 10**9
 LAYER_MAX_BYTES = 5 * 10**9
 

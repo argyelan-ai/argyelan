@@ -242,7 +242,7 @@ MC's own `docker exec -u 0` holds the five (for §8).
 `/workspace/files` as long as the chat. **What a place wrote is hostile to
   the host:** a link in these folders can point at another chat. MC opens
   files there (Files, attachments, journal, cleanup) without following links
-  and only below the place's own folder. No place starts below 30 GB free on
+  and only below the place's own folder. No place starts below 15 GB free on
 the host or 10 GB in Docker; a card above 5 GB per place **[A]**. After 30
 days unused a place's folders go (never unsaved git work, never Files without
 the operator's yes) — **live before the first place is 30 days old.**
