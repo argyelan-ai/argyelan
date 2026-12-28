@@ -40,7 +40,10 @@ that part, and so does a local row stored at 0. ``sources[boxes].estimate``
 says, for this week, how many written box tokens have a model taken from
 the chats nearby (``inferred_tokens``), a guessed cache share
 (``cache_guessed_tokens``) or no price (``unpriced_tokens``); null when
-none. Without a model the traffic is listed as ``unknown``.
+all three are 0, otherwise all three are set. The three overlap: one hour
+can have an inferred model, a guessed cache share and no price at once, so
+they are never added up. Without a model the traffic is listed as
+``unknown``.
 
 The sums add up: the sources (``services`` included) = the days of this week
 = the models, for cloud and local, tokens and list price; and the running
