@@ -522,7 +522,9 @@ Held ones go in the order they were sent, and nothing from the queue starts whil
 one is held. The surface shows "held" only where the adapter says so, and the
 adapter says so only where the extension answered that it holds it; elsewhere
 everything is as before. After a restart a held message is one that the agent
-never got (`lost`), unless the harness's own record has it.
+never got (`lost`), unless the harness's own record has it. It is not sent again by itself: the record is
+written after omp hands a message to the model, so a process that died in between may have acted on it
+without a trace, and only the person can tell whether to send it again.
 
 **[T] The order pipe.** Orders go from the adapter to the extension on a pipe of
 their own, one JSON line each, and the answers come back on the report pipe; the
