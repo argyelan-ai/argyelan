@@ -1845,7 +1845,7 @@ class Hand:
         #: line of an earlier one (still on its way) never types into the next.
         #: It starts anywhere: a keeper that started again does not repeat one.
         self.takes = secrets.randbelow(1 << 40)
-        self._ready: set[tuple[int, str]] = set()  # (take, tab) made ready for an address
+        self._ready: set[str] = set()  # the tabs made ready for an address in this take
         self._there_at_take: set[str] = set()  # the tabs when control was taken
 
     # -- take, hold, done -------------------------------------------------
@@ -1981,11 +1981,11 @@ class Hand:
         k = self.keeper
         tab = k.front
         info = k.targets.get(tab) if tab else None
-        if info is None or k.shows_a_page_in(info) or (self.takes, tab) in self._ready:
+        if info is None or k.shows_a_page_in(info) or tab in self._ready:
             return
         if k.shows_a_page() and tab in self._there_at_take:
             return
-        self._ready.add((self.takes, tab))
+        self._ready.add(tab)
         await self._press(["Control_L", "l"])
         await self._press(["BackSpace"])
 
