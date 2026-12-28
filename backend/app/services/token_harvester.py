@@ -1127,6 +1127,9 @@ def _dispatch_task_for_rec(
 
 
 _PLACE_SKIP_FOLDERS = frozenset({".mc", "journal", "previews"})
+#: A place may write what it likes: a larger file is not read (one line without
+#: an end would be held in memory whole). omp's own sessions stay far below.
+_PLACE_FILE_MAX_BYTES = 256 * 1024 * 1024
 
 
 def _place_omp_session_files(places_root: Path) -> list[tuple[uuid.UUID, Path, Path]]:
@@ -1170,6 +1173,9 @@ def _place_omp_session_files(places_root: Path) -> list[tuple[uuid.UUID, Path, P
                     continue
                 try:
                     if not file_entry.is_file(follow_symlinks=False):
+                        continue
+                    if file_entry.stat(follow_symlinks=False).st_size > _PLACE_FILE_MAX_BYTES:
+                        logger.warning("run_harvest: a session file of place %s is too large, not read", place_id)
                         continue
                 except OSError:
                     continue

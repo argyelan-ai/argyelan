@@ -19,7 +19,8 @@ from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
 from app.models.model_usage import ModelUsageEvent
 from app.models.usage_read import UsageRead
-from app.services.token_harvester import run_harvest
+from app.services import token_harvester
+from app.services.token_harvester import _count_lines, _place_omp_session_files, harvest_file, run_harvest
 from tests.test_token_harvester import _make_omp_line
 
 pytestmark = pytest.mark.asyncio
@@ -186,3 +187,42 @@ async def test_place_symlinks_are_never_followed_and_bad_lines_do_not_stop_it(se
     # Reading again does not hang or fail on the never-ending last line.
     stats = await _harvest(session, root)
     assert stats["source_errors"] == 0
+
+
+def _linked(tmp_path: Path, what: str) -> tuple[Path, Path]:
+    """A places folder where one part of the way to a session is a link to a
+    folder or file outside: ``(places root, the file as the harvester names it)``."""
+    pid = str(uuid.uuid4())
+    real = tmp_path / "outside" / pid
+    (real / "omp" / "cwd").mkdir(parents=True)
+    (real / "omp" / "cwd" / "a.jsonl").write_text(_omp("x1") + "\n")
+    root = tmp_path / "places"
+    parts = {"place": Path(pid), "omp": Path(pid, "omp"), "folder": Path(pid, "omp", "cwd"), "file": Path(pid, "omp", "cwd", "a.jsonl")}
+    link = root / parts[what]
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "outside" / parts[what])
+    return root, root / parts["file"]
+
+
+@pytest.mark.parametrize("what", ["place", "omp", "folder", "file"])
+async def test_the_search_itself_follows_no_link(tmp_path, what):
+    root, _ = _linked(tmp_path, what)
+    assert _place_omp_session_files(root) == []
+
+
+@pytest.mark.parametrize("what", ["omp", "folder", "file"])
+async def test_a_link_put_there_after_the_search_is_not_opened(tmp_path, what):
+    """Between the search and the reading the place can swap a part of the way."""
+    root, path = _linked(tmp_path, what)
+    place = root / path.relative_to(root).parts[0]
+    assert harvest_file(str(path)) != []  # followed, it would be read
+    assert harvest_file(str(path), root=place) == []
+    assert _count_lines(str(path), root=place) == 0
+
+
+async def test_a_file_too_large_is_left_alone(tmp_path, monkeypatch):
+    root = tmp_path / "places"
+    small = _place_file(root, uuid.uuid4(), [_omp("s1")])
+    _place_file(root, uuid.uuid4(), [_omp("b1")] * 9)
+    monkeypatch.setattr(token_harvester, "_PLACE_FILE_MAX_BYTES", small.stat().st_size)
+    assert [path for _, _, path in _place_omp_session_files(root)] == [small]
