@@ -131,7 +131,7 @@ def _make_omp_line(
             "output": output_tokens,
             "cacheRead": cache_read,
             "cacheWrite": cache_write,
-            "totalTokens": input_tokens + output_tokens,
+            "totalTokens": input_tokens + output_tokens + cache_read + cache_write,
             "cost": {
                 "input": 0.00403872,
                 "output": 0.000135,
@@ -2909,6 +2909,147 @@ class TestOmpTokenDeltaDerivation:
         assert derived_sum == 21860 + 179 + 163  # session start + growth deltas
         assert derived_sum < raw_sum  # a 1:1 harvest stores ~3.6x more here;
         # over a real worker day (3.396 events, Ø 81.900 input) it explodes ~100x
+
+    def test_omp_line_that_reports_cache_read_keeps_its_own_split(self, tmp_path):
+        """Today's omp: input is fresh, cacheRead the cached prefix, totalTokens
+        their sum with output. A line must be booked as it says."""
+        from app.services.token_harvester import harvest_file
+
+        line = _make_omp_line(
+            short_id="a1", response_id="r1", input_tokens=717, output_tokens=159,
+            cache_read=304256, cache_write=0,
+        )
+        session_file = self._write_session(tmp_path, [line])
+        records = harvest_file(str(session_file), processed_lines=0)
+
+        assert len(records) == 1
+        assert (records[0]["input_tokens"], records[0]["cache_read_tokens"],
+                records[0]["output_tokens"]) == (717, 304256, 159)
+
+    def test_a_session_that_stops_reporting_for_a_while_is_decided_per_line(self, tmp_path):
+        """Real shape of September: the engine reported its cache, then for
+        some calls not, then again. Only the first call without is taken as a
+        miss; the ones after it read what the call before had read."""
+        from app.services.token_harvester import harvest_file
+
+        calls = [(1000, 0), (50, 950), (2000, 0), (2100, 0), (2250, 0), (60, 2250), (3000, 0)]
+        session_file = self._write_session(tmp_path, [
+            _make_omp_line(short_id=f"a{n}", response_id=f"r{n}", input_tokens=i, output_tokens=10, cache_read=c)
+            for n, (i, c) in enumerate(calls)])
+        want = [(1000, 0), (50, 950), (2000, 0), (100, 2000), (150, 2100), (60, 2250), (3000, 0)]
+        for start in range(len(calls) + 1):  # the same from wherever the reading goes on
+            records = harvest_file(str(session_file), processed_lines=start)
+            assert [(r["input_tokens"], r["cache_read_tokens"]) for r in records] == want[start:]
+
+    def test_new_session_offset_resume_still_knows_the_session_kind(self, tmp_path):
+        from app.services.token_harvester import harvest_file
+
+        session_file = self._write_session(
+            tmp_path,
+            [
+                _make_omp_line(short_id="a1", response_id="r1", input_tokens=1000, output_tokens=10),
+                _make_omp_line(short_id="a2", response_id="r2", input_tokens=50, output_tokens=10,
+                               cache_read=950),
+            ],
+        )
+        records = harvest_file(str(session_file), processed_lines=1)
+        assert [(r["input_tokens"], r["cache_read_tokens"]) for r in records] == [(50, 950)]
+
+    async def test_backfill_repairs_new_omp_rows_and_keeps_right_ones(self, tmp_path, async_db_session):
+        """Wrongly booked new-kind row (cache read lost to the old derivation)
+        is repaired; a row already booked as reported stays untouched."""
+        from app.services.token_harvester import backfill_omp_token_deltas
+
+        agents_dir = tmp_path / "agents"
+        session_file = agents_dir / "sparky" / "omp-sessions" / "--workspace--" / (
+            "2026-12-28T10-00-00-000Z_01a00000.jsonl"
+        )
+        session_file.parent.mkdir(parents=True)
+        session_file.write_text(
+            _make_omp_line(short_id="a1", response_id="r1", input_tokens=717, output_tokens=159,
+                           cache_read=304256, cache_write=0, timestamp="2026-12-28T10:00:00.000Z") + "\n"
+            + _make_omp_line(short_id="a2", response_id="r2", input_tokens=10, output_tokens=5,
+                             cache_read=100, cache_write=0, timestamp="2026-12-28T10:00:01.000Z") + "\n"
+        )
+        sess_id = "2026-12-28T10-00-00-000Z_01a00000"
+        rows = [
+            ("r1", 717, 0, (717 * 0.6 + 159 * 2.2) / 1e6, datetime(2026, 12, 28, 10, 0, tzinfo=timezone.utc)),
+            ("r2", 10, 100, (10 * 0.6 + 100 * 0.06 + 5 * 2.2) / 1e6, datetime(2026, 12, 28, 10, 0, 1, tzinfo=timezone.utc)),
+        ]
+        async_db_session.add(
+            ModelPrice(
+                id=uuid.uuid4(), model_pattern="Qwen/Qwen3.6-35B-A3B-FP8",
+                input_per_mtok=0.6, output_per_mtok=2.2, cache_read_per_mtok=0.06,
+                cache_write_per_mtok=0.12, priority=50,
+                valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc), currency="USD",
+            )
+        )
+        for rid, inp, cache, cost, ts in rows:
+            async_db_session.add(
+                ModelUsageEvent(
+                    id=uuid.uuid4(), harness="omp", model="Qwen/Qwen3.6-35B-A3B-FP8",
+                    provider="mc-openai", session_id=sess_id,
+                    message_uuid=f"{sess_id}:{rid}", input_tokens=inp, output_tokens=159 if rid == "r1" else 5,
+                    cache_read_tokens=cache, cache_write_tokens=0, cost_usd=cost, ts=ts,
+                    source_file=str(session_file),
+                )
+            )
+        # A chat with its own place: the measured rows live in these files, not
+        # under an agent's omp-sessions folder.
+        places_root = tmp_path / "places"
+        place_id = uuid.uuid4()
+        place_dir = places_root / str(place_id)
+        place_file = place_dir / "omp" / "--workspace--" / "2026-12-28T09-00-00-000Z_01b00000.jsonl"
+        place_file.parent.mkdir(parents=True)
+        place_file.write_text(
+            _make_omp_line(short_id="p1", response_id="rp1", input_tokens=717, output_tokens=159,
+                           cache_read=304256, cache_write=0, timestamp="2026-12-28T09:00:00.000Z") + "\n"
+        )
+        p_sid = "2026-12-28T09-00-00-000Z_01b00000"
+        async_db_session.add(
+            ModelUsageEvent(
+                id=uuid.uuid4(), harness="omp", model="Qwen/Qwen3.6-35B-A3B-FP8",
+                provider="mc-openai", session_id=p_sid, message_uuid=f"{p_sid}:rp1",
+                input_tokens=717, output_tokens=159, cache_read_tokens=0, cache_write_tokens=0,
+                cost_usd=(717 * 0.6 + 159 * 2.2) / 1e6,
+                ts=datetime(2026, 12, 28, 9, 0, tzinfo=timezone.utc), source_file=str(place_file),
+            )
+        )
+        await async_db_session.commit()
+
+        stats = await backfill_omp_token_deltas(
+            async_db_session, agent_base_paths=[str(agents_dir)], places_root=str(places_root),
+            heads_root=str(tmp_path / "no-heads"),
+        )
+        assert stats["events_matched"] == 3
+        assert stats["events_corrected"] == 2
+        by_uuid = {r.message_uuid: r for r in (await async_db_session.exec(select(ModelUsageEvent))).all()}
+        r1 = by_uuid[f"{sess_id}:r1"]
+        assert (r1.input_tokens, r1.cache_read_tokens) == (717, 304256)
+        assert r1.cost_usd == pytest.approx((717 * 0.6 + 304256 * 0.06 + 159 * 2.2) / 1e6)
+        r2 = by_uuid[f"{sess_id}:r2"]
+        assert (r2.input_tokens, r2.cache_read_tokens) == (10, 100)
+        assert r2.cost_usd == pytest.approx((10 * 0.6 + 100 * 0.06 + 5 * 2.2) / 1e6)
+        rp = by_uuid[f"{p_sid}:rp1"]
+        assert (rp.input_tokens, rp.cache_read_tokens) == (717, 304256)
+        assert rp.cost_usd == pytest.approx((717 * 0.6 + 304256 * 0.06 + 159 * 2.2) / 1e6)
+
+        stats2 = await backfill_omp_token_deltas(
+            async_db_session, agent_base_paths=[str(agents_dir)], places_root=str(places_root),
+            heads_root=str(tmp_path / "no-heads"),
+        )
+        assert stats2["events_corrected"] == 0
+
+        # The same answer once more in the file, with other numbers: the first
+        # one is what was booked, and it stays.
+        with session_file.open("a") as fh:
+            fh.write(_make_omp_line(short_id="a9", response_id="r1", input_tokens=5, output_tokens=159,
+                                    cache_read=7, timestamp="2026-12-28T10:00:02.000Z") + "\n")
+        stats3 = await backfill_omp_token_deltas(
+            async_db_session, agent_base_paths=[str(agents_dir)], places_root=str(places_root),
+            heads_root=str(tmp_path / "no-heads"),
+        )
+        assert (stats3["events_matched"], stats3["events_corrected"]) == (3, 0)
 
     async def test_backfill_corrects_legacy_full_context_rows(self, tmp_path, async_db_session):
         """DoD: the backfill rewrites legacy omp rows (full-context input,

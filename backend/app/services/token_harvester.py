@@ -215,6 +215,8 @@ def _valid_record(rec: dict[str, Any]) -> bool:
     for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"):
         if not _token_count(rec.get(key)):
             return False
+    if "omp_self_split" in rec and not isinstance(rec["omp_self_split"], bool):
+        return False
     return True
 
 
@@ -404,6 +406,9 @@ def _parse_omp_line(d: dict[str, Any], session_id: str | None) -> dict[str, Any]
     cache_write = _usage_token(usage, "cacheWrite")
     if None in (input_tokens, output_tokens, cache_read, cache_write):
         return None
+    # Did the line say itself what came from the cache? Then input is only the
+    # fresh part (split_omp_context).
+    self_split = bool(cache_read or cache_write)
 
     sess = session_id or ""
     msg_uuid = f"{sess}:{dedup_id}"
@@ -422,6 +427,7 @@ def _parse_omp_line(d: dict[str, Any], session_id: str | None) -> dict[str, Any]
         "output_tokens": output_tokens,
         "cache_read_tokens": cache_read,
         "cache_write_tokens": cache_write,
+        "omp_self_split": self_split,
     }
 
 
@@ -435,22 +441,23 @@ def _derive_omp_session_id(path: str) -> str:
 
 
 def split_omp_context(input_tokens: int, prev_input_tokens: int) -> tuple[int, int]:
-    """Splits one omp ``usage.input`` reading into (fresh_input, cache_read).
+    """(fresh_input, cache_read) of an omp call that reported no cache, after
+    another one that reported none.
 
-    omp (OpenAI-completions convention) reports the ENTIRE prompt — the full
-    conversation context — as ``usage.input`` on every call, with the cached
-    prefix as an unreported subset (``cacheRead`` stays 0 on local vLLM).
-    Claude Code, in contrast, reports the cached prefix as
-    ``cache_read_input_tokens`` and only the delta as ``input_tokens``.
-    Harvesting omp's number 1:1 made an omp worker look ~100x more expensive
-    than a Claude worker on the Insights page.
-
-    Session-sequence derivation (one JSONL file == one omp session, records
-    in file order):
-        fresh_input = max(0, input - input_prev)
-        cache_read  = min(input, input_prev)
-    The first message of a session (prev=0) is all fresh. A shrinking context
-    (compaction) yields fresh=0 / cache=input — never a negative delta.
+    Decided per line, as omp writes both kinds, also within one session (an
+    engine that did not report its cache for a while, September):
+    - A line with ``cacheRead`` or ``cacheWrite`` says its own split: booked as
+      it says.
+    - A line without, right after one that reported: a real cache miss, all
+      fresh. (The first line of a stretch without reports looks the same and
+      counts as fresh too.)
+    - A line without, after another without: ``input`` is the ENTIRE prompt
+      with the cached part unreported. Taking it 1:1 made an omp worker look
+      ~100x more expensive than a Claude worker. So:
+          fresh_input = max(0, input - input_prev)
+          cache_read  = min(input, input_prev)
+      The first call of a session (prev=0) is all fresh. A shrinking context
+      (compaction) yields fresh=0 / cache=input, never a negative delta.
     """
     fresh = max(0, input_tokens - prev_input_tokens)
     cached = min(input_tokens, prev_input_tokens)
@@ -523,11 +530,10 @@ def harvest_file(
     # The header position is NOT fixed (in practice: `title` line first,
     # session usually line 2) → check every line with a substring guard.
     header_cwd = ""
-    # omp usage.input is FULL CONTEXT per call (see split_omp_context) — the
-    # delta derivation needs the running previous reading across the whole
-    # session, INCLUDING lines before the offset-resume point (they set the
-    # baseline for the first emitted record).
+    # A call that reports no cache is compared with the call before it
+    # (split_omp_context), INCLUDING lines before the offset-resume point.
     omp_prev_input = 0
+    omp_prev_reported = False
     try:
         if root is not None:
             f = _open_place_text(root, path)
@@ -571,10 +577,11 @@ def harvest_file(
                         continue
                     if rec.get("harness") == "omp":
                         raw_input = rec["input_tokens"]
-                        fresh, cached = split_omp_context(raw_input, omp_prev_input)
-                        rec["input_tokens"] = fresh
-                        rec["cache_read_tokens"] = cached
-                        omp_prev_input = raw_input
+                        reported = rec.pop("omp_self_split")
+                        if not reported and not omp_prev_reported:
+                            rec["input_tokens"], rec["cache_read_tokens"] = split_omp_context(
+                                raw_input, omp_prev_input)
+                        omp_prev_input, omp_prev_reported = raw_input, reported
                         rec["session_id"] = chat_session_id
                     if i < processed_lines:
                         continue
@@ -2316,79 +2323,119 @@ async def backfill_omp_token_deltas(
     session: AsyncSession,
     *,
     agent_base_paths: list[str] | None = None,
+    places_root: str | None = None,
+    heads_root: str | None = None,
     all_prices: list[ModelPrice] | None = None,
     commit: bool = True,
 ) -> dict[str, int]:
-    """One-time correction pass for omp events harvested with FULL-CONTEXT
-    ``usage.input`` values (pre split_omp_context data).
+    """Correction pass for omp events booked with the wrong split.
 
-    Re-derives fresh_input/cache_read per omp session from the JSONL source
-    files (the source of truth — same derivation as harvest_file) and UPDATEs
-    the matching model_usage_events rows, including a cost_usd recompute from
-    the corrected token counts.
-
-    Idempotent: the derived values are a pure function of the file contents,
-    so a second run finds every row already correct and corrects 0 events.
-    Only omp sessions (``*/omp-sessions/**/*.jsonl`` under the agent base
-    paths) are touched — Claude/Grok/Hermes events are never rewritten.
+    Covers both omp kinds:
+    - old omp rows booked with FULL-CONTEXT ``usage.input`` (pre
+      split_omp_context), re-derived as before;
+    - today's omp rows whose self-reported fresh/cacheRead split was lost to
+      that derivation, repaired to what the line says.
+    Rows already matching the source are left untouched (idempotent). The
+    source files are all omp ones the harvester reads: agent
+    ``*/omp-sessions/**/*.jsonl``, place ``omp/<cwd>/**/*.jsonl`` and head-run
+    ``omp-sessions/**/*.jsonl``. Claude/Grok/Hermes events are never rewritten.
     """
     from app.config import settings as app_settings
 
     if agent_base_paths is None:
         harvest_paths = getattr(app_settings, "token_harvest_paths", ["~/.mc/agents"])
         agent_base_paths = [_expand_harvest_path(p) for p in harvest_paths]
+    if places_root is None:
+        from app.services.places import place_root
+
+        places_root = str(place_root())
+    if heads_root is None:
+        heads_root = str(getattr(app_settings, "heads_root", _host_home() / ".mc" / "heads"))
     if all_prices is None:
         prices_result = await session.exec(select(ModelPrice))
         all_prices = list(prices_result.all())
 
-    stats = {"files_scanned": 0, "events_matched": 0, "events_corrected": 0}
+    files: list[tuple[Path, Path | None]] = []
     for base_str in agent_base_paths:
         base = Path(base_str)
         if not base.exists():
             continue
-        for jsonl_path in sorted(base.glob("*/omp-sessions/**/*.jsonl")):
-            stats["files_scanned"] += 1
-            for rec in harvest_file(str(jsonl_path), 0):
-                row_result = await session.exec(
-                    select(
-                        ModelUsageEvent.id,
-                        ModelUsageEvent.input_tokens,
-                        ModelUsageEvent.cache_read_tokens,
-                        ModelUsageEvent.output_tokens,
-                        ModelUsageEvent.cache_write_tokens,
-                        ModelUsageEvent.model,
-                        ModelUsageEvent.ts,
-                    ).where(ModelUsageEvent.message_uuid == rec["uuid"])
+        files.extend((p, None) for p in sorted(base.glob("*/omp-sessions/**/*.jsonl")))
+    try:
+        files.extend((path, place_dir) for _, place_dir, path in _place_omp_session_files(Path(places_root)))
+    except Exception:  # noqa: BLE001 — a missing/hostile places root is no source
+        pass
+    heads = Path(heads_root)
+    if heads.is_dir():
+        for run_dir in sorted(heads.iterdir()):
+            if not _RUN_ID_RE.match(run_dir.name) or not run_dir.is_dir():
+                continue
+            spec = _read_head_spec(run_dir)
+            if spec is None or spec.get("harness") != "omp":
+                continue
+            files.extend((p, None) for p in sorted(run_dir.glob(_HEAD_TRANSCRIPT_GLOBS["omp"])))
+
+    stats = {"files_scanned": 0, "events_matched": 0, "events_corrected": 0}
+    for jsonl_path, root in files:
+        stats["files_scanned"] += 1
+        # An answer can stand twice with other numbers. Which line was booked
+        # depends on whether both were there at one reading, so the row says
+        # it: the line with its output and its time.
+        answers: dict[str, list[dict[str, Any]]] = {}
+        for rec in harvest_file(str(jsonl_path), 0, root=root):
+            if rec["harness"] == "omp":
+                answers.setdefault(rec["uuid"], []).append(rec)
+        for answer, lines in answers.items():
+            row_result = await session.exec(
+                select(
+                    ModelUsageEvent.id,
+                    ModelUsageEvent.input_tokens,
+                    ModelUsageEvent.cache_read_tokens,
+                    ModelUsageEvent.output_tokens,
+                    ModelUsageEvent.cache_write_tokens,
+                    ModelUsageEvent.model,
+                    ModelUsageEvent.ts,
+                ).where(
+                    ModelUsageEvent.message_uuid == answer,
+                    # Only what was booked from this very file, never a row of
+                    # another program whose id a file happens to name.
+                    ModelUsageEvent.source_file == str(jsonl_path),
                 )
-                row = row_result.first()
-                if row is None:
-                    continue
-                stats["events_matched"] += 1
-                event_id, cur_in, cur_cache, out, cache_w, model, ts = row
-                if cur_in == rec["input_tokens"] and cur_cache == rec["cache_read_tokens"]:
-                    continue  # already correct → idempotent no-op
-                price_info = match_price(model, ts, all_prices)
-                cost_usd = (
-                    _compute_cost_usd(
-                        price_info,
-                        rec["input_tokens"],
-                        out,
-                        rec["cache_read_tokens"],
-                        cache_w,
-                    )
-                    if price_info is not None
-                    else None
+            )
+            row = row_result.first()
+            if row is None:
+                continue
+            event_id, cur_in, cur_cache, out, cache_w, model, ts = row
+            booked = lines if len(lines) == 1 else [
+                r for r in lines if r["output_tokens"] == out and _parse_ts(r["timestamp"]) == _aware(ts)]
+            if not booked:
+                continue  # none of the lines is the one booked: leave it alone
+            rec = booked[-1]
+            stats["events_matched"] += 1
+            if cur_in == rec["input_tokens"] and cur_cache == rec["cache_read_tokens"]:
+                continue  # already correct → idempotent no-op
+            price_info = match_price(model, ts, all_prices)
+            cost_usd = (
+                _compute_cost_usd(
+                    price_info,
+                    rec["input_tokens"],
+                    out,
+                    rec["cache_read_tokens"],
+                    cache_w,
                 )
-                await session.exec(
-                    update(ModelUsageEvent)
-                    .where(ModelUsageEvent.id == event_id)
-                    .values(
-                        input_tokens=rec["input_tokens"],
-                        cache_read_tokens=rec["cache_read_tokens"],
-                        cost_usd=cost_usd,
-                    )
+                if price_info is not None
+                else None
+            )
+            await session.exec(
+                update(ModelUsageEvent)
+                .where(ModelUsageEvent.id == event_id)
+                .values(
+                    input_tokens=rec["input_tokens"],
+                    cache_read_tokens=rec["cache_read_tokens"],
+                    cost_usd=cost_usd,
                 )
-                stats["events_corrected"] += 1
+            )
+            stats["events_corrected"] += 1
     if commit:
         await session.commit()
     return stats
