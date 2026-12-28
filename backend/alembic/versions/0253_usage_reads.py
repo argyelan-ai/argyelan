@@ -38,7 +38,7 @@ depends_on = None
 _KEY = "lower(regexp_replace({col}, '^.*/', ''))"
 
 # Providers of an engine on an own box (usage_scope.LOCAL_PROVIDERS).
-_LOCAL = "'mc-openai', 'lmstudio', 'vllm', 'local', 'custom', 'unknown', 'sglang', 'llamacpp'"
+_LOCAL = "'mc-openai', 'lmstudio', 'lm-studio', 'vllm', 'local', 'custom', 'unknown', 'sglang', 'llamacpp'"
 
 _PLACE = f"""
 WITH idents AS (

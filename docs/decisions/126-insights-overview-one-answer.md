@@ -43,7 +43,8 @@ behind an admin switch. The page needs one answer that respects that.
    The enabled runtimes decide; a model none of them serves falls back to the
    disabled ones. A model id, compared without case and `org/` prefix, served
    by exactly one box and by no cloud runtime places the row there. Local rows
-   left without a box are counted in the log (no names). Migration 0253 places
+   left without a box are counted in the log (no names), and so are rows of a
+   model on a box whose provider is neither local nor a known cloud. Migration 0253 places
    the existing rows once by the same rule. A row without a box is never subtracted; the
    calculation reads only that column, so renaming, moving or deleting a
    runtime changes nothing in the past. **The hour edge, in one sentence:** an
@@ -62,7 +63,7 @@ behind an admin switch. The page needs one answer that respects that.
    intervals; the rhythm is their median, so one odd interval (a pause of
    hours, a quick extra pass) moves nothing (live 451–464 s for the harvest).
    `stale` = three passes of that rhythm missed. The terminal is judged by the
-   chats' rhythm (same pass; its own intervals stretch over every time the
+   chats' rhythm, or by the pass itself when no chats are read (same pass; its own intervals stretch over every time the
    switch was off); a box never faster than `runtime_token_flush_interval`.
    Without a known rhythm nothing is stale. Turning the switch on arms the
    terminal: it is not stale before its first due pass. Several boxes: the

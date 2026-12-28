@@ -122,8 +122,14 @@ def model_key(model: str | None) -> str:
 
 #: Providers of an engine on an own box. A row is booked as local when its
 #: locality says so, or when it has no locality and one of these (or none) as
-#: provider; only such rows get a box. Same list in migration 0253.
-LOCAL_PROVIDERS = frozenset({"mc-openai", "lmstudio", "vllm", "local", "custom", "unknown", "sglang", "llamacpp"})
+#: provider; only such rows get a box. Same list in migration 0253 (a test
+#: keeps both equal).
+LOCAL_PROVIDERS = frozenset({"mc-openai", "lmstudio", "lm-studio", "vllm", "local", "custom", "unknown",
+                             "sglang", "llamacpp"})
+#: Providers known to run in the cloud. A row whose provider is in neither
+#: list and whose model is on a box gets no box, but it is counted in the
+#: warning of place_boxes.
+CLOUD_PROVIDERS = frozenset({"anthropic", "openai", "xai", "openrouter", "ollama-cloud", "google", "gemini"})
 
 
 def booked_local(provider: str | None, locality: str | None) -> bool:
@@ -192,6 +198,8 @@ async def place_boxes(session: AsyncSession, since: datetime) -> int:
     unplaced = 0
     for row_id, model, provider, locality in rows:
         if not booked_local(provider, locality):
+            if locality is None and provider not in CLOUD_PROVIDERS and model_key(model) in on_a_box:
+                unplaced += 1
             continue
         host = where.get(model_key(model))
         if host is None:

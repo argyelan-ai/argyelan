@@ -562,6 +562,9 @@ rules:
       - {test: "backend/tests/test_usage_overview.py::test_every_bench_writer_places_its_row"}
       - {test: "backend/tests/test_usage_overview.py::test_the_harvest_places_everything_since_the_last_placement"}
       - {test: "backend/tests/test_usage_overview.py::test_a_failed_placement_sets_no_mark"}
+      - {test: "backend/tests/test_usage_overview.py::test_a_box_model_from_an_unknown_provider_is_warned_not_dropped"}
+      - {test: "backend/tests/test_usage_overview.py::test_the_provider_lists_are_the_same_in_the_code_and_the_migration"}
+      - {test: "backend/tests/test_usage_overview.py::test_the_terminal_without_chats_follows_the_harvest_rhythm"}
       - {test: "backend/tests/test_usage_overview.py::test_the_answer_names_no_title_folder_session_or_file"}
     status: active
     checked: 2026-12-28

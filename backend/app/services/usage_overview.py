@@ -270,6 +270,8 @@ async def _readings(session: AsyncSession, now: datetime, machine: bool) -> dict
     chats = await session.get(UsageRead, "chats")
     chats_at = _as_dt(chats.measured_at) if chats is not None else None
     chats_rhythm = _rhythm(chats.gap_s, chats.prev_gap_s, chats.prev2_gap_s) if chats is not None else None
+    placed = await session.get(UsageRead, "placed")  # set on every pass, also without an agent folder
+    pass_rhythm = chats_rhythm or (_rhythm(placed.gap_s, placed.prev_gap_s, placed.prev2_gap_s) if placed else None)
     out = {"chats": (chats_at, _stale(chats_at, chats_rhythm, now)), "services": (None, False)}
     if machine:
         term = await session.get(UsageRead, "terminal")
@@ -278,7 +280,7 @@ async def _readings(session: AsyncSession, now: datetime, machine: bool) -> dict
         since = max((t for t in (at, armed) if t is not None), default=None)
         # Read in the same pass as the chats: their rhythm is its rhythm (its
         # own intervals stretch over every time the switch was off).
-        out["terminal"] = (at, _stale(since, chats_rhythm, now))
+        out["terminal"] = (at, _stale(since, pass_rhythm, now))
         out["boxes"] = await _box_reading(session, now)
     return out
 
