@@ -245,46 +245,11 @@ export const FORGE_USAGE = {
   effort: "medium", contextWindow: 131072, usedPct: 14, source: "cli", components: null, cacheHitRate: null,
 };
 
-// ── Insights: 26 weeks of invented usage ─────────────────────────────────────
+// ── Insights: a year of invented usage ───────────────────────────────────────
 
 function rng(seed) {
   let s = seed;
   return () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648);
-}
-
-const emptyTotals = () => ({
-  events: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
-  total_tokens: 0, generated_tokens: 0, cost_usd: 0, unpriced_events: 0, local_tokens: 0,
-  local_output_tokens: 0, local_share: null, local_output_share: null, box: null, via_mc_local: null, external: null,
-});
-
-/** `today` is a "YYYY-MM-DD" in UTC (the shots run with timezoneId UTC). */
-export function usageByDay(days = 182) {
-  const r = rng(7);
-  const out = [];
-  const today = new Date(new Date().toISOString().slice(0, 10) + "T00:00:00Z").getTime();
-  for (let i = days - 1; i >= 0; i--) {
-    const ms = today - i * 86_400_000;
-    const date = new Date(ms).toISOString().slice(0, 10);
-    const dow = new Date(ms).getUTCDay();
-    const ramp = 0.35 + 0.65 * ((days - i) / days); // usage grows over the half-year
-    const weekend = dow === 0 || dow === 6 ? 0.25 : 1;
-    const idle = r() < 0.12;
-    const gen = idle ? 0 : Math.round((180_000 + r() * 900_000) * ramp * weekend);
-    const localShare = Math.min(0.92, 0.25 + 0.6 * ((days - i) / days) + (r() - 0.5) * 0.1);
-    const local = Math.round(gen * localShare);
-    const t = emptyTotals();
-    Object.assign(t, {
-      events: gen ? Math.round(gen / 4000) : 0,
-      input_tokens: Math.round(gen * 0.8), output_tokens: Math.round(gen * 0.2),
-      cache_read_tokens: gen * 6, total_tokens: gen * 7, generated_tokens: gen,
-      cost_usd: Math.round(((gen - local) / 1e6) * 9 * 100) / 100,
-      local_tokens: local, local_output_tokens: Math.round(local * 0.2),
-      local_share: gen ? localShare : null, local_output_share: gen ? localShare : null,
-    });
-    out.push({ ...t, date, local_generated_tokens: local, top_source: gen ? (localShare > 0.5 ? "agents:omp" : "lead") : null });
-  }
-  return { generated_at: new Date().toISOString(), start: out[0].date, tz: "UTC", box_tracking_since: null, days: out };
 }
 
 function isoWeek(ms) {
@@ -296,50 +261,42 @@ function isoWeek(ms) {
   return `${d.getUTCFullYear()}-W${String(wk).padStart(2, "0")}`;
 }
 
-export function usageByWeek(weeks = 12) {
-  const byDay = usageByDay(weeks * 7 + 7).days;
-  const groups = new Map();
-  for (const d of byDay) {
-    const ms = Date.parse(d.date + "T00:00:00Z");
-    const monday = ms - ((new Date(ms).getUTCDay() + 6) % 7) * 86_400_000;
-    const key = new Date(monday).toISOString().slice(0, 10);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(d);
-  }
-  const keys = [...groups.keys()].slice(-weeks);
-  const SOURCES = [
-    ["agents:omp", 0.42, 1], ["lead", 0.3, 0], ["heads:local", 0.12, 1], ["operator", 0.1, 0], ["agents:claude", 0.06, 0],
-  ];
-  const out = keys.map((k, idx) => {
-    const ds = groups.get(k);
-    const totals = emptyTotals();
-    for (const d of ds) {
-      for (const f of ["events", "input_tokens", "output_tokens", "cache_read_tokens", "total_tokens", "generated_tokens", "cost_usd", "local_tokens", "local_output_tokens"]) {
-        totals[f] += d[f];
-      }
-    }
-    totals.cost_usd = Math.round(totals.cost_usd * 100) / 100;
-    totals.local_share = totals.generated_tokens ? totals.local_tokens / totals.generated_tokens : null;
-    totals.local_output_share = totals.local_share;
-    const cloudCost = totals.cost_usd;
-    const sources = SOURCES.map(([source, share, isLocal]) => {
-      const s = emptyTotals();
-      s.generated_tokens = Math.round(totals.generated_tokens * share);
-      s.total_tokens = Math.round(totals.total_tokens * share);
-      s.output_tokens = Math.round(totals.output_tokens * share);
-      s.input_tokens = Math.round(totals.input_tokens * share);
-      s.local_tokens = isLocal ? s.generated_tokens : 0;
-      s.local_output_tokens = isLocal ? s.output_tokens : 0;
-      s.local_share = isLocal ? 1 : 0;
-      s.local_output_share = s.local_share;
-      s.events = Math.round(totals.events * share);
-      // Local runs show the list price they would have cost in the cloud.
-      s.cost_usd = Math.round(cloudCost * (isLocal ? share * 0.9 : share * 1.6) * 100) / 100;
-      return { source, ...s };
-    });
-    return { week: isoWeek(Date.parse(k + "T00:00:00Z")), week_start: k, partial: idx === keys.length - 1, totals, sources };
+/** The answer of /intelligence/overview (shape: src/lib/insights.ts), counted
+ *  in UTC (the shots run with timezoneId UTC). Usage and the own boxes' share
+ *  grow over the last half-year; sources and models are parts of this week. */
+export function usageOverview(count = 371) {
+  const r = rng(7);
+  const DAY = 86_400_000;
+  // The last Sunday, so the picture always shows a whole week.
+  const now0 = Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
+  const today = now0 - new Date(now0).getUTCDay() * DAY;
+  const slice = (tokens, perM) => ({ tokens, list_usd: tokens && perM !== null ? Math.round(tokens * perM) / 1e6 : null });
+  const days = Array.from({ length: count }, (_, k) => {
+    const ms = today - (count - 1 - k) * DAY;
+    const ramp = Math.max(0, 1 - (today - ms) / DAY / 182);
+    const weekend = [0, 6].includes(new Date(ms).getUTCDay()) ? 0.4 : 1;
+    const all = ramp === 0 || r() < 0.1 ? 0 : Math.round((120_000 + r() * 500_000) * (0.35 + 0.65 * ramp) * weekend);
+    const local = Math.round(all * (0.2 + 0.4 * ramp));
+    return { date: new Date(ms).toISOString().slice(0, 10), cloud: slice(all - local, 60), local: slice(local, 2.4) };
   });
-  return { generated_at: new Date().toISOString(), start: out[0].week_start, tz: "UTC", box_tracking_since: null, weeks: out };
+  const add = (list) => Object.fromEntries(["cloud", "local"].map((side) => {
+    const used = list.filter((d) => d[side].list_usd !== null);
+    return [side, { tokens: used.reduce((a, d) => a + d[side].tokens, 0), list_usd: used.length ? used.reduce((a, d) => a + d[side].list_usd, 0) : null }];
+  }));
+  const monday = today - ((new Date(today).getUTCDay() + 6) % 7) * DAY;
+  const weeks = Array.from({ length: 12 }, (_, k) => {
+    const from = monday - (11 - k) * 7 * DAY;
+    return { week: isoWeek(from), week_start: new Date(from).toISOString().slice(0, 10), ...add(days.filter((d) => { const ms = Date.parse(d.date + "T00:00:00Z"); return ms >= from && ms < from + 7 * DAY; })) };
+  });
+  const week = weeks.at(-1);
+  const part = (side, share) => ({ tokens: Math.round(week[side].tokens * share), list_usd: week[side].list_usd === null ? null : week[side].list_usd * share });
+  const now = new Date().toISOString();
+  const model = (id, where, share, name = null) => ({ model: id, name, where, ...part(where, share) });
+  return {
+    generated_at: now, tz: "UTC", scope: "argyelan", complete_since: null, paid_week_usd: null, days, weeks,
+    sources: [{ id: "chats", cloud: week.cloud, local: week.local, measured_at: now, stale: false }], services: [],
+    models: [model("claude-opus-5-5", "cloud", 0.7), model("claude-sonnet-5-5", "cloud", 0.3), model("qwen3-coder-30b", "local", 0.6, "Qwen3 Coder 30B"), model("glm-4.6-air", "local", 0.4, "GLM 4.6 Air")],
+  };
 }
 
 // ── Runtimes: two invented GPU boxes (TEST-NET addresses, RFC 5737) ─────────

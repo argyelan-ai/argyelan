@@ -152,7 +152,7 @@ shows has one definition: the SQL function `update_running_work()`
 | `/sessions` | Projects→Sessions sidebar + chat view (default view for agents with a Claude Code transcript, ADR-073) with composer, approval cards, terminal/diff/browser as toggle panels; PTY terminal + lifecycle buttons (Start/Stop/Restart) remain one panel toggle away |
 | `/chat` | Gateway chat, direct agent communication |
 | `/memory` | 3-Layer Memory (Episodic/Semantic/Agent Tabs), Qdrant search, scope dropdown |
-| `/insights` | Intelligence Dashboard: KPIs, Agent-Performance, Failure Patterns, LLM Reports |
+| `/insights` | What the AI work is worth at list price and how much the own boxes did: this week, activity per day, where from, models (ADR-126) |
 | `/runtimes` | Fleet tab "The Stage" (v2, ADR-079, default since 2026-09-06): one running model = one card (`FleetStage`/`Stage`), boxes as members instead of one tile per box; free boxes as `FreeBox`, sleeping ones as `AsleepBox` (whether a box is asleep is told only by its own check `GET /hosts/{id}/metrics` — a dark model port alone means "checking", never "asleep"; the Models tab uses the same rule via `services/host_liveness.py`: awake + port dark = `no_model`), box details in the gear cockpit (`BoxCockpit`). Tabs Cloud/Models/Infrastructure unchanged |
 | `/schedule` | Cron Jobs + Runs |
 | `/settings` | Profile, Autonomy, Intelligence, Secrets, Admin Users, CLI Plugins (7 Tabs) |
@@ -1350,9 +1350,8 @@ Singleton loop every 5min (configurable). Rule-based analysis in parallel via `a
 - Task durations (7d), agent performance, failure patterns (keyword matching), anomalies
 - Hourly AgentMetrics snapshots
 - Optional daily: LLM distillation via Ollama `qwen2.5-coder:14b` → BoardMemory (`memory_type: insight`, `auto_generated=True`)
-- Redis-Cache `mc:intelligence:insights` (10min TTL)
 
-Frontend `/insights`: 7 sections (KPIs, agent performance bar chart, task duration bars, error pattern pie chart, anomalies cards, daily LLM reports).
+No page shows this analysis: `/insights` is about usage and reads `GET /api/v1/intelligence/overview` only (ADR-126).
 
 ### Runtime drift & propagation (NEW 2026-07-05, ADR-054)
 
@@ -1687,7 +1686,9 @@ All ADRs in `docs/decisions/`:
   `null` without a price, paid money apart; `machine` scope only for an admin with the usage-scope switch
   on. Boxes = box counter minus every local row per hour (one hour of slack at the edge). `usage_reads`
   (migration 0253) holds when the harvester last answered, for `measured_at`/`stale`. Rule
-  `R-usage-overview-one-answer`.
+  `R-usage-overview-one-answer`. The rebuilt page reads only this; the old cost rollups, `reports`,
+  `insights` and the voice `usage/summary` endpoints are removed, the counting switch sits in
+  Settings › Insights.
 - **2026-12-28** — **The usage count reads only Argyelan by default (ADR-125).** New admin switch
   "count everything on this machine" (`services/usage_scope.py`, `GET/PUT
   /api/v1/intelligence/usage-scope`, off by default). Off: `run_harvest` opens no host source
@@ -1805,7 +1806,7 @@ All ADRs in `docs/decisions/`:
   harvester booked every MC-looking line there on the lead (cwd/branch heuristic), inflating its
   cost ~150x. Now only `<projects>/<encode_cwd(lead_checkout_path())>/**` (incl. subagents) is the
   lead; other MC-looking dirs are written with `agent_id` NULL + harness `operator-session` and show
-  as "Operator sessions" in `/intelligence/costs` and as `operator` in the usage baseline; private
+  as `operator` in the usage baseline (on Insights: the line "Terminal", ADR-126); private
   dirs stay skipped (`_should_attribute_boss_path` is now only that privacy filter + the chat's
   fail-closed gate). `lead_checkout_path()` (setting `mc_checkout_path` / `MC_CHECKOUT_PATH`, default
   as `docker/shared/ensure-checkout.sh`) is the one source for the harvester, the Sessions chat and

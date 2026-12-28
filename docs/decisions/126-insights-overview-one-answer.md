@@ -1,6 +1,6 @@
 # ADR-126 — The Insights page reads one answer with one measure
 
-**Status:** Accepted (page draft 2026-12-27; this is its backend, the page follows)
+**Status:** Accepted (page draft 2026-12-27; backend and page 2026-12-28)
 **Date:** 2026-12-28
 **Scope:** Backend/Services · Backend/DB · Backend/API · Costs · Security
 
@@ -114,9 +114,23 @@ behind an admin switch. The page needs one answer that respects that.
 - At live size (282k rows) the answer takes about 0.15 s on a copy of the real
   numbers; the row query is one sequential scan grouped by hour (the window
   covers nearly every row, an index would not help).
-- The old endpoints stay until the new page is live; their readers are the
-  current page (`insights/page.tsx`, `InsightsDetails.tsx`, `VoiceUsage.tsx`)
-  and `playwright/readme-shots.mjs`. They still answer every account in full.
+- The page reads this answer and nothing else. The endpoints it replaced had
+  no other reader and are gone: `intelligence/costs` (with its list of single
+  sessions), `costs/by-day`, `by-week`, `by-model`, `by-task`, `timeseries`,
+  `intelligence/reports`, `intelligence/insights` and the live voice's
+  `usage/summary`. The analysis itself keeps running (reports as memory
+  entries, alerts) without the Redis copy only the page read; the page view counts for the keep or
+  remove verdicts (`usage/pages`, now admins only). Under
+  `/api/v1/intelligence/` a member can read only the overview.
+- Home's card (`GET /system/daily-metrics`) and the daily digest take their
+  week from this answer, in the scope the reader may see
+  (`usage_scope.scope_for`): before, the card gave every account the whole
+  sum, the operator's terminal included.
+- A time zone the server does not know (a browser can say "Etc/Unknown")
+  counts in the server's own; the answer names the zone it used.
+- The page's requests and these answers are recorded in one file
+  (`frontend-v2/src/lib/__tests__/recorded/insights.json`), checked from both
+  sides, so page and server cannot drift apart unseen.
 - Box traffic before a box's first reading, and in hours the switch was off,
   is not known; such hours show no box traffic.
 - **Half-hour zones:** days end at midnight to the hour. Rows and box hours
