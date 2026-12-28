@@ -17,6 +17,7 @@ from app.config import settings
 from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
 from app.services import chat_record  # noqa: F401 — before chat_core.read, which cannot be the first of the two
+from app.services import place_disk
 from app.services.chat_core import read
 from app.services.secrets_helper import upsert_secret_by_key
 from tests.conftest import test_engine
@@ -106,7 +107,8 @@ async def test_a_message_waits_for_the_copy_and_goes_out_by_itself(rig):
     chat_id, place = await rig.on("redesign")
     doc = await rig.state(chat_id)
     assert doc["project"] == {"name": "website", "public": False, "branch": "redesign", "main": "main", "at": None,
-                              "copy": "fetching", "why": None, "tooBig": None, "from": None, "changes": None, "proposal": None}
+                              "copy": "fetching", "waits": None, "why": None, "tooBig": None, "from": None,
+                              "changes": None, "proposal": None}
     mid = str(uuid.uuid4())
     r = await rig.client.post(f"{CHATS}/{chat_id}/messages", json={"messageId": mid, "text": "count", "attachments": []},
                               headers=rig.auth)
@@ -120,6 +122,81 @@ async def test_a_message_waits_for_the_copy_and_goes_out_by_itself(rig):
     assert (project["copy"], project["at"]) == ("ready", "2030-01-02T01:04:05+00:00")
     assert (rig.manager.folder(place) / "work/project/new.txt").exists()
     assert (await row(place)).state == "on"
+
+
+async def test_the_project_says_why_its_copy_waits_for_disk_without_a_message(rig):
+    await rig.listed()
+    rig.manager._disk = lambda _path: place_disk.HOST_LOW
+    chat_id, _place = await rig.on("redesign")
+    doc = await rig.state(chat_id)
+    assert (doc["project"]["copy"], doc["project"]["waits"]) == ("fetching", "disk")
+    rig.manager._disk = lambda _path: place_disk.UNKNOWN
+    doc = await rig.state(chat_id)
+    assert (doc["project"]["copy"], doc["project"]["waits"]) == ("fetching", "disk_unknown")
+    rig.manager._disk = lambda _path: None
+    await rig.manager.projects.round()
+    await rig.settled()
+    doc = await rig.state(chat_id)
+    assert (doc["project"]["copy"], doc["project"]["waits"]) == ("ready", None)
+
+
+async def test_the_project_says_why_its_copy_waits_for_disk_with_a_waiting_message(rig):
+    await rig.listed()
+    rig.manager._disk = lambda _path: place_disk.HOST_LOW
+    chat_id, _place = await rig.on("redesign")
+    mid = str(uuid.uuid4())
+    r = await rig.client.post(f"{CHATS}/{chat_id}/messages", json={"messageId": mid, "text": "count", "attachments": []},
+                              headers=rig.auth)
+    assert r.status_code in (200, 202) and r.json()["place"] == {"status": "waiting", "reason": "project_fetching"}, r.text
+    doc = await rig.state(chat_id)
+    assert (doc["project"]["copy"], doc["project"]["waits"]) == ("fetching", "disk")
+    assert doc["place"]["disk"] == "low" and doc["place"]["state"] == "new"
+    assert [m["messageId"] for m in doc["queue"]] == [mid]
+    rig.manager._disk = lambda _path: None
+    await rig.manager.projects.round()
+    await rig.settled()
+    doc = await rig.state(chat_id)
+    assert (doc["project"]["copy"], doc["project"]["waits"]) == ("ready", None)
+    assert (doc["place"]["state"], doc["place"]["disk"], doc["place"]["waiting"]) == ("on", None, 0)
+    assert rig.daemon.order == [mid]
+
+
+async def test_an_open_view_hears_the_project_wait_for_disk_and_the_room_again(rig, fake_redis, monkeypatch):
+    import fakeredis.aioredis
+
+    from app.services import sse
+    from app.services.chat_core import stream
+
+    server = fake_redis.connection_pool.connection_kwargs["server"]
+    monkeypatch.setattr(sse.aioredis, "from_url",
+                        lambda *_a, **_k: fakeredis.aioredis.FakeRedis(server=server, decode_responses=True))
+    monkeypatch.setattr(settings, "sse_ping_interval", 0.2)
+    await rig.listed()
+    rig.manager._disk = lambda _path: place_disk.HOST_LOW
+    chat_id, _place = await rig.on("redesign")
+    async with _db() as s:
+        chat = await s.get(Chat, uuid.UUID(chat_id))
+    seen = []
+
+    async def read():
+        async for frame in stream.frames(rig.user, chat, 0):
+            if frame["event"] == "state":
+                seen.append(json.loads(frame["data"]).get("project"))
+
+    reader = asyncio.create_task(read())
+    try:
+        async def until(want, timeout=5.0):
+            async def wait():
+                while not (seen and want(seen[-1])):
+                    await asyncio.sleep(0.01)
+            await asyncio.wait_for(wait(), timeout)
+
+        await until(lambda p: p and p["copy"] == "fetching" and p["waits"] == "disk")
+        rig.manager._disk = lambda _path: None
+        await until(lambda p: p and p["copy"] == "fetching" and p["waits"] is None)
+    finally:
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
 
 
 async def test_the_same_chat_asked_for_twice_is_one_chat_and_one_copy(rig):

@@ -9,6 +9,17 @@ import pytest
 from app.services import place_disk
 
 
+def test_a_start_needs_15_gb_on_the_host():
+    host, docker = Path("/host/places"), Path("/docker/root")
+
+    def free_at(n):
+        return lambda path: n if path == host else 100 * 10**9
+
+    assert place_disk.HOST_FREE_MIN_BYTES == 15 * 10**9
+    assert place_disk.start_problem(host, docker, free=free_at(15 * 10**9)) is None
+    assert place_disk.start_problem(host, docker, free=free_at(15 * 10**9 - 1)) == place_disk.HOST_LOW
+
+
 def test_a_start_needs_room_on_the_host_and_in_docker():
     host, docker = Path("/host/places"), Path("/docker/root")
 

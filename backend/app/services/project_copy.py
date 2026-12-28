@@ -34,7 +34,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.chat_place import ChatPlace
 from app.models.repo import Repo
-from app.services import project_base
+from app.services import place_disk, project_base
 
 logger = logging.getLogger("mc.projects")
 
@@ -447,12 +447,19 @@ async def project_view(session: AsyncSession, chat: Any) -> dict[str, Any] | Non
         Repo.is_active.is_(True), Repo.source != "scratch", Repo.full_name.endswith(f"/{short}", autoescape=True)))).all()
     why, _, more = ((row.copy_reason or "") if row.copy_state == "unreachable" else "").partition(":")
     what, _, most = more.partition(":")
+    waits = None
+    if row.copy_state == "fetching":
+        from app.services import places
+
+        problem = await places.manager().disk_problem()
+        if problem is not None:
+            waits = "disk_unknown" if problem == place_disk.UNKNOWN else "disk"
     return {
         "name": project_base.shown_name(name, whole=len(twins) > 1),
         # Not known: public, the careful way round.
         "public": repo is None or repo.visibility != "private",
         "branch": row.project_branch, "main": repo.default_branch if repo is not None else None,
-        "at": _iso(row.base_at), "copy": row.copy_state,
+        "at": _iso(row.base_at), "copy": row.copy_state, "waits": waits,
         "why": why or None, "tooBig": {"what": what, "most": int(most)} if what else None, "from": str(row.from_chat_id) if row.from_chat_id else None,
         "changes": None, "proposal": None,
     }
