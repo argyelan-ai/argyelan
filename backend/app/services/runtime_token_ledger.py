@@ -189,8 +189,12 @@ async def book_counters(
     the UTC hour of ``at`` under ``model`` (what the box served at ``at``,
     None = no evidence) and remember ``counters``. Idempotent.
 
+    A model given as a file path keeps its last part only (no folders stored).
+
     ``book_hours=False`` (usage scope off): only an existing state moves
     forward, nothing is booked and no new box is recorded."""
+    if model and model.startswith(("/", "~", ".")):
+        model = model.rstrip("/").rsplit("/", 1)[-1] or None
     state = (
         await session.exec(
             select(RuntimeTokenCounter)

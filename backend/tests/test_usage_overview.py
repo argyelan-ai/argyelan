@@ -594,7 +594,7 @@ async def test_no_model_or_no_price_is_null_never_zero(session):
     ov = await _overview(session, "machine")
     boxes = _source(ov, "boxes")
     assert boxes["local"] == {"tokens": 1200, "list_usd": None}
-    assert boxes["estimate"] == {"inferred_tokens": 0, "cache_guessed_tokens": 0, "unpriced_tokens": 1200}
+    assert boxes["estimate"] == {"inferred_usd": 0.0, "cache_guessed_usd": 0.0, "unpriced_tokens": 1200}
     by = {m["model"]: m for m in ov["models"]}
     assert by["unknown"]["tokens"] == 1000 and by["unknown"]["list_usd"] is None
     assert by["zero-model"]["list_usd"] is None
@@ -610,7 +610,7 @@ async def test_an_hour_without_a_cache_counter_takes_the_weeks_ratio(session):
     await session.commit()
     boxes = _source(await _overview(session, "machine"), "boxes")
     assert boxes["local"]["list_usd"] == pytest.approx(2 * (0.1 + 0.09))
-    assert boxes["estimate"] == {"inferred_tokens": 0, "cache_guessed_tokens": 100, "unpriced_tokens": 0}
+    assert boxes["estimate"] == {"inferred_usd": 0.0, "cache_guessed_usd": pytest.approx(0.19), "unpriced_tokens": 0}
 
 
 async def test_a_model_taken_from_the_chats_nearby_is_marked(session):
@@ -621,7 +621,102 @@ async def test_a_model_taken_from_the_chats_nearby_is_marked(session):
     await session.commit()
     boxes = _source(await _overview(session, "machine"), "boxes")
     assert boxes["local"]["list_usd"] == pytest.approx(1010 / 1e6)
-    assert boxes["estimate"] == {"inferred_tokens": 1010, "cache_guessed_tokens": 0, "unpriced_tokens": 0}
+    assert boxes["estimate"] == {"inferred_usd": pytest.approx(1010 / 1e6), "cache_guessed_usd": 0.0,
+                                 "unpriced_tokens": 0}
+
+
+async def test_a_week_without_a_cache_counter_takes_the_nearest_weeks_ratio(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, inp=1.0, cache_read=0.1)
+    _box_hour(session, host, NOW - timedelta(days=15), prompt=1_000_000, cached=800_000)  # two weeks back
+    _box_hour(session, host, NOW - timedelta(days=8), prompt=1_000_000, cached=900_000)   # last week
+    _box_hour(session, host, NOW - timedelta(hours=2), prompt=1_000_000, cached=0)        # this week: none
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["local"]["list_usd"] == pytest.approx(0.1 + 0.09)
+    assert boxes["estimate"]["cache_guessed_usd"] == pytest.approx(0.19)
+
+
+async def test_a_later_week_lends_its_ratio_too(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, inp=1.0, cache_read=0.1)
+    _box_hour(session, host, NOW - timedelta(days=8), prompt=1_000_000, cached=0)        # last week: none
+    _box_hour(session, host, NOW - timedelta(hours=2), prompt=1_000_000, cached=900_000)  # this week
+    await session.commit()
+    last_week = (await _overview(session, "machine"))["weeks"][-2]
+    assert last_week["local"]["list_usd"] == pytest.approx(0.1 + 0.09)
+
+
+async def test_a_box_that_never_had_a_cache_counter_has_no_price_not_the_full_one(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, inp=1.0, out=2.0, cache_read=0.1)
+    _box_hour(session, host, NOW - timedelta(hours=2), prompt=1_000_000, cached=0, generated=10)
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["local"] == {"tokens": 10, "list_usd": None}
+    assert boxes["estimate"] == {"inferred_usd": 0.0, "cache_guessed_usd": 0.0, "unpriced_tokens": 1_000_010}
+
+
+async def test_rows_are_taken_from_their_own_model_first(session):
+    """Model A only through the chats, model B only straight to the box."""
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    at = NOW - timedelta(hours=2)
+    _price(session, LOCAL_MODEL, out=1.0)
+    _price(session, "model-b", out=100.0)
+    _box_hour(session, host, at, generated=1_000_000)
+    _box_hour(session, host, at, model="model-b", generated=1_000_000)
+    session.add(_row(at + timedelta(minutes=1), model=LOCAL_MODEL, out=1_000_000, inp=0, cost=1.0, box=host))
+    await session.commit()
+    ov = await _overview(session, "machine")
+    assert _source(ov, "boxes")["local"] == {"tokens": 1_000_000, "list_usd": pytest.approx(100.0)}
+    by = {m["model"]: m for m in ov["models"]}
+    assert (by["model-b"]["tokens"], by[LOCAL_MODEL]["tokens"]) == (1_000_000, 1_000_000)
+
+
+async def test_the_prompt_is_netted_as_a_whole_no_money_without_tokens(session):
+    """All traffic is the own chat; box and chat count the cache differently."""
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    at = NOW - timedelta(hours=2)
+    _price(session, LOCAL_MODEL, inp=0.3, out=1.2, cache_read=0.006)
+    _box_hour(session, host, at, prompt=10_000_000, cached=5_000_000)
+    session.add(_row(at + timedelta(minutes=1), model=LOCAL_MODEL, out=0, inp=1_000_000,
+                     cache_read=9_000_000, cost=0.1, box=host))
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["local"] == {"tokens": 0, "list_usd": None}
+    assert boxes["estimate"] is None
+
+
+async def test_prompt_only_hours_are_in_the_estimate(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, inp=1.0, cache_read=0.1)
+    _box_hour(session, host, NOW - timedelta(hours=3), model=None, source=None, prompt=1_000_000, cached=500_000)
+    _box_hour(session, host, NOW - timedelta(hours=2), source="near", prompt=1_000_000, cached=500_000)
+    await session.commit()
+    boxes = _source(await _overview(session, "machine"), "boxes")
+    assert boxes["local"] == {"tokens": 0, "list_usd": pytest.approx(0.5 + 0.05)}
+    assert boxes["estimate"] == {"inferred_usd": pytest.approx(0.55), "cache_guessed_usd": 0.0,
+                                 "unpriced_tokens": 1_000_000}
+
+
+async def test_the_answer_says_since_when_box_models_are_measured(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _box_hour(session, host, NOW - timedelta(days=9), source="near", generated=1)
+    await session.commit()
+    assert (await _overview(session, "machine"))["box_models_measured_since"] is None
+    _box_hour(session, host, datetime(2026, 12, 20, 23, 30, tzinfo=UTC), source="engine", generated=1)
+    _box_hour(session, host, NOW - timedelta(hours=2), source="runtime", generated=1)
+    await session.commit()
+    assert (await _overview(session, "machine", tz=ZRH))["box_models_measured_since"] == "2026-12-21"
+    assert (await _overview(session, "argyelan"))["box_models_measured_since"] is None
+
+
+async def test_a_prefixed_model_name_finds_its_price(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, out=1.0)
+    _box_hour(session, host, NOW - timedelta(hours=2), model="vendor/" + LOCAL_MODEL, generated=1_000_000)
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["local"]["list_usd"] == pytest.approx(1.0)
 
 
 # Around midnight and a week change in Zurich, on the autumn clock change
@@ -1031,7 +1126,7 @@ async def test_the_endpoint_answers_the_whole_shape(auth_client):
     resp = await auth_client.get("/api/v1/intelligence/overview?days=371&weeks=12&tz=Europe/Zurich")
     assert resp.status_code == 200
     ov = resp.json()
-    assert set(ov) == {"generated_at", "tz", "scope", "complete_since", "paid_week_usd", "days",
+    assert set(ov) == {"generated_at", "tz", "scope", "complete_since", "paid_week_usd", "box_models_measured_since", "days",
                        "weeks", "sources", "services", "models"}
     assert len(ov["days"]) == 371 and len(ov["weeks"]) == 12
     assert set(ov["days"][0]) == {"date", "cloud", "local"}
