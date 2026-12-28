@@ -233,6 +233,103 @@ async def test_rows_before_the_first_box_reading_are_not_taken_from_it(session):
     assert _source(await _overview(session, "machine"), "boxes")["local"]["tokens"] == 100
 
 
+async def test_an_hour_partly_switched_off_eats_no_later_hour(session):
+    """Off 07:00-07:50, Argyelan's rows of that time on the box, on again at
+    07:50: the box counted only the last ten minutes of 07:00. Its rows above
+    that count are not the box's spill into 08:00 and are dropped."""
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    session.add(RuntimeTokenHour(host_id=host, engine="vllm", hour=datetime(2026, 12, 22, 7, tzinfo=UTC),
+                                 prompt_tokens=0, cached_tokens=0, generated_tokens=100, uncounted=True))
+    _hour(session, host, datetime(2026, 12, 22, 8, tzinfo=UTC), generated=100)
+    session.add(_row(datetime(2026, 12, 22, 7, 20, tzinfo=UTC), model=LOCAL_MODEL, out=3000, cost=0.0, box=host))
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["local"]["tokens"] == 100
+
+
+async def test_rows_before_the_first_reading_in_its_own_hour_eat_no_later_hour(session):
+    host = await _boxes(session, first_seen=datetime(2026, 12, 22, 7, 50, tzinfo=UTC))
+    _hour(session, host, datetime(2026, 12, 22, 7, tzinfo=UTC), generated=100)
+    _hour(session, host, datetime(2026, 12, 22, 8, tzinfo=UTC), generated=100)
+    session.add(_row(datetime(2026, 12, 22, 7, 20, tzinfo=UTC), model=LOCAL_MODEL, out=3000, cost=0.0, box=host))
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["local"]["tokens"] == 100
+
+
+@pytest.mark.parametrize("box,rows,cut,want", [
+    ([100, 100], [3000, 0], [True, False], [0, 100]),     # the cut hour carries nothing on
+    ([100, 100], [0, 3000], [False, True], [100, 0]),     # nor takes anything back
+    ([100, 100], [3000, 0], [False, False], [0, 0]),      # a counted hour still does
+])
+def test_a_partly_counted_hours_shortfall_is_dropped(box, rows, cut, want):
+    assert usage_overview.net_hours(box, rows, cut) == want
+
+
+async def test_a_row_of_a_model_no_runtime_serves_now_is_placed_by_the_box_ledger(session):
+    """The box switched recipes between the answer and the placement: the box
+    ledger booked that hour under the row's model, so that box served it."""
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    h = datetime(2026, 12, 22, 8, tzinfo=UTC)
+    _box_hour(session, host, h, model="Org/Old-Recipe", generated=50)
+    _box_hour(session, await _other(session), h, model="other-recipe", generated=50)
+    r = _row(h + timedelta(minutes=5), model="old-recipe", cost=0.0)
+    gone = _row(h + timedelta(minutes=5), model="never-on-a-box", cost=0.0)
+    session.add_all([r, gone])
+    await session.commit()
+    await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    got = dict((await session.exec(select(ModelUsageEvent.id, ModelUsageEvent.box_host_id))).all())
+    assert got == {r.id: host, gone.id: None}
+
+
+async def test_a_model_two_boxes_booked_in_that_hour_gets_no_box(session):
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    h = datetime(2026, 12, 22, 8, tzinfo=UTC)
+    _box_hour(session, host, h, model="old-recipe", generated=50)
+    _box_hour(session, await _other(session), h, model="old-recipe", generated=50)
+    session.add(_row(h + timedelta(minutes=5), model="old-recipe", cost=0.0))
+    await session.commit()
+    await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    assert (await session.exec(select(ModelUsageEvent.box_host_id))).one() is None
+
+
+async def test_a_model_a_runtime_still_serves_is_decided_by_the_runtimes_alone(session):
+    """Also on a cloud runtime: where it ran cannot be known, whatever a box booked."""
+    from sqlmodel import select
+
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    h = datetime(2026, 12, 22, 8, tzinfo=UTC)
+    _box_hour(session, host, h, model=CLOUD_MODEL, generated=50)
+    _box_hour(session, host, h, model="old-recipe", generated=50)
+    cloud = _row(h + timedelta(minutes=5), model=CLOUD_MODEL, cost=0.0)
+    old = _row(h + timedelta(minutes=6), model="old-recipe", cost=0.0)  # the same hour is looked up
+    session.add_all([cloud, old])
+    await session.commit()
+    await usage_scope.place_boxes(session, since=NOW - timedelta(days=1))
+    got = dict((await session.exec(select(ModelUsageEvent.id, ModelUsageEvent.box_host_id))).all())
+    assert got == {cloud.id: None, old.id: host}
+
+
+async def test_head_runs_alone_are_a_reading_of_the_chats(session, tmp_path):
+    from app.services.token_harvester import run_harvest
+
+    (tmp_path / "heads").mkdir()
+    await run_harvest(session, machine=False, agent_base_paths=[str(tmp_path / "no-agents")], boss_base_paths=[],
+                      grok_log_path=str(tmp_path / "g"), hermes_state_db_path=str(tmp_path / "h"),
+                      heads_root=str(tmp_path / "heads"), agent_slug_map={}, task_workspace_map={})
+    assert (await session.get(UsageRead, "chats")) is not None
+    # Neither folder there: no reading.
+    session.expire_all()
+    await session.delete(await session.get(UsageRead, "chats"))
+    await session.commit()
+    await run_harvest(session, machine=False, agent_base_paths=[str(tmp_path / "no-agents")], boss_base_paths=[],
+                      grok_log_path=str(tmp_path / "g"), hermes_state_db_path=str(tmp_path / "h"),
+                      heads_root=str(tmp_path / "no-heads"), agent_slug_map={}, task_workspace_map={})
+    assert (await session.get(UsageRead, "chats")) is None
+
+
 @pytest.mark.parametrize("box,rows,want", [
     ([0, 60, 60, 60], [100, 60, 60, 0], [0, 0, 0, 60]),   # an inherited shortfall goes no further
     ([0, 300], [300, 0], [0, 0]),                         # row 08:59, box reading 09:00

@@ -52,7 +52,8 @@ Scope (services/usage_scope.py): a box's counters include traffic from
 outside Argyelan, so hours are booked only while "count everything on this
 machine" is on. While off, a box already known only moves its stored
 counters forward (nothing booked, so switching on never books the off period
-as one lump), and a box never seen is not recorded at all.
+as one lump; an hour in which the box worked meanwhile is marked
+``uncounted``), and a box never seen is not recorded at all.
 
 Model (``box_model``, runtime_pulse._feed_ledger): each scrape is booked
 under the model the engine names in its own metrics; if it names none (or
@@ -192,7 +193,10 @@ async def book_counters(
     A model given as a file path keeps its last part only (no folders stored).
 
     ``book_hours=False`` (usage scope off): only an existing state moves
-    forward, nothing is booked and no new box is recorded."""
+    forward, nothing is booked and no new box is recorded. An hour in which
+    the box worked meanwhile is marked ``uncounted`` (a row with no tokens if
+    there was none), so Insights does not take the rows of the off time from
+    the counted part of that hour."""
     if model and model.startswith(("/", "~", ".")):
         model = model.rstrip("/").rsplit("/", 1)[-1] or None
     state = (
@@ -206,6 +210,7 @@ async def book_counters(
         comp: counter_delta(getattr(state, f"last_{comp}") if state else None, counters.get(comp))
         for comp in COMPONENTS
     }
+    worked_off = not book_hours and state is not None and any(deltas.values())
     if not book_hours:
         deltas = {comp: 0 for comp in COMPONENTS}
         if state is None:
@@ -222,7 +227,7 @@ async def book_counters(
         state.gap_s = (at - ensure_aware(state.updated_at)).total_seconds()
     state.updated_at = at
 
-    if any(deltas.values()):
+    if any(deltas.values()) or worked_off:
         hour = _hour(at)
         row = (
             await session.exec(
@@ -242,6 +247,7 @@ async def book_counters(
         row.prompt_tokens += deltas["prompt"]
         row.cached_tokens += deltas["cached"]
         row.generated_tokens += deltas["generated"]
+        row.uncounted = row.uncounted or worked_off
         row.updated_at = at
     await session.commit()
     return deltas

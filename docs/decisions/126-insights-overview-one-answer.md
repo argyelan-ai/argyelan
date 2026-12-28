@@ -42,7 +42,10 @@ behind an admin switch. The page needs one answer that respects that.
    locality and a local engine as provider), from the runtimes of that moment.
    The enabled runtimes decide; a model none of them serves falls back to the
    disabled ones. A model id, compared without case and `org/` prefix, served
-   by exactly one box and by no cloud runtime places the row there. Local rows
+   by exactly one box and by no cloud runtime places the row there. A model
+   no runtime serves any more (the box changed recipes between the answer and
+   the placement) goes to the one box whose ledger booked that model in the
+   row's UTC hour; two such boxes, none. Local rows
    left without a box are counted in the log (no names), and so are rows of a
    model on a box whose provider is neither local nor a known cloud. Migration 0253 places
    the existing rows once by the same rule. A row without a box is never subtracted; the
@@ -50,7 +53,11 @@ behind an admin switch. The page needs one answer that respects that.
    runtime changes nothing in the past. **The hour edge, in one sentence:** an
    hour's own shortfall (its rows above its counter) is used once — first
    against the box-only tokens of the hour before, the rest against the next
-   hour — and an inherited shortfall is never carried further. Box traffic is
+   hour — and an inherited shortfall is never carried further. An hour the
+   box counted only in part (it worked while the switch was off,
+   `runtime_token_hours.uncounted`, or the hour of its first reading) keeps
+   its rows from its own count, but its shortfall is dropped: that is the
+   uncounted part, not an answer across the edge. Box traffic is
    listed under the model the box booked in that hour
    (`runtime_token_hours.model`: the engine's own metrics, else the slot
    runtime at that moment, read when booking; the past filled once from the

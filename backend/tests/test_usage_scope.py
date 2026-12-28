@@ -577,6 +577,22 @@ async def test_box_ledger_books_when_on_and_skips_what_ran_while_off(session):
     await usage_scope.set_machine(session, True)
     await ledger.observe(HOST, "vllm", _c(9600, 0, 830), T0 + timedelta(seconds=15))
     assert [(h.prompt_tokens, h.generated_tokens) for h in await _hours(session)] == [(600, 20)]
+    # The hour remembers that part of it went uncounted (usage_overview drops its shortfall).
+    assert [h.uncounted for h in await _hours(session)] == [True]
+
+
+async def test_an_off_hour_with_box_work_is_marked_and_an_idle_one_leaves_no_row(session):
+    from app.services.runtime_token_ledger import book_counters
+
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(1000, 0, 10), at=T0)
+    later = T0 + timedelta(hours=1)
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(1000, 0, 10), at=later,
+                        book_hours=False, model="m")
+    assert await _hours(session) == []
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(4000, 0, 70), at=later,
+                        book_hours=False, model="m")
+    assert [(h.hour.replace(tzinfo=timezone.utc), h.model, h.prompt_tokens, h.generated_tokens, h.uncounted)
+            for h in await _hours(session)] == [(later.replace(minute=0, second=0, microsecond=0), "m", 0, 0, True)]
 
 
 # ── the endpoint ──────────────────────────────────────────────────────────

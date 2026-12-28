@@ -28,7 +28,11 @@ The hour edge. The ledger books a delta in the hour it was read in, a row
 carries the time of its answer, so one answer can land in two neighbouring
 hours. Rule: an hour's own shortfall (its rows above its counter) is used
 once — first against the box-only tokens of the hour before, the rest against
-the next hour — and an inherited shortfall is never carried further. Box
+the next hour — and an inherited shortfall is never carried further. An
+hour the box counted only in part (it worked while the switch was off:
+``runtime_token_hours.uncounted``; or the hour of its first reading) keeps
+its rows from its own count, but its shortfall is dropped: it is the
+uncounted part, not an answer across the edge. Box
 traffic is listed under the model the box booked in that hour
 (``runtime_token_hours.model``). The rows on a box are taken first from the
 box's count of their own model in that hour; only what is left of them is
@@ -196,15 +200,16 @@ async def _rows(session: AsyncSession, start: datetime, now: datetime):
 # ── boxes ─────────────────────────────────────────────────────────────────
 
 
-def net_hours(box: list[int], rows: list[int]) -> list[int]:
+def net_hours(box: list[int], rows: list[int], cut: list[bool] | None = None) -> list[int]:
     """Box-only tokens per hour from the counter and the rows of consecutive
     hours (module docstring, "The hour edge"): an hour's own shortfall is used
-    once, back then forward; an inherited one goes no further."""
+    once, back then forward; an inherited one goes no further. The shortfall
+    of an hour the box counted only in part (``cut``) is dropped."""
     out: list[int] = []
     carry = 0
-    for b, r in zip(box, rows):
+    for k, (b, r) in enumerate(zip(box, rows)):
         surplus = max(0, b - r)
-        own = max(0, r - b)
+        own = 0 if cut and cut[k] else max(0, r - b)
         surplus -= min(carry, surplus)
         if own and out and out[-1] > 0:
             take = min(out[-1], own)
@@ -296,11 +301,18 @@ async def _box_parts(session: AsyncSession, rows, start: datetime, now: datetime
     from app.models.model_usage import ModelPrice
 
     first_seen: dict = {}
+    partly: set = set()  # (host, hour) the box counted only in part
     for c in (await session.exec(select(RuntimeTokenCounter))).all():
-        seen = ensure_aware(c.first_seen_at).replace(minute=0, second=0, microsecond=0)
+        at = ensure_aware(c.first_seen_at)
+        seen = at.replace(minute=0, second=0, microsecond=0)
         first_seen[c.host_id] = min(first_seen.get(c.host_id, seen), seen)
+        if at != seen:
+            partly.add((c.host_id, seen))
     if not first_seen:
         return []
+    partly |= {(host, _hour_at(at)) for host, at in (await session.exec(
+        select(RuntimeTokenHour.host_id, RuntimeTokenHour.hour).where(RuntimeTokenHour.uncounted.is_(True))
+    )).all()}
 
     # host → hour → model key → [model, measured, prompt, cached, generated]
     booked: dict = {}
@@ -376,7 +388,8 @@ async def _box_parts(session: AsyncSession, rows, start: datetime, now: datetime
             # Cache the rows report above the box's own count of their model
             # is dropped: never taken from another model or the next hour.
             left_rows.append([sum(v[0] for v in rws.values()), 0, sum(v[2] for v in rws.values())])
-        nets = [net_hours([b[f] for b in left_box], [r[f] for r in left_rows]) for f in range(3)]
+        cut = [(host, h) in partly for h in hours]
+        nets = [net_hours([b[f] for b in left_box], [r[f] for r in left_rows], cut) for f in range(3)]
         for k, h in enumerate(hours):
             parts = mine.get(h)
             if not parts:
