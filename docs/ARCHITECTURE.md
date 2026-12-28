@@ -1682,6 +1682,14 @@ All ADRs in `docs/decisions/`:
 
 ## Change history (high-level)
 
+- **2026-12-28** — **The usage count reads only Argyelan by default (ADR-125).** New admin switch
+  "count everything on this machine" (`services/usage_scope.py`, `GET/PUT
+  /api/v1/intelligence/usage-scope`, off by default). Off: `run_harvest` opens no host source
+  (`~/.claude/projects`, Grok, Hermes) and `runtime_token_ledger` books no hours; on: those are read
+  in full (the per-line `_should_attribute_boss_path` filter is gone from the harvester, the function
+  itself stays the lead chat's content gate). `model_usage_events.origin` (migration 0252: chat,
+  terminal, service, box reserved) is set when booking; terminal rows keep `terminal:<HMAC>` instead
+  of their path and hashed session ids, the harvest state too. Rule `R-usage-count-argyelan-by-default`.
 - **2026-12-22** — **Proof of access to the agent browser (ADR-088 addendum), off by default.** cdp-gateway knows
   MC by a key and every client by a token, both headers (`gateway/access.py`). `CDP_GATEWAY_AUTH=off|report|enforce`
   decides what a missing proof means; `CDP_GATEWAY_ADMIN_DIGEST` comes from `python -m app.services.browser_access`.

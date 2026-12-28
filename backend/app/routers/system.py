@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlalchemy import text
 
@@ -385,6 +385,48 @@ async def update_intelligence_config(
         json.dumps(config.model_dump()),
     )
     return config.model_dump()
+
+
+class UsageScopeUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    machine: StrictBool
+
+
+async def _usage_scope_view(session: AsyncSession) -> dict:
+    from app.services import usage_scope
+
+    return {
+        "machine": await usage_scope.machine_enabled(session),
+        "readers": await usage_scope.readers(session),
+    }
+
+
+@router.get("/api/v1/intelligence/usage-scope")
+async def get_usage_scope(
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(require_role(Role.ADMIN)),
+):
+    """What the usage count reads: only Argyelan's own traffic
+    (``machine=false``, the default) or everything on this machine. ``readers``
+    says which outside sources this install can read at all."""
+    return await _usage_scope_view(session)
+
+
+@router.put("/api/v1/intelligence/usage-scope")
+async def put_usage_scope(
+    payload: UsageScopeUpdate,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(require_role(Role.ADMIN)),
+):
+    """Switch "count everything on this machine" on or off. On also reads
+    what is already on disk and was not read before, including what was
+    written while it was off. Off stops reading; what was counted stays
+    stored."""
+    from app.services import usage_scope
+
+    await usage_scope.set_machine(session, payload.machine)
+    return await _usage_scope_view(session)
 
 
 @router.post("/api/v1/intelligence/trigger")
@@ -816,21 +858,32 @@ async def backfill_usage_attribution(
 
     Runs asynchronously: this endpoint only flips the offset state, the
     actual attribution happens on the harvester's own schedule.
+
+    Sources outside Argyelan (host Claude Code, Grok, Hermes — keyed
+    ``terminal:…`` or still by their old plain path) are NOT reset: read from
+    the start with "count everything on this machine" on, they would book
+    the past, including lines that were never counted before. That is the
+    guarded re-read's job (backup, dry run, table per week), not this
+    button's. ``skipped_outside_count`` says how many were left alone.
     """
     from sqlmodel import select
 
     from app.models.model_usage import ModelUsageHarvestState
+    from app.services.token_harvester import is_outside_state_key, outside_source_paths
 
+    paths = outside_source_paths()
     result = await session.exec(select(ModelUsageHarvestState))
     states = list(result.all())
-    for state in states:
+    reset = [st for st in states if not is_outside_state_key(st.file_path, paths)]
+    for state in reset:
         state.processed_lines = 0
         state.mtime = 0.0
         session.add(state)
     await session.commit()
 
     return {
-        "reset_file_count": len(states),
+        "reset_file_count": len(reset),
+        "skipped_outside_count": len(states) - len(reset),
         "note": (
             "Backfill runs asynchronously on the next Token Harvester cycle "
             "(watchdog, ~2.5min interval) — task_id is only updated for "

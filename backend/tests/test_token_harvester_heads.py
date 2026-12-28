@@ -72,6 +72,7 @@ async def test_omp_head_run_is_recorded_with_task_run_and_locality(session, tmp_
         assert e.task_id == task.id
         assert e.head_run_id == run_id
         assert e.harness == "head-omp"
+        assert e.origin == "chat"  # a head run is Argyelan's own work (ADR-125)
         assert e.locality == "local"
         assert e.model == "glm-local"
         assert e.agent_id is None

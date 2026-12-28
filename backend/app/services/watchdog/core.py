@@ -235,9 +235,7 @@ class WatchdogService(HealthChecksMixin, SessionMonitorMixin, TaskMonitorMixin):
                     harvest_stats = await run_harvest(session)
                     if harvest_stats["new_events"] > 0 or harvest_stats.get("raised_events", 0) > 0:
                         logger.info(
-                            "Token harvester: %d new events, %d private skipped",
-                            harvest_stats["new_events"],
-                            harvest_stats["skipped_private"],
+                            "Token harvester: %d new events", harvest_stats["new_events"],
                         )
                         from app.services.cost_collector import check_budget_warnings
                         await check_budget_warnings(session)

@@ -1,0 +1,132 @@
+"""What the usage count reads: only Argyelan's own traffic, or everything on
+this machine (the "count everything on this machine" switch).
+
+Default (no row, or any value but ``"true"``): **only Argyelan's own
+traffic** is read — its chats and agents, head runs and its own services.
+Nothing outside Argyelan is opened: not the host's Claude Code transcripts
+(``~/.claude/projects``), not Grok's log, not the Hermes ledger, and the box
+token ledger books no hours. An install someone downloads counts what it did
+itself and nothing else.
+
+On (an admin's decision, ``PUT /api/v1/intelligence/usage-scope``): those
+sources are read too, every line of them, and booked with
+``origin = "terminal"`` — also what is already on disk and was not read
+yet, including what was written while the switch was off. Only numbers are
+stored, never content; folder
+names, file paths and session ids of these sources never reach a row, the
+harvest state or a log line — a keyed hash (:func:`private_key`) stands in.
+
+Off again: reading stops. What was booked stays in the table; the views
+decide what they show for the current scope.
+
+``_should_attribute_boss_path`` (token_harvester) is NOT part of this switch:
+it stays the content gate of the lead chat (transcript_chat.transcript_allowed).
+
+Origins (``model_usage_events.origin``):
+  chat      Argyelan itself: its chats and agents, head runs
+  terminal  sessions on this machine outside Argyelan (Claude Code, Grok, Hermes)
+  box       reserved: box traffic outside Argyelan (the box ledger keeps its
+            own hourly table; nothing writes this value yet)
+  service   Argyelan's own service calls (bench studio)
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from app.models.app_setting import AppSetting
+
+MACHINE_KEY = "usage_count_machine"
+
+#: Keys this module owns in app_settings (channel_config skips them quietly).
+USAGE_SCOPE_SETTING_FIELDS = frozenset({MACHINE_KEY})
+
+ORIGIN_CHAT = "chat"
+ORIGIN_TERMINAL = "terminal"
+ORIGIN_BOX = "box"
+ORIGIN_SERVICE = "service"
+ORIGINS = (ORIGIN_CHAT, ORIGIN_TERMINAL, ORIGIN_BOX, ORIGIN_SERVICE)
+
+#: Prefix of the stand-in for a private source's file path.
+TERMINAL_KEY_PREFIX = "terminal:"
+
+
+async def machine_enabled(session: AsyncSession) -> bool:
+    """True only when an admin switched it on. Fails closed: a missing or
+    unreadable row means off."""
+    row = (
+        await session.exec(select(AppSetting).where(AppSetting.key == MACHINE_KEY))
+    ).one_or_none()
+    return row is not None and (row.value or "").strip().lower() == "true"
+
+
+async def set_machine(session: AsyncSession, enabled: bool) -> bool:
+    value = "true" if enabled else "false"
+    row = (
+        await session.exec(select(AppSetting).where(AppSetting.key == MACHINE_KEY))
+    ).one_or_none()
+    if row is None:
+        session.add(AppSetting(key=MACHINE_KEY, value=value))
+    else:
+        row.value = value
+        session.add(row)
+    await session.commit()
+    return enabled
+
+
+def private_key(kind: str, value: str) -> str:
+    """A stable stand-in for a path or session id of a source outside
+    Argyelan: HMAC with the installation's server secret, so a folder name
+    cannot be recovered by guessing and hashing candidates."""
+    from app.services.browser_access import derive
+
+    return derive(f"mc-usage-{kind}:{value}".encode())
+
+
+def file_key(path: str) -> str:
+    """``terminal:<hmac>`` — the harvest-state key and ``source_file`` of a
+    file outside Argyelan. Never ends in ``.jsonl``: the count-once cleanup
+    (usage_count_once.transcript_paths) does not try to open it."""
+    return TERMINAL_KEY_PREFIX + private_key("file", path)
+
+
+def session_key(session_id: str) -> str:
+    return private_key("session", session_id)
+
+
+def line_key(line_id: str) -> str:
+    """Stand-in for a line key that carries a session id (Grok
+    ``grok:<sid>:...``, Hermes ``hermes:<sid>``). Rows booked before keep
+    their plain key; the harvester checks both, so nothing is booked twice."""
+    return TERMINAL_KEY_PREFIX + private_key("line", line_id)
+
+
+def _readable(path: str, *, directory: bool) -> bool:
+    p = Path(path)
+    ok = p.is_dir() if directory else p.is_file()
+    return ok and os.access(p, os.R_OK)
+
+
+async def readers(session: AsyncSession) -> list[dict[str, object]]:
+    """Which outside sources this install could read when switched on.
+    ``readable`` is false when the folder is not mounted into the backend —
+    the normal case on a fresh install; a switch that is on would then count
+    nothing from that source, and the page must say so."""
+    from app.models.runtime import Runtime
+    from app.services.token_harvester import outside_source_paths
+
+    paths = outside_source_paths()
+    boxes = (
+        await session.exec(
+            select(Runtime.id).where(Runtime.is_slot.is_(True), Runtime.host_id.isnot(None)).limit(1)
+        )
+    ).first()
+    return [
+        {"id": "claude", "readable": any(_readable(p, directory=True) for p in paths["claude"])},
+        {"id": "grok", "readable": _readable(paths["grok"], directory=False)},
+        {"id": "hermes", "readable": _readable(paths["hermes"], directory=False)},
+        {"id": "boxes", "readable": boxes is not None},
+    ]

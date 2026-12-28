@@ -12,9 +12,8 @@ Data sources:
   - ~/.claude/projects/**/*.jsonl (host Claude Code: shared by the lead agent
     and the operator's own interactive sessions. Only the lead's own project
     dir — the Claude Code encoding of its working dir, lead_checkout_path() —
-    is booked on the lead; other MC-looking sessions are the operator's own
-    usage (agent_id NULL, harness OPERATOR_SESSION_HARNESS); private ones are
-    skipped, see _should_attribute_boss_path)
+    is booked on the lead; every other session is the operator's own usage
+    (agent_id NULL, harness OPERATOR_SESSION_HARNESS))
   - ~/.grok/logs/unified.jsonl (Grok Build CLI, ADR-066 host harness — append-only
     structured log, only "shell.turn.inference_done" lines carry usage; joined
     against ~/.grok/sessions/<urlenc-cwd>/<sid>/summary.json for model/cwd and
@@ -48,6 +47,13 @@ API) is preferred over the collision-prone short id when present. The stored
 native_session_id, so usage joins usage -> session -> chat for every harness.
 Idempotent: can run over the same files any number of times.
 Offset resume: harvest_state stores processed_lines → only reads new lines.
+
+Scope (services/usage_scope.py): the agent folders and head runs are
+Argyelan's own traffic and always read (``origin`` "chat"). The host sources
+— ~/.claude/projects, Grok, Hermes — are outside Argyelan: read only while
+"count everything on this machine" is on, every line of them, booked with
+``origin`` "terminal" under keyed hashes instead of file paths and session
+ids (``usage_scope.file_key`` / ``session_key``), and never named in a log.
 """
 from __future__ import annotations
 
@@ -66,6 +72,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy import and_, bindparam, or_, text, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -76,6 +83,7 @@ from app.models.model_usage import (
     ModelUsageHarvestState,
     ModelUsageRemoved,
 )
+from app.services import usage_scope
 from app.services.transcript_task_marker import (
     ROLE_WORK,
     line_may_name_task,
@@ -408,7 +416,8 @@ def harvest_file(path: str, processed_lines: int = 0) -> list[dict[str, Any]]:
                 rec["dispatch_task_id"] = current_task
                 records.append(rec)
     except OSError as e:
-        logger.warning("harvest_file(%s): OS error: %s", path, e)
+        # No path: it may name a folder outside Argyelan (usage_scope).
+        logger.warning("harvest_file: OS error: %s", e.strerror)
     return records
 
 
@@ -527,7 +536,7 @@ def harvest_grok_file(path: str, processed_lines: int = 0) -> list[dict[str, Any
                 if rec is not None:
                     records.append(rec)
     except OSError as e:
-        logger.warning("harvest_grok_file(%s): OS error: %s", path, e)
+        logger.warning("harvest_grok_file: OS error: %s", e.strerror)
     return records
 
 
@@ -732,6 +741,9 @@ async def recompute_event_costs(
             await session.commit()
 
 
+# Kept word for word (pinned by tests/test_usage_scope.py): it is the content
+# gate of the lead chat (transcript_chat.transcript_allowed). The harvester no
+# longer calls it — what it counts follows the usage-scope switch instead.
 def _should_attribute_boss_path(cwd: str, git_branch: str | None) -> bool:
     """Decides whether a host ~/.claude line looks like MC work.
 
@@ -865,11 +877,13 @@ def _warn_if_lead_dir_missing(base: Path, lead_dir: Path) -> None:
     if not has_sessions:
         return
     _warned_missing_lead_dirs.add(key)
+    # No path in the message: it would carry the host's home folder.
     logger.warning(
-        "token_harvester: lead session dir %s not found under %s — host Claude Code "
-        "usage is booked as operator sessions. Check that MC_CHECKOUT_PATH is the "
-        "same for the backend and the host agents (empty = %s).",
-        lead_dir.name, base, "~/.mc/checkouts/mission-control",
+        "token_harvester: the lead's session dir was not found under the host's "
+        "Claude Code projects — host Claude Code usage is booked as operator "
+        "sessions. Check that MC_CHECKOUT_PATH is the same for the backend and the "
+        "host agents (empty = %s).",
+        "~/.mc/checkouts/mission-control",
     )
 
 
@@ -884,6 +898,37 @@ def _is_under(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def is_outside_state_key(key: str, paths: dict[str, Any] | None = None) -> bool:
+    """A harvest-state key of a source outside Argyelan: the hashed key, or
+    the plain path such a source was stored under before (a file below a host
+    Claude Code root, Grok's log, the Hermes ledger)."""
+    if key.startswith(usage_scope.TERMINAL_KEY_PREFIX):
+        return True
+    paths = paths or outside_source_paths()
+    roots = [root.rstrip("/") + "/" for root in paths["claude"]]
+    return key in (paths["grok"], paths["hermes"]) or any(key.startswith(r) for r in roots)
+
+
+def outside_source_paths() -> dict[str, Any]:
+    """Default locations of the sources outside Argyelan (read only while the
+    usage-scope switch is on): host Claude Code project roots, Grok's log and
+    session folders, the Hermes ledger."""
+    from app.config import settings as app_settings
+
+    return {
+        "claude": [str(_host_home() / ".claude/projects")],
+        "grok": _expand_harvest_path(
+            getattr(app_settings, "grok_harvest_path", "~/.grok/logs/unified.jsonl")
+        ),
+        "grok_sessions": _expand_harvest_path(
+            getattr(app_settings, "grok_sessions_path", "~/.grok/sessions")
+        ),
+        "hermes": _expand_harvest_path(
+            getattr(app_settings, "hermes_state_db_path", "~/.hermes/state.db")
+        ),
+    }
 
 
 def _expand_harvest_path(p: str) -> str:
@@ -1077,6 +1122,7 @@ async def run_harvest(
     hermes_state_db_path: str | None = None,
     heads_root: str | None = None,
     boss_checkout_path: str | None = None,
+    machine: bool | None = None,
 ) -> dict[str, int]:
     """Scans all JSONL files, parses assistant lines, and inserts events.
 
@@ -1096,9 +1142,11 @@ async def run_harvest(
     - hermes_state_db_path: Hermes sqlite ledger (default:
       settings.hermes_state_db_path, expanduser)
     - heads_root: head run folders (default: settings.heads_root)
+    - machine: read the sources outside Argyelan (boss_base_paths, Grok,
+      Hermes)? Default: the saved usage-scope switch, off on a fresh install.
 
     Returns:
-        {"files_scanned": N, "new_events": M, "raised_events": U, "skipped_private": K,
+        {"files_scanned": N, "new_events": M, "raised_events": U,
          "operator_session_events": O, "backfilled_task_id": L, "reattributed_task_id": R,
          "grok_skipped_no_summary": G,
          "hermes_sessions_scanned": H, "source_errors": E}
@@ -1112,21 +1160,17 @@ async def run_harvest(
         ])
         agent_base_paths = [_expand_harvest_path(p) for p in harvest_paths]
 
+    outside = outside_source_paths()
     if boss_base_paths is None:
-        boss_base_paths = [str(_host_home() / ".claude/projects")]
-
+        boss_base_paths = outside["claude"]
     if grok_log_path is None:
-        grok_log_path = _expand_harvest_path(
-            getattr(app_settings, "grok_harvest_path", "~/.grok/logs/unified.jsonl")
-        )
+        grok_log_path = outside["grok"]
     if grok_sessions_path is None:
-        grok_sessions_path = _expand_harvest_path(
-            getattr(app_settings, "grok_sessions_path", "~/.grok/sessions")
-        )
+        grok_sessions_path = outside["grok_sessions"]
     if hermes_state_db_path is None:
-        hermes_state_db_path = _expand_harvest_path(
-            getattr(app_settings, "hermes_state_db_path", "~/.hermes/state.db")
-        )
+        hermes_state_db_path = outside["hermes"]
+    if machine is None:
+        machine = await usage_scope.machine_enabled(session)
 
     if heads_root is None:
         heads_root = str(getattr(app_settings, "heads_root", _host_home() / ".mc" / "heads"))
@@ -1156,7 +1200,6 @@ async def run_harvest(
     stats = {
         "files_scanned": 0,
         "new_events": 0,
-        "skipped_private": 0,
         "raised_events": 0,
         "operator_session_events": 0,
         "backfilled_task_id": 0,
@@ -1176,7 +1219,7 @@ async def run_harvest(
 
     # ── Claude Code + omp scan: ~/.mc/agents/{slug}/claude-config/projects/**/*.jsonl
     #    AND ~/.mc/agents/{slug}/omp-sessions/**/*.jsonl (ADR-045 omp harness,
-    #    e.g. Sparky) + ~/.claude/projects/**/*.jsonl (boss-host) ───────────
+    #    e.g. Sparky) — Argyelan's own ─────────────────────────────────────
     # Lazy: claude_chat_runner imports this module.
     from app.services.claude_chat_runner import CHATS_DIRNAME
 
@@ -1210,16 +1253,25 @@ async def run_harvest(
                         path=str(jsonl_path),
                         agent_id=agent_id,
                         harness=harness,
-                        privacy_filter=False,
+                        outside=False,
                         all_prices=all_prices,
                         state_map=state_map,
                         stats=stats,
                         task_workspace_map=task_workspace_map,
                         cwd_translate_slug=slug,
                     )
+        await session.commit()
+    except Exception as e:
+        logger.error("run_harvest: claude/omp source failed: %s", e)
+        await session.rollback()
+        stats["source_errors"] += 1
 
+    # ── Host Claude Code: ~/.claude/projects/**/*.jsonl — outside Argyelan,
+    #    only while the switch is on. Errors are logged by type only: their
+    #    text may carry a path. ─────────────────────────────────────────────
+    try:
         lead_dir_name = lead_project_dir_name(boss_checkout_path)
-        for base_str in boss_base_paths:
+        for base_str in boss_base_paths if machine else []:
             base = Path(base_str)
             if not base.exists():
                 continue
@@ -1235,7 +1287,7 @@ async def run_harvest(
                     path=str(jsonl_path),
                     agent_id=boss_agent_id if is_lead else None,
                     harness=HOST_CLI_HARNESS if is_lead else OPERATOR_SESSION_HARNESS,
-                    privacy_filter=not is_lead,  # operator dirs: skip private sessions
+                    outside=True,
                     all_prices=all_prices,
                     state_map=state_map,
                     stats=stats,
@@ -1243,13 +1295,13 @@ async def run_harvest(
                 )
         await session.commit()
     except Exception as e:
-        logger.error("run_harvest: claude/omp source failed: %s", e)
+        logger.error("run_harvest: host claude source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
 
-    # ── Grok source: ~/.grok/logs/unified.jsonl ─────────────────────────────
+    # ── Grok source: ~/.grok/logs/unified.jsonl — outside Argyelan ─────────
     try:
-        if Path(grok_log_path).exists():
+        if machine and Path(grok_log_path).exists():
             await _process_grok_file(
                 session=session,
                 path=grok_log_path,
@@ -1262,13 +1314,13 @@ async def run_harvest(
             )
         await session.commit()
     except Exception as e:
-        logger.error("run_harvest: grok source failed: %s", e)
+        logger.error("run_harvest: grok source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
 
-    # ── Hermes source: ~/.hermes/state.db (sqlite) ──────────────────────────
+    # ── Hermes source: ~/.hermes/state.db (sqlite) — outside Argyelan ───────
     try:
-        if Path(hermes_state_db_path).exists():
+        if machine and Path(hermes_state_db_path).exists():
             await _harvest_hermes(
                 session=session,
                 state_db_path=hermes_state_db_path,
@@ -1280,7 +1332,7 @@ async def run_harvest(
             )
         await session.commit()
     except Exception as e:
-        logger.error("run_harvest: hermes source failed: %s", e)
+        logger.error("run_harvest: hermes source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
 
@@ -1301,13 +1353,12 @@ async def run_harvest(
         stats["source_errors"] += 1
 
     logger.info(
-        "run_harvest: files=%d new=%d raised=%d skipped_private=%d backfilled_task_id=%d "
+        "run_harvest: files=%d new=%d raised=%d backfilled_task_id=%d "
         "reattributed_task_id=%d grok_skipped_no_summary=%d "
         "hermes_sessions_scanned=%d source_errors=%d",
         stats["files_scanned"],
         stats["new_events"],
         stats["raised_events"],
-        stats["skipped_private"],
         stats["backfilled_task_id"],
         stats["reattributed_task_id"],
         stats["grok_skipped_no_summary"],
@@ -1322,7 +1373,7 @@ async def _process_jsonl_file(
     path: str,
     agent_id: Any | None,
     harness: str,
-    privacy_filter: bool,
+    outside: bool,
     all_prices: list[ModelPrice],
     state_map: dict[str, ModelUsageHarvestState],
     stats: dict[str, int],
@@ -1335,8 +1386,9 @@ async def _process_jsonl_file(
     cwd_translate_slug: agent slug for container→host cwd rewrite (agent
     paths only — host ~/.claude lines already carry a host-native cwd and
     never get translated).
-    privacy_filter: host ~/.claude dirs other than the lead's — lines that
-    do not look like MC work (_should_attribute_boss_path) are skipped.
+    outside: a file outside Argyelan (host ~/.claude): every line counts,
+    booked as origin "terminal"; the path and session id are stored only as
+    keyed hashes (usage_scope), in the rows and in the harvest state.
     head: attribution of a head run ({task_id, head_run_id, locality}) —
     taken as given; no cwd matching, no backfill.
     """
@@ -1347,8 +1399,9 @@ async def _process_jsonl_file(
     except OSError:
         return
 
+    key = usage_scope.file_key(path) if outside else path
+    state = await _harvest_state(session, state_map, key, legacy=path)
     # mtime skip: file unchanged → skip
-    state = state_map.get(path)
     if state and state.mtime == current_mtime:
         return  # nothing new in this file
 
@@ -1360,20 +1413,34 @@ async def _process_jsonl_file(
 
     # Read lines (from offset)
     records = harvest_file(path, processed_lines)
-    if cwd_translate_slug and not privacy_filter:
+    if cwd_translate_slug:
         for rec in records:
             rec["cwd"] = _translate_agent_cwd(rec.get("cwd", ""), cwd_translate_slug)
     if not records:
         # File changed but no new valid lines → update state
-        await _update_harvest_state(session, state_map, path, current_mtime, total_lines)
+        await _update_harvest_state(session, state_map, key, current_mtime, total_lines)
         return
+
+    # An omp line's key is "<file stem>:<id>": outside Argyelan it would name
+    # the session, so it is hashed. Rows booked under the plain key still
+    # count as booked (legacy → hashed below), nothing is booked twice.
+    legacy_of: dict[str, str] = {}
+    if outside:
+        for rec in records:
+            if rec.get("harness") == "omp":
+                hashed = usage_scope.line_key(rec["uuid"])
+                legacy_of[hashed] = rec["uuid"]
+                rec["uuid"] = hashed
+    hashed_of = {legacy: hashed for hashed, legacy in legacy_of.items()}
 
     # Batch dedup: which uuids are already in the DB, and which of those
     # still have task_id IS NULL (candidates for the backfill pass below)?
     booked_lines = {
-        row.message_uuid: row
+        hashed_of.get(row.message_uuid, row.message_uuid): row
         for row in await _booked_rows(
-            session, ModelUsageEvent.message_uuid, [r["uuid"] for r in records]
+            session,
+            ModelUsageEvent.message_uuid,
+            [r["uuid"] for r in records] + list(hashed_of),
         )
     }
     # uuid → event.id, only for rows still missing task_id
@@ -1416,7 +1483,9 @@ async def _process_jsonl_file(
             # comes straight from the API response and avoids the heuristic
             # misclassifying "Organization/model" style Qwen models as lmstudio.
             provider=rec.get("provider") or _provider_from_model(model),
-            session_id=rec["session_id"],
+            session_id=(
+                usage_scope.session_key(rec["session_id"]) if outside else rec["session_id"]
+            ),
             message_uuid=rec["uuid"],
             message_id=rec.get("message_key"),
             input_tokens=rec["input_tokens"],
@@ -1425,23 +1494,15 @@ async def _process_jsonl_file(
             cache_write_tokens=rec["cache_write_tokens"],
             cost_usd=_cost_of_record(rec, ts, all_prices),
             ts=ts,
-            source_file=path,
+            source_file=key,
+            origin=usage_scope.ORIGIN_TERMINAL if outside else usage_scope.ORIGIN_CHAT,
             head_run_id=head["head_run_id"] if head else None,
             locality=head["locality"] if head else None,
         )
 
-    # Operator dirs under ~/.claude/projects (privacy_filter): MC-looking lines
-    # are counted on the passed-in (operator) bucket, private lines skipped.
-    countable: list[dict[str, Any]] = []
-    for rec in records:
-        if privacy_filter and not _should_attribute_boss_path(
-            rec.get("cwd", ""), rec.get("git_branch")
-        ):
-            stats["skipped_private"] += 1
-            continue
-        countable.append(rec)
-
-    new_events_count = await _book_answers(session, countable, booked_lines, _new_event, stats)
+    new_events_count = await _book_answers(
+        session, records, booked_lines, _new_event, stats, legacy_of=legacy_of
+    )
     stats["new_events"] += new_events_count
     if harness == OPERATOR_SESSION_HARNESS:
         stats["operator_session_events"] += new_events_count
@@ -1491,7 +1552,7 @@ async def _process_jsonl_file(
             stats["reattributed_task_id"] += 1
 
     # Update harvest state
-    await _update_harvest_state(session, state_map, path, current_mtime, total_lines)
+    await _update_harvest_state(session, state_map, key, current_mtime, total_lines)
 
 
 _LOOKUP_CHUNK = 5_000  # a statement takes at most 32,767 parameters (asyncpg)
@@ -1583,6 +1644,7 @@ async def _book_answers(
     booked_lines: dict[str, Any],
     new_event: Callable[[dict[str, Any]], ModelUsageEvent],
     stats: dict[str, int],
+    legacy_of: dict[str, str] | None = None,
 ) -> int:
     """Books the records of one file, one row per answer; returns the new rows.
 
@@ -1597,6 +1659,8 @@ async def _book_answers(
        in the row that stayed, nothing is booked.
 
     Lines without a key (no message.id, omp) are booked per uuid.
+    ``legacy_of`` (hashed uuid → plain uuid, omp lines outside Argyelan): a
+    line the cleanup removed under its plain key stays removed.
     """
     answers: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
@@ -1617,7 +1681,9 @@ async def _book_answers(
         for rec in lines
         if rec["uuid"] not in booked_lines
     ]
-    removed = await _removed_uuids(session, unknown)
+    legacy_of = legacy_of or {}
+    removed = await _removed_uuids(session, unknown + [legacy_of[u] for u in unknown if u in legacy_of])
+    removed |= {u for u in unknown if legacy_of.get(u) in removed}
 
     new_rows = 0
     for lines in answers.values():
@@ -1759,12 +1825,40 @@ async def _harvest_heads(
                 path=str(jsonl_path),
                 agent_id=None,
                 harness=harness,
-                privacy_filter=False,
+                outside=False,
                 all_prices=all_prices,
                 state_map=state_map,
                 stats=stats,
                 head=head,
             )
+
+
+async def _harvest_state(
+    session: AsyncSession,
+    state_map: dict[str, ModelUsageHarvestState],
+    key: str,
+    *,
+    legacy: str,
+) -> ModelUsageHarvestState | None:
+    """The state of one source, under ``key``. A source outside Argyelan used
+    to be keyed by its plain path (``legacy``): that row is moved to ``key``
+    with its offset and mtime, so reading continues where it stopped — the
+    past is never re-read by accident — and the path leaves the table."""
+    state = state_map.get(key)
+    if state is not None or key == legacy:
+        return state
+    old = state_map.pop(legacy, None)
+    if old is None:
+        return None
+    state = ModelUsageHarvestState(
+        file_path=key, mtime=old.mtime, processed_lines=old.processed_lines,
+        updated_at=old.updated_at,
+    )
+    if sa_inspect(old).persistent:
+        await session.delete(old)
+    session.add(state)
+    state_map[key] = state
+    return state
 
 
 async def _update_harvest_state(
@@ -1976,8 +2070,9 @@ async def _process_grok_file(
     task_workspace_map: dict[str, list[dict[str, Any]]] | None = None,
 ) -> None:
     """Processes ~/.grok/logs/unified.jsonl (offset resume, same mechanics
-    as _process_jsonl_file — reuses model_usage_harvest_state keyed by this
-    file's absolute path)."""
+    as _process_jsonl_file — reuses model_usage_harvest_state). A source
+    outside Argyelan: keyed, booked and named only through usage_scope's
+    hashes (file, session id, line key)."""
     stats["files_scanned"] += 1
 
     try:
@@ -1985,7 +2080,8 @@ async def _process_grok_file(
     except OSError:
         return
 
-    state = state_map.get(path)
+    key = usage_scope.file_key(path)
+    state = await _harvest_state(session, state_map, key, legacy=path)
     if state and state.mtime == current_mtime:
         return
 
@@ -1999,9 +2095,9 @@ async def _process_grok_file(
     current_total_lines = await asyncio.to_thread(_count_lines, path)
     if processed_lines > current_total_lines:
         logger.warning(
-            "_process_grok_file: %s shrank (offset %d > %d lines) — "
+            "_process_grok_file: the log shrank (offset %d > %d lines) — "
             "resetting offset to 0 (truncated/recreated file)",
-            path, processed_lines, current_total_lines,
+            processed_lines, current_total_lines,
         )
         processed_lines = 0
 
@@ -2009,18 +2105,24 @@ async def _process_grok_file(
     # but the watchdog's event loop must never stall on synchronous file I/O.
     records = await asyncio.to_thread(harvest_grok_file, path, processed_lines)
     if not records:
-        await _update_harvest_state(session, state_map, path, current_mtime, current_total_lines)
+        await _update_harvest_state(session, state_map, key, current_mtime, current_total_lines)
         return
 
-    # Batch dedup (same pattern as _process_jsonl_file)
-    candidate_uuids = [r["uuid"] for r in records]
+    # Batch dedup (same pattern as _process_jsonl_file). The plain line key
+    # of rows booked before the keys were hashed counts as booked too.
+    for r in records:
+        r["legacy_uuid"], r["uuid"] = r["uuid"], usage_scope.line_key(r["uuid"])
+    candidate_uuids = [u for r in records for u in (r["uuid"], r["legacy_uuid"])]
     existing_result = await session.exec(
         select(ModelUsageEvent.message_uuid).where(
             ModelUsageEvent.message_uuid.in_(candidate_uuids)
         )
     )
     existing_uuids: set[str] = {row for row in existing_result.all()}
-    new_records = [r for r in records if r["uuid"] not in existing_uuids]
+    new_records = [
+        r for r in records
+        if r["uuid"] not in existing_uuids and r["legacy_uuid"] not in existing_uuids
+    ]
 
     session_index = _build_grok_session_index(sessions_base)
     task_index = _build_grok_task_index(sessions_base)
@@ -2064,7 +2166,7 @@ async def _process_grok_file(
             harness="grok",
             model=model,
             provider="xai",
-            session_id=rec["sid"],
+            session_id=usage_scope.session_key(rec["sid"]),
             message_uuid=rec["uuid"],
             input_tokens=rec["input_tokens"],
             output_tokens=rec["output_tokens"],
@@ -2072,20 +2174,21 @@ async def _process_grok_file(
             cache_write_tokens=rec["cache_write_tokens"],
             cost_usd=cost_usd,
             ts=ts,
-            source_file=path,
+            source_file=key,
+            origin=usage_scope.ORIGIN_TERMINAL,
         )
         try:
             async with session.begin_nested():
                 session.add(event)
             new_events_count += 1
         except IntegrityError:
-            logger.debug("harvest(grok): duplicate uuid %s — skipped", rec["uuid"])
+            logger.debug("harvest(grok): duplicate line — skipped")
 
     stats["new_events"] += new_events_count
 
     # Reuse the line count taken before the read (no second blocking pass —
     # the truncation guard above already needed it).
-    await _update_harvest_state(session, state_map, path, current_mtime, current_total_lines)
+    await _update_harvest_state(session, state_map, key, current_mtime, current_total_lines)
 
 
 # Hermes source: below this point the state.db is throttled the same way a
@@ -2142,7 +2245,7 @@ def _read_hermes_sessions_sync(
         try:
             conn = sqlite3.connect(f"file:{copied_db}?immutable=1", uri=True)
         except sqlite3.Error as e:
-            logger.warning("_read_hermes_sessions_sync: could not open copy: %s", e)
+            logger.warning("_read_hermes_sessions_sync: could not open copy: %s", type(e).__name__)
             return None
         try:
             conn.row_factory = sqlite3.Row
@@ -2180,8 +2283,8 @@ def _read_hermes_sessions_sync(
             # Torn copy — Hermes was mid-WAL-checkpoint while we copied the
             # main file. Expected to be rare and transient; skip this cycle.
             logger.warning(
-                "_read_hermes_sessions_sync: corrupt/torn copy of %s, "
-                "skipping this cycle: %s", state_db_path, e,
+                "_read_hermes_sessions_sync: corrupt/torn copy of the ledger, "
+                "skipping this cycle: %s", type(e).__name__,
             )
             return None
         finally:
@@ -2213,13 +2316,17 @@ async def _harvest_hermes(
     The model_usage_harvest_state row keyed by state_db_path repurposes its
     processed_lines int column to store this source's last-run unix
     timestamp (not a line count — there's no dedicated column and adding one
-    means a migration; this comment is the only thing marking the reuse)."""
+    means a migration; this comment is the only thing marking the reuse).
+
+    A source outside Argyelan: state key, source_file, session id and line
+    key are usage_scope hashes."""
     try:
         current_mtime = os.path.getmtime(state_db_path)
     except OSError:
         return
 
-    state = state_map.get(state_db_path)
+    key = usage_scope.file_key(state_db_path)
+    state = await _harvest_state(session, state_map, key, legacy=state_db_path)
     now_ts = datetime.now(timezone.utc).timestamp()
     if state:
         if state.mtime == current_mtime:
@@ -2239,10 +2346,14 @@ async def _harvest_hermes(
 
     stats["hermes_sessions_scanned"] += len(rows)
     if not rows:
-        await _update_harvest_state(session, state_map, state_db_path, current_mtime, int(now_ts))
+        await _update_harvest_state(session, state_map, key, current_mtime, int(now_ts))
         return
 
-    candidate_uuids = [f"hermes:{row['id']}" for row in rows]
+    # A row booked before the keys were hashed carries the plain key.
+    candidate_uuids = [
+        u for row in rows
+        for u in (f"hermes:{row['id']}", usage_scope.line_key(f"hermes:{row['id']}"))
+    ]
     existing_result = await session.exec(
         select(ModelUsageEvent.message_uuid).where(
             ModelUsageEvent.message_uuid.in_(candidate_uuids)
@@ -2252,8 +2363,9 @@ async def _harvest_hermes(
 
     new_events_count = 0
     for row in rows:
-        message_uuid = f"hermes:{row['id']}"
-        if message_uuid in existing:
+        legacy_uuid = f"hermes:{row['id']}"
+        message_uuid = usage_scope.line_key(legacy_uuid)
+        if message_uuid in existing or legacy_uuid in existing:
             continue
 
         model = row["model"]
@@ -2298,7 +2410,7 @@ async def _harvest_hermes(
             harness="hermes",
             model=model,
             provider=provider,
-            session_id=row["id"],
+            session_id=usage_scope.session_key(row["id"]),
             message_uuid=message_uuid,
             input_tokens=row["input_tokens"],
             output_tokens=output_tokens,
@@ -2306,15 +2418,16 @@ async def _harvest_hermes(
             cache_write_tokens=row["cache_write_tokens"],
             cost_usd=cost_usd,
             ts=ts,
-            source_file=state_db_path,
+            source_file=key,
+            origin=usage_scope.ORIGIN_TERMINAL,
         )
         try:
             async with session.begin_nested():
                 session.add(event)
             new_events_count += 1
         except IntegrityError:
-            logger.debug("harvest(hermes): duplicate uuid %s — skipped", message_uuid)
+            logger.debug("harvest(hermes): duplicate session — skipped")
 
     stats["new_events"] += new_events_count
 
-    await _update_harvest_state(session, state_map, state_db_path, current_mtime, int(now_ts))
+    await _update_harvest_state(session, state_map, key, current_mtime, int(now_ts))

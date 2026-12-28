@@ -506,7 +506,7 @@ rules:
     checked: 2026-10-24
 
   - id: R-lead-usage-only-from-lead-dir
-    says: "Host Claude Code usage is booked on the lead agent only when the transcript lives in the lead's own project dir (the Claude Code encoding of its working dir, MC_CHECKOUT_PATH / token_harvester.lead_checkout_path). Every other MC-looking transcript under the host's ~/.claude/projects is the operator's own usage (agent_id NULL, harness operator-session) and shows as its own cost bucket; private ones are skipped. The harvester, the Sessions chat and the usage baseline read the lead dir from that one helper."
+    says: "Host Claude Code usage is booked on the lead agent only when the transcript lives in the lead's own project dir (the Claude Code encoding of its working dir, MC_CHECKOUT_PATH / token_harvester.lead_checkout_path). Every other transcript under the host's ~/.claude/projects is the operator's own usage (agent_id NULL, harness operator-session) and shows as its own cost bucket; all of them are read only while the usage-scope switch is on (R-usage-count-argyelan-by-default). The harvester, the Sessions chat and the usage baseline read the lead dir from that one helper."
     source: "Cost misattribution found 2026-10-22: operator sessions were booked on the lead (~150x inflated lead cost)"
     owner: backend/app/services/token_harvester.py
     applies_to: ["backend/app/services/token_harvester.py", "backend/app/services/transcript_chat.py", "backend/app/services/usage_baseline.py", "backend/app/routers/system.py"]
@@ -516,7 +516,23 @@ rules:
       - {test: "backend/tests/test_harvester_boss_attribution.py::test_cost_view_shows_operator_sessions_apart_from_boss"}
       - {test: "backend/tests/test_harvester_boss_attribution.py::test_reattribution_dry_run_counts_and_writes_nothing"}
     status: active
-    checked: 2026-10-22
+    checked: 2026-12-28
+
+  - id: R-usage-count-argyelan-by-default
+    says: "The usage count reads only Argyelan's own traffic (agent and chat folders, head runs, its own service rows) unless an admin switches on \"count everything on this machine\" (app_settings usage_count_machine, GET/PUT /api/v1/intelligence/usage-scope, 403 for other roles). Off: the host's Claude Code transcripts, Grok's log and the Hermes ledger are not opened and the box ledger books no hours; off again keeps what was counted. Every row gets origin chat/terminal/service (box reserved) when booked. Terminal rows store no path and no session id, only keyed hashes (usage_scope), also in the harvest state and the logs. _should_attribute_boss_path stays word for word: it is the lead chat's content gate."
+    source: "docs/decisions/125-usage-count-reads-argyelan-by-default.md"
+    owner: backend/app/services/usage_scope.py
+    applies_to: ["backend/app/services/usage_scope.py", "backend/app/services/token_harvester.py", "backend/app/services/runtime_token_ledger.py", "backend/app/routers/system.py", "backend/app/models/model_usage.py"]
+    enforced_by:
+      - {test: "backend/tests/test_usage_scope.py::test_off_reads_no_outside_source_and_still_counts_argyelan"}
+      - {test: "backend/tests/test_usage_scope.py::test_on_counts_every_terminal_line_without_any_name"}
+      - {test: "backend/tests/test_usage_scope.py::test_on_then_off_stops_reading_and_keeps_what_was_counted"}
+      - {test: "backend/tests/test_usage_scope.py::test_box_ledger_books_nothing_while_off"}
+      - {test: "backend/tests/test_usage_scope.py::test_only_an_admin_reads_or_sets_the_switch"}
+      - {test: "backend/tests/test_usage_scope.py::test_the_lead_chat_content_gate_is_word_for_word_unchanged"}
+      - {test: "backend/tests/test_usage_scope.py::test_every_usage_row_writer_sets_an_origin"}
+    status: active
+    checked: 2026-12-28
 
   - id: R-chat-never-works-own-run
     says: "A call from an agent's chat session (X-MC-Session-Role: chat) never writes the run state of a task a run of that agent holds (assigned and live, or delivered; for a reviewer the review_handoff card in review, without a time limit) or let go of within 30 minutes: run-state comments, status, deliverables, checklist, recover, a blocking ask, and question/help/delegate (they set the run's task to blocked) and review verdicts (mc review / mc review-note) are refused with 409; reading, a plain question, mc msg and a reply (message comment) stay open (the reply not on the card the agent's review run works), and so do tasks no run holds. The reply goes by task id (mc comment message … --task-id <id>; the chat has no task env): the board-agnostic comment route takes a chat reply with tasks:write, everything else there stays tasks:manage. The context block and the chat's comment wake-up name that reply, and the block names per review card who decides it (the operator with its two buttons, the agent's own review run, or a reviewer agent's run). A chat reply or chat mc msg never ACKs a delivered task; the reply is stored as chat_reply, the chat's thread messages (mc msg, a plain mc ask) carry Message.from_chat, and no watchdog counts either as the run's sign of life (silent card, silent mailbox, stale check, stuck check). Every other reader of a card's activity or the run's latest word skips chat_reply through the one list comment_types.NOT_ACTIVITY_COMMENT_TYPES (activity_comment_filter()): the task list's last activity, the daily digest's stale cards, the reviewer/Lead-reacted checks, the builder a rework goes back to, failure reasons and agent metrics; the UI labels it Chat reply / Chat-Antwort in the timeline and the comments tab. One timeline row per task and action per 10 minutes. The omp chat turn is told what the run is doing instead, on the operator's clock, in plain status words, as a snapshot (as of HH:MM)."

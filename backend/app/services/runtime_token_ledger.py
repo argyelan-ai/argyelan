@@ -48,6 +48,12 @@ began (the last scrape of the old hour is booked into the old hour).
 Booking is idempotent — the same counters twice add nothing — so a second
 worker or a retried flush cannot double count.
 
+Scope (services/usage_scope.py): a box's counters include traffic from
+outside Argyelan, so hours are booked only while "count everything on this
+machine" is on. While off, a box already known only moves its stored
+counters forward (nothing booked, so switching on never books the off period
+as one lump), and a box never seen is not recorded at all.
+
 Not covered: if the engine restarts while the backend is down, the tokens
 between the last booking and the restart are lost; if the backend is down
 for long, the catch-up delta lands in the hour it is booked.
@@ -149,9 +155,13 @@ async def book_counters(
     engine: str,
     counters: dict[str, float | None],
     at: datetime,
+    book_hours: bool = True,
 ) -> dict[str, int]:
     """Book the delta between ``counters`` and the last booked values into
-    the UTC hour of ``at`` and remember ``counters``. Idempotent."""
+    the UTC hour of ``at`` and remember ``counters``. Idempotent.
+
+    ``book_hours=False`` (usage scope off): only an existing state moves
+    forward, nothing is booked and no new box is recorded."""
     state = (
         await session.exec(
             select(RuntimeTokenCounter)
@@ -163,6 +173,10 @@ async def book_counters(
         comp: counter_delta(getattr(state, f"last_{comp}") if state else None, counters.get(comp))
         for comp in COMPONENTS
     }
+    if not book_hours:
+        deltas = {comp: 0 for comp in COMPONENTS}
+        if state is None:
+            return deltas
     if state is None:
         state = RuntimeTokenCounter(host_id=host_id, engine=engine, first_seen_at=at, updated_at=at)
         session.add(state)
@@ -255,8 +269,13 @@ class TokenLedger:
             self._seen[key].booked = True
 
     async def _book(self, key: tuple[uuid.UUID, str], counters: dict, at: datetime) -> None:
+        from app.services import usage_scope
+
         async with self._session_factory() as session:
-            await book_counters(session, host_id=key[0], engine=key[1], counters=counters, at=at)
+            await book_counters(
+                session, host_id=key[0], engine=key[1], counters=counters, at=at,
+                book_hours=await usage_scope.machine_enabled(session),
+            )
         self._last_booked[key] = at
 
 
