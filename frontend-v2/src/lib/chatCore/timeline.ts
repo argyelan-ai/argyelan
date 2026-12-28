@@ -290,8 +290,7 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
   const waitingAs = (q: QueuedMessage): SentStatus => {
     const state = waitsAs(q.state);
     if (state === "steering") return { kind: "steering" };
-    if (state === "held") return { kind: "held" };
-    return state === "lost" ? { kind: "lost", stopped: q.reason === "cancelled" } : state === "queued" ? { kind: "queued", down, ...(held ? { held: { since: [q.at, s.state?.lastStop?.at].filter((at) => !!at).sort().at(-1) ?? null } } : {}), ...(late ? { late } : {}) } : { kind: state as "accepted" | "starting" };
+    return state === "lost" ? { kind: "lost", stopped: q.reason === "cancelled" } : state === "queued" ? { kind: "queued", down, ...(held ? { held: { since: [q.at, s.state?.lastStop?.at].filter((at) => !!at).sort().at(-1) ?? null } } : {}), ...(late ? { late } : {}) } : { kind: state as "accepted" | "starting" | "held" };
   };
 
   // A message that was sent again stands where it is tried now. An attempt the

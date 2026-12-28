@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import queue
+import time
 import sys
 import threading
 from pathlib import Path
@@ -41,18 +42,21 @@ class Holding(Steered):
         super().__init__(**kw)
         self.holds = holds
         self.answers = answers
+        self.answers_withdraw = True
         self.kept: list[tuple[str, str]] = []
         self.ops: list[dict] = []
         self.command_runs = False
         self.stopped = False
         self.running = False
         self.dies = False  # omp's process ends with this turn
+        self.late = 0.0  # its answers come so much later
         self._out: "queue.Queue" = queue.Queue()
         threading.Thread(target=self._tell, daemon=True).start()
 
     def _tell(self):
         while True:
             line = self._out.get()
+            time.sleep(self.late)
             if self.reports is not None:
                 self.reports(line)
 
@@ -69,6 +73,8 @@ class Holding(Steered):
             else:
                 self.kept.append((op["id"], op["text"]))
                 self._say(op["id"], "held", op["session"])
+        elif op["op"] == "withdraw" and not self.answers_withdraw:
+            pass
         elif op["op"] == "withdraw":
             mine = next((k for k in self.kept if k[0] == op["id"]), None)
             if mine is not None:
@@ -217,10 +223,15 @@ def test_a_step_without_a_command_gives_it_back_and_it_runs_once_as_the_next_mes
     send(sess, "Blue.", B)
     assert held(sess, B)
     client.step_ends(tool=False)
+    assert wait_for(lambda: row(sess, B)["state"] != "held")
+    import time
+    time.sleep(0.5)  # the turn still runs: it is not given to the extension once more
+    assert [o["op"] for o in client.ops] == ["hold"]
     gate.set()
     assert wait_for(lambda: len(prompts(client)) == 2) and sess.wait_idle(5)
     assert prompts(client) == ["Five files, red.", "Blue."] and steered_with(client) == [] and released_with(client) == []
     assert row(sess, B) == {"state": "ended", "attempt": 1, "reason": "answered"}
+    assert not any(c[0] == "resume_session" for c in client.calls), "given back by the extension: the session is not dropped"
     sess.close()
     assert "steered" not in said(tmp_path, B)[-1], "a message like any other"
 
@@ -228,12 +239,14 @@ def test_a_step_without_a_command_gives_it_back_and_it_runs_once_as_the_next_mes
 def test_what_is_held_goes_before_what_waits_for_the_end(tmp_path):
     sess, client, gate = holding(tmp_path)
     client.turns += [{"chunks": ["b"]}, {"chunks": ["c"]}]
+    client.late = 0.3  # the end of the turn is here first
     send(sess, "Blue.", B)
     assert held(sess, B)
     assert sess.prompt("Then sum up.", mode="queue", origin="operator", message_id=C)["ok"]
     gate.set()
     assert wait_for(lambda: len(prompts(client)) == 3) and sess.wait_idle(5)
     assert prompts(client) == ["Five files, red.", "Blue.", "Then sum up."]
+    assert not any(c[0] == "resume_session" for c in client.calls), "given back by the extension: the session is not dropped"
     sess.close()
 
 
@@ -273,6 +286,23 @@ def test_taken_back_in_the_moment_it_went_in_says_so_and_it_counts_once(tmp_path
 
 
 # ── a Stop ────────────────────────────────────────────────────────────────
+
+
+def test_a_take_back_the_extension_does_not_answer_takes_nothing_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp_chat.ChatSession, "HOLD_ANSWER_S", 0.2)
+    sess, client, gate = holding(tmp_path)
+    assert send(sess, "Blue.", B)["ok"]
+    assert held(sess, B)
+    client.answers_withdraw = False
+    unknown = sess.message_op("withdraw", B)
+    assert (unknown["ok"], unknown["error"]) == (False, "hold_unknown")
+    assert row(sess, B)["state"] == "held", "still held: nobody said that the agent will not get it"
+    client.step_ends(tool=True)
+    assert wait_for(lambda: row(sess, B)["state"] == "handed_over")
+    gate.set()
+    assert sess.wait_idle(5)
+    sess.close()
+    assert released_with(client) == ["Blue."] and "Blue." not in prompts(client), "once"
 
 
 def test_a_stop_takes_a_held_one_back_like_one_that_waits(tmp_path):
@@ -417,6 +447,8 @@ def test_the_orders_have_a_pipe_of_their_own_and_the_answers_come_on_the_reports
     import time
     code = ("import os,sys,json\n"
             "out=int(os.environ['MC_CHAT_REPORT_FD']); inp=os.fdopen(int(os.environ['MC_CHAT_CONTROL_FD']),'rb')\n"
+            "import time\n"
+            "os.write(out,b'{\"type\":\"stored\",\"id\":\"e-1\"}\\n'); time.sleep(0.3)\n"
             "os.write(out,b'{\"type\":\"holds\"}\\n')\n"
             "for line in inp:\n"
             "    o=json.loads(line); os.write(out,(json.dumps({'type':'hold','id':o['id'],'state':'held','n':len(o['text'])})+'\\n').encode())\n")
@@ -425,6 +457,8 @@ def test_the_orders_have_a_pipe_of_their_own_and_the_answers_come_on_the_reports
     assert client.holds is False
     client.on_report(got.append)
     client._ensure_process()
+    assert wait_for(lambda: any(r.get("type") == "stored" for r in got))
+    assert client.holds is False, "another report says nothing about holding"
     assert wait_for(lambda: client.holds is True), "it said so itself"
     big = "x" * 300_000
     assert client.control({"op": "hold", "session": "s", "id": "m1", "text": "blue"}) is True

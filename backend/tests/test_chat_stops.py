@@ -260,6 +260,29 @@ async def test_the_answer_to_the_send_comes_after_the_stop(chat, daemon, take): 
     assert (await chat.queue())[0][1] in ("queued", "starting"), "the next attempt is said"
 
 
+async def test_held_said_after_the_stop_stays_lost(chat, daemon):  # noqa: F811
+    """The program holds it for the turn ("held"); a Stop ends the turn, and
+    only then MC hears that word."""
+    daemon.busy = daemon.steers = daemon.holds = True
+    real = daemon.prompt
+    there, arrives = asyncio.Event(), asyncio.Event()
+
+    async def slow(*a, **k):
+        said = await real(*a, **k)
+        there.set()
+        await arrives.wait()
+        return said
+
+    daemon.prompt = slow
+    sending = asyncio.create_task(chat.call("POST", "/messages", json={"messageId": ID, "text": "precious", "attachments": [], "deliver": "steer"}))
+    await there.wait()
+    assert (await chat.call("POST", "/cancel", json={"takeBack": []}))[0] == 202
+    arrives.set()
+    await sending
+    daemon.prompt = real
+    assert await chat.queue() == [(ID, "lost", "precious")], "the word from before the Stop does not count"
+
+
 async def test_only_the_same_attempt_stays_lost(chat, daemon):  # noqa: F811
     daemon.busy = True
     await chat.send("precious")

@@ -260,10 +260,10 @@ function holder(api) {
     return true;
   });
   const quiet = (fn) => (event, ctx) => { try { fn(event, ctx); } catch (_e) { /* never omp's problem */ } return undefined; };
-  api.on("tool_execution_start", quiet(() => { commands += 1; if (!stopped) release(); }));
+  api.on("tool_execution_start", quiet(() => { commands += 1; release(); }));
   api.on("tool_execution_end", quiet(() => { commands = Math.max(0, commands - 1); }));
   api.on("turn_end", quiet((event) => {
-    if (event && event.message && event.message.stopReason === "toolUse" && !stopped) release();
+    if (event && event.message && event.message.stopReason === "toolUse") release();
     else giveBack();
   }));
   api.on("agent_end", quiet(() => { running = false; commands = 0; giveBack(); }));

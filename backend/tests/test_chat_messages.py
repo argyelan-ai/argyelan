@@ -181,7 +181,8 @@ class Daemon:
                 i: {"state": "ended", "reason": "withdrawn"} for i in take_back if i not in self.ledger}
         out, lost = [], []
         for message_id, row in self.ledger.items():
-            if take_back is not False and self.knows_ids and row["state"] == "queued":
+            # What its extension holds counts as waiting (`_recall_held`).
+            if take_back is not False and self.knows_ids and row["state"] in ("queued", "held"):
                 if take_back is not True and message_id not in take_back:
                     if others is not None and message_id not in others:
                         continue  # written after the press

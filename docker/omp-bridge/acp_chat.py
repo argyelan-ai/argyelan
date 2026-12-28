@@ -2699,8 +2699,8 @@ class ChatSession:
                 # The step ended without a command, or a Stop came: the next
                 # message, once, sent by nobody but the daemon.
                 self._deliveries.steer_refused(message_id)
+                # The end of its turn puts it first (`_settle_steers`).
                 steer.update(phase="waits", tries=self.STEER_TRIES)
-                self._steers_wait_locked()
                 moved = True
             self._steer_moved.notify_all()
         if moved:
