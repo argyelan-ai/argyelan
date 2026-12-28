@@ -16,22 +16,21 @@ it has a price, otherwise the sum of the ones that do. Paid money
 (``paid_usd``, ``paid_week_usd``: the live voice today) is never part of it.
 
 Boxes. What a box wrote that Argyelan did not book itself: the box's own
-counter (``runtime_token_hours.generated_tokens``) minus every local row that
-ran on it (chat, terminal and service alike), per UTC hour, never below 0.
-Which box a row ran on: the runtimes table ties a model id to a host; a row
-counts against a box when it is local and its model is served by a runtime on
-that box. Boxes that serve the same model are one pool. Rows on a box without
-a counter (nothing reads it) are never taken from another one. Counting starts
-at the hour the box was first seen; nothing before is subtracted.
+counter (``runtime_token_hours.generated_tokens``) minus every row that ran on
+it (chat, terminal and service alike), per UTC hour, never below 0. Which box
+a row ran on is fixed on the row when it is booked (``box_host_id``,
+usage_scope.place_boxes); this module reads only that, so renaming, moving or
+deleting a runtime later changes nothing in the past. A row without a box is
+never taken from a counter. Counting starts at the hour the box was first
+seen.
 
 The hour edge. The ledger books a delta in the hour it was read in, a row
 carries the time of its answer, so one answer can land in two neighbouring
-hours (row 08:59, box reading 09:00, or the box read part of a long answer
-before the row was written). A shortfall in one hour (rows above the counter)
-first takes back what the hour before showed as box-only, then is carried
-into the next hour, but never more than that hour's own rows: one hour of
-slack each way, no older shortfall eats later traffic. Box traffic has no
-model in the ledger: it is listed as model ``unknown`` (local, no price).
+hours. Rule: an hour's own shortfall (its rows above its counter) is used
+once — first against the box-only tokens of the hour before, the rest against
+the next hour — and an inherited shortfall is never carried further. Box
+traffic has no model in the ledger: it is listed as model ``unknown`` (local,
+no price).
 
 The sums add up: the sources (``services`` included) = the days of this week
 = the models, for cloud and local, tokens and list price; and the running
@@ -40,9 +39,20 @@ groups by UTC hour (see usage_baseline), so a clock change moves a whole hour.
 
 Fresh. ``measured_at`` is the last successful reading, also one that found
 nothing new (``usage_reads`` for chats and the terminal, the ledger state for
-the boxes). ``stale``: a reader that should have answered and missed three
-rounds. A box whose host or every runtime is switched off is not expected to
-answer; a reader behind the switch is not part of the ``argyelan`` answer.
+the boxes). ``stale``: three passes missed, measured in the source's own
+rhythm (the longer of its last two intervals; the terminal falls back on the
+chats, both are read in the same pass). Without a known rhythm nothing is
+stale. A source just switched on counts from that moment. A box whose host or
+every runtime is switched off is not expected to answer; a reader behind the
+switch is not part of the ``argyelan`` answer.
+
+Days end at midnight in ``tz`` to the hour: rows and box hours are grouped by
+UTC hour, so in a zone with a half or quarter hour offset (Kolkata, Kathmandu)
+the first 30 or 45 minutes after midnight still count to the day before.
+
+Who sees money. Paid amounts and the service entries ``voice``,
+``dictation`` and ``ollama_cloud`` only for an admin; for every other account
+they are left out and ``paid_week_usd`` is null.
 
 Never in the answer: a title, a folder, a session id or a source file.
 """
@@ -74,7 +84,7 @@ from app.services.usage_baseline import (
     week_starts,
     zone,
 )
-from app.services.usage_scope import ORIGIN_BOX, ORIGIN_CHAT, ORIGIN_SERVICE, ORIGIN_TERMINAL
+from app.services.usage_scope import ORIGIN_BOX, ORIGIN_CHAT, ORIGIN_SERVICE, ORIGIN_TERMINAL, model_key
 from app.utils import ensure_aware, utcnow
 
 SCOPES = ("argyelan", "machine")
@@ -83,8 +93,6 @@ SOURCE_OF_ORIGIN = {ORIGIN_CHAT: "chats", ORIGIN_TERMINAL: "terminal", ORIGIN_BO
                     ORIGIN_SERVICE: "services"}
 SOURCES = {"argyelan": ("chats", "services"), "machine": ("chats", "terminal", "boxes", "services")}
 
-#: The harvester runs every fifth watchdog round (30 s): one pass per 150 s.
-HARVEST_EVERY_S = 150
 MISSED_ROUNDS = 3
 BOX_MODEL = "unknown"
 
@@ -128,8 +136,9 @@ def _first_full_day(at: datetime, tzinfo) -> date:
 # ── rows ──────────────────────────────────────────────────────────────────
 
 
-async def _rows(session: AsyncSession, start: datetime):
-    """Rows since ``start`` per UTC hour × origin × locality × model."""
+async def _rows(session: AsyncSession, start: datetime, now: datetime):
+    """Rows from ``start`` up to ``now`` per UTC hour × origin × locality ×
+    model × box. A row dated after ``now`` is in no day and no week."""
     hour = _hour_bucket(session)
     return (
         await session.exec(
@@ -138,13 +147,15 @@ async def _rows(session: AsyncSession, start: datetime):
                 ModelUsageEvent.origin,
                 ModelUsageEvent.locality,
                 ModelUsageEvent.model,
+                ModelUsageEvent.box_host_id,
                 func.sum(ModelUsageEvent.output_tokens).label("out"),
                 func.sum(ModelUsageEvent.cost_usd).label("cost"),
                 func.count(ModelUsageEvent.cost_usd).label("priced"),
                 func.max(ModelUsageEvent.ts).label("last_ts"),
             )
-            .where(ModelUsageEvent.ts >= start)
-            .group_by(hour, ModelUsageEvent.origin, ModelUsageEvent.locality, ModelUsageEvent.model)
+            .where(ModelUsageEvent.ts >= start, ModelUsageEvent.ts <= now)
+            .group_by(hour, ModelUsageEvent.origin, ModelUsageEvent.locality, ModelUsageEvent.model,
+                      ModelUsageEvent.box_host_id)
         )
     ).all()
 
@@ -154,99 +165,82 @@ async def _rows(session: AsyncSession, start: datetime):
 
 def net_hours(box: list[int], rows: list[int]) -> list[int]:
     """Box-only tokens per hour from the counter and the rows of consecutive
-    hours (see the module docstring, "The hour edge")."""
+    hours (module docstring, "The hour edge"): an hour's own shortfall is used
+    once, back then forward; an inherited one goes no further."""
     out: list[int] = []
     carry = 0
     for b, r in zip(box, rows):
-        x = b - r + carry
-        if x < 0 and out and out[-1] > 0:
-            take = min(out[-1], -x)
+        surplus = max(0, b - r)
+        own = max(0, r - b)
+        surplus -= min(carry, surplus)
+        if own and out and out[-1] > 0:
+            take = min(out[-1], own)
             out[-1] -= take
-            x += take
-        out.append(max(0, x))
-        carry = max(min(0, x), -r)
+            own -= take
+        out.append(surplus)
+        carry = own
     return out
 
 
-async def _box_only(session: AsyncSession, rows, local_of, start: datetime, now: datetime
-                    ) -> dict[datetime, int]:
-    """UTC hour → tokens only the boxes saw (summed over all pools)."""
-    counters = (await session.exec(select(RuntimeTokenCounter))).all()
-    if not counters:
-        return {}
+async def _box_only(session: AsyncSession, rows, start: datetime, now: datetime) -> dict[datetime, int]:
+    """UTC hour → tokens only the boxes saw (summed over all counted boxes)."""
     first_seen: dict = {}
-    for c in counters:
-        seen = ensure_aware(c.first_seen_at)
+    for c in (await session.exec(select(RuntimeTokenCounter))).all():
+        seen = ensure_aware(c.first_seen_at).replace(minute=0, second=0, microsecond=0)
         first_seen[c.host_id] = min(first_seen.get(c.host_id, seen), seen)
-
-    # model id → the counted boxes that serve it; boxes sharing a model are one pool
-    serving: dict[str, set] = {}
-    for rt in (await session.exec(select(Runtime).where(Runtime.host_id.is_not(None)))).all():
-        if rt.host_id not in first_seen:
-            continue
-        for ident in (rt.model_identifier, rt.lms_identifier):
-            if ident:
-                serving.setdefault(ident.lower(), set()).add(rt.host_id)
-    pool_of = {h: h for h in first_seen}
-
-    def root(h):
-        while pool_of[h] != h:
-            h = pool_of[h]
-        return h
-
-    for hosts in serving.values():
-        first, *rest = sorted(hosts, key=str)
-        for h in rest:
-            pool_of[root(h)] = root(first)
-    pool_start = {}
-    for h, seen in first_seen.items():
-        p = root(h)
-        hour = seen.replace(minute=0, second=0, microsecond=0)
-        pool_start[p] = min(pool_start.get(p, hour), hour)
+    if not first_seen:
+        return {}
 
     box: dict = {}
-    for row in (await session.exec(
+    for host, at, generated in (await session.exec(
         select(RuntimeTokenHour.host_id, RuntimeTokenHour.hour,
                func.sum(RuntimeTokenHour.generated_tokens))
         .where(RuntimeTokenHour.hour >= start)
         .group_by(RuntimeTokenHour.host_id, RuntimeTokenHour.hour)
     )).all():
-        if row[0] in pool_of:
-            key = (root(row[0]), _hour_at(row[1]))
-            box[key] = box.get(key, 0) + int(row[2] or 0)
+        if host in first_seen:
+            key = (host, _hour_at(at))
+            box[key] = box.get(key, 0) + int(generated or 0)
 
     taken: dict = {}
     for r in rows:
-        if not local_of(r):
-            continue
-        hosts = serving.get(r.model.lower())
-        if not hosts:
-            continue
-        p = root(next(iter(hosts)))
-        at = _hour_at(r.hour)
-        taken[(p, at)] = taken.get((p, at), 0) + int(r.out or 0)
+        if r.box_host_id in first_seen:
+            key = (r.box_host_id, _hour_at(r.hour))
+            taken[key] = taken.get(key, 0) + int(r.out or 0)
 
     now_hour = now.replace(minute=0, second=0, microsecond=0)
     out: dict[datetime, int] = {}
-    for p, begin in pool_start.items():
-        # Nothing before the pool's first reading is taken from it.
+    for host, begin in first_seen.items():
+        # Nothing before the box's first reading is taken from it.
         hour = max(begin, start.replace(minute=0, second=0, microsecond=0))
         hours = []
         while hour <= now_hour:
             hours.append(hour)
             hour += timedelta(hours=1)
-        only = net_hours([box.get((p, h), 0) for h in hours], [taken.get((p, h), 0) for h in hours])
+        only = net_hours([box.get((host, h), 0) for h in hours], [taken.get((host, h), 0) for h in hours])
         for h, v in zip(hours, only):
             if v:
                 out[h] = out.get(h, 0) + v
     return out
 
 
+def _rhythm(*gaps: float | None) -> float | None:
+    """The source's own pass length: the longer of its last two intervals
+    (one quick extra pass does not shorten it)."""
+    known = [g for g in gaps if g]
+    return max(known) if known else None
+
+
+def _stale(last: datetime | None, rhythm: float | None, now: datetime) -> bool:
+    if last is None or rhythm is None:
+        return False
+    return (now - last).total_seconds() > MISSED_ROUNDS * rhythm
+
+
 async def _box_reading(session: AsyncSession, now: datetime) -> tuple[datetime | None, bool]:
     """(measured_at, stale) of the boxes. A box is expected to answer while
-    its host and at least one of its runtimes are on."""
-    from app.config import settings
-
+    its host and at least one of its runtimes are on; stale after three of
+    its own intervals without a reading."""
     counters = (await session.exec(select(RuntimeTokenCounter))).all()
     if not counters:
         return None, False
@@ -256,20 +250,29 @@ async def _box_reading(session: AsyncSession, now: datetime) -> tuple[datetime |
     last: dict = {}
     for c in counters:
         at = ensure_aware(c.updated_at)
-        last[c.host_id] = max(last.get(c.host_id, at), at)
-    expected = [at for h, at in last.items() if h in hosts_on and h in serving]
+        if c.host_id not in last or at > last[c.host_id][0]:
+            last[c.host_id] = (at, _rhythm(c.gap_s, c.prev_gap_s))
+    expected = [v for h, v in last.items() if h in hosts_on and h in serving]
     if not expected:
-        return max(last.values()), False
-    oldest = min(expected)
-    limit = MISSED_ROUNDS * max(1, int(settings.runtime_token_flush_interval or 300))
-    return oldest, (now - oldest).total_seconds() > limit
+        return max(at for at, _ in last.values()), False
+    at, rhythm = min(expected, key=lambda v: v[0])
+    return at, _stale(at, rhythm, now)
 
 
-async def _read_at(session: AsyncSession, reader: str, now: datetime) -> tuple[datetime | None, bool]:
-    row = await session.get(UsageRead, reader)
-    at = _as_dt(row.measured_at) if row is not None else None
-    stale = at is None or (now - at).total_seconds() > MISSED_ROUNDS * HARVEST_EVERY_S
-    return at, stale
+async def _readings(session: AsyncSession, now: datetime, machine: bool) -> dict:
+    chats = await session.get(UsageRead, "chats")
+    chats_at = _as_dt(chats.measured_at) if chats is not None else None
+    chats_rhythm = _rhythm(chats.gap_s, chats.prev_gap_s) if chats is not None else None
+    out = {"chats": (chats_at, _stale(chats_at, chats_rhythm, now)), "services": (None, False)}
+    if machine:
+        term = await session.get(UsageRead, "terminal")
+        at = _as_dt(term.measured_at) if term is not None else None
+        armed = _as_dt(term.armed_at) if term is not None else None
+        rhythm = _rhythm(term.gap_s, term.prev_gap_s) if term is not None else None
+        since = max((t for t in (at, armed) if t is not None), default=None)
+        out["terminal"] = (at, _stale(since, rhythm or chats_rhythm, now))
+        out["boxes"] = await _box_reading(session, now)
+    return out
 
 
 # ── services ──────────────────────────────────────────────────────────────
@@ -281,24 +284,14 @@ def _unmeasured(sid: str, name: str) -> dict:
 
 
 async def _services(session: AsyncSession, week_start: datetime, now: datetime,
-                    bench: dict | None) -> tuple[list[dict], float | None]:
-    """The services of this week, and the money they billed (None: none measured)."""
+                    bench: dict | None, admin: bool) -> tuple[list[dict], float | None]:
+    """The services of this week, and the money they billed (None: none
+    measured). Money and which accounts are set up: admins only."""
     from app.config import settings
     from app.services.ai_provider_config import insights_provider_key
 
     out: list[dict] = []
     paid: float | None = None
-
-    calls = (await session.exec(
-        select(VoiceLiveCall).where(VoiceLiveCall.started_at >= week_start,
-                                    VoiceLiveCall.started_at <= now)
-    )).all()
-    if settings.voice_live_enabled or calls:
-        paid = round(sum(float(c.cost_usd or 0.0) for c in calls), 4)
-        seen = [_as_dt(c.last_seen_at) for c in calls if c.last_seen_at is not None]
-        out.append({"id": "voice", "name": "Live voice", "measured": True,
-                    "measured_at": max(seen).isoformat() if seen else None,
-                    "tokens": None, "list_usd": None, "paid_usd": paid})
 
     if bench is not None:
         tokens = bench["cloud"]["tokens"] + bench["local"]["tokens"]
@@ -310,6 +303,19 @@ async def _services(session: AsyncSession, week_start: datetime, now: datetime,
                     "measured_at": bench["last"].isoformat() if bench["last"] else None,
                     "tokens": tokens, "list_usd": round(usd, 6) if usd is not None else None,
                     "paid_usd": None})
+    if not admin:
+        return out, None
+
+    calls = (await session.exec(
+        select(VoiceLiveCall).where(VoiceLiveCall.started_at >= week_start,
+                                    VoiceLiveCall.started_at <= now)
+    )).all()
+    if settings.voice_live_enabled or calls:
+        paid = round(sum(float(c.cost_usd or 0.0) for c in calls), 4)
+        seen = [_as_dt(c.last_seen_at) for c in calls if c.last_seen_at is not None]
+        out.append({"id": "voice", "name": "Live voice", "measured": True,
+                    "measured_at": max(seen).isoformat() if seen else None,
+                    "tokens": None, "list_usd": None, "paid_usd": paid})
 
     has_dictation_key = (await session.exec(
         select(Secret.id).where(Secret.key == "elevenlabs_api_key"))).first() is not None
@@ -331,8 +337,10 @@ async def compute_overview(
     weeks: int = 12,
     tz: str | None = None,
     now: datetime | None = None,
+    admin: bool = False,
 ) -> dict:
-    """The whole page (module docstring). ``tz`` unknown → ValueError."""
+    """The whole page (module docstring). ``tz`` unknown → ValueError.
+    ``admin``: the money and the services set up (module docstring)."""
     from app.services import model_catalog
 
     if scope not in SCOPES:
@@ -352,6 +360,7 @@ async def compute_overview(
     week_pairs = {m: _pair() for m in mondays}
     sources = {sid: _pair() for sid in SOURCES[scope]}
     models: dict[tuple[str, str], dict] = {}
+    spelling: dict[str, dict[str, int]] = {}  # model key → spelling → tokens
     bench: dict | None = None
 
     def book(day: date, side: str, tokens: int, usd: float | None, source: str, model: str,
@@ -363,7 +372,10 @@ async def compute_overview(
             _put(week_pairs[m][side], tokens, usd)
         if monday <= day <= today:
             _put(sources[source][side], tokens, usd)
-            _put(models.setdefault((model, side), _slice()), tokens, usd)
+            key = model_key(model)
+            _put(models.setdefault((key, side), _slice()), tokens, usd)
+            spelled = spelling.setdefault(key, {})
+            spelled[model] = spelled.get(model, 0) + tokens
             if source == "services":
                 if bench is None:
                     bench = {**_pair(), "last": None}
@@ -371,14 +383,16 @@ async def compute_overview(
                 if last is not None and (bench["last"] is None or last > bench["last"]):
                     bench["last"] = last
 
-    local_models = await _model_locality(session)
+    local_models = {model_key(m) for m in await _model_locality(session)}
 
     def local_of(r) -> bool:
+        if r.box_host_id is not None:
+            return True
         if r.locality in _SIDES:
             return r.locality == "local"
-        return r.model.lower() in local_models
+        return model_key(r.model) in local_models
 
-    rows = await _rows(session, start)
+    rows = await _rows(session, start, now)
     for r in rows:
         origin = r.origin or ORIGIN_CHAT
         if not machine and origin not in ARGYELAN_ORIGINS:
@@ -389,15 +403,11 @@ async def compute_overview(
              SOURCE_OF_ORIGIN.get(origin, "chats"), r.model, _as_dt(r.last_ts))
 
     if machine:
-        for hour, tokens in (await _box_only(session, rows, local_of, start, now)).items():
+        for hour, tokens in (await _box_only(session, rows, start, now)).items():
             book(hour.astimezone(tzinfo).date(), "local", tokens, None, "boxes", BOX_MODEL)
 
-    services, paid = await _services(session, week_start, now, bench)
-
-    readings = {"chats": await _read_at(session, "chats", now), "services": (None, False)}
-    if machine:
-        readings["terminal"] = await _read_at(session, "terminal", now)
-        readings["boxes"] = await _box_reading(session, now)
+    services, paid = await _services(session, week_start, now, bench, admin)
+    readings = await _readings(session, now, machine)
 
     complete_since = None
     if machine:
@@ -411,11 +421,15 @@ async def compute_overview(
             complete_since = _first_full_day(max(began), tzinfo).isoformat()
 
     names = await model_catalog.known_display_names()
-    model_list = [
-        {"model": model, "name": names.get(model), "where": side, "tokens": s["tokens"],
-         "list_usd": round(s["list_usd"], 6) if s["list_usd"] is not None else None}
-        for (model, side), s in models.items()
-    ]
+    def spelled(key: str) -> str:
+        # The spelling with the most tokens; ties by name, so the answer is stable.
+        return max(spelling[key].items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+    model_list = []
+    for (key, side), m in models.items():
+        model = spelled(key)
+        model_list.append({"model": model, "name": names.get(model), "where": side, "tokens": m["tokens"],
+                           "list_usd": round(m["list_usd"], 6) if m["list_usd"] is not None else None})
     model_list.sort(key=lambda m: (-m["tokens"], m["model"], m["where"]))
 
     return {

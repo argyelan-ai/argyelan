@@ -52,4 +52,8 @@ class RuntimeTokenCounter(SQLModel, table=True):
     last_generated: float | None = Field(default=None, sa_column=Column(Float, nullable=True))
     # When this box was first seen: counting starts here, nothing before.
     first_seen_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    # The last two intervals between readings (seconds): the ledger's real
+    # rhythm, from which the Insights overview judges a box stale.
+    gap_s: float | None = Field(default=None, sa_column=Column(Float, nullable=True))
+    prev_gap_s: float | None = Field(default=None, sa_column=Column(Float, nullable=True))
     updated_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))

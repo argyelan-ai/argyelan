@@ -65,7 +65,11 @@ async def machine_enabled(session: AsyncSession) -> bool:
 
 
 async def set_machine(session: AsyncSession, enabled: bool) -> bool:
+    from datetime import timezone
+
     value = "true" if enabled else "false"
+    if enabled and not await machine_enabled(session):
+        await _arm(session, "terminal", datetime.now(timezone.utc))
     row = (
         await session.exec(select(AppSetting).where(AppSetting.key == MACHINE_KEY))
     ).one_or_none()
@@ -81,16 +85,90 @@ async def set_machine(session: AsyncSession, enabled: bool) -> bool:
 async def mark_read(session: AsyncSession, reader: str, at: datetime) -> None:
     """A reader (``chats``, ``terminal``) finished a pass, also one that found
     nothing new: the Insights overview tells a quiet day from a broken reader
-    by this (``usage_reads``)."""
+    by this, and judges "stale" by the last two intervals (``usage_reads``)."""
     from app.models.usage_read import UsageRead
+    from app.utils import ensure_aware
 
     row = await session.get(UsageRead, reader)
     if row is None:
-        session.add(UsageRead(reader=reader, measured_at=at))
-    else:
-        row.measured_at = at
-        session.add(row)
+        row = UsageRead(reader=reader)
+    elif row.measured_at is not None and at > ensure_aware(row.measured_at):
+        row.prev_gap_s = row.gap_s
+        row.gap_s = (at - ensure_aware(row.measured_at)).total_seconds()
+    row.measured_at = at
+    session.add(row)
     await session.commit()
+
+
+async def _arm(session: AsyncSession, reader: str, at: datetime) -> None:
+    """The switch went on: ``reader`` is due from now, not stale before its
+    first due pass."""
+    from app.models.usage_read import UsageRead
+
+    row = await session.get(UsageRead, reader) or UsageRead(reader=reader)
+    row.armed_at = at
+    session.add(row)
+
+
+def model_key(model: str | None) -> str:
+    """One spelling per model: no case, no ``org/`` prefix. The same rule is
+    in migration 0253 (SQL) and in the Insights overview."""
+    return (model or "").rsplit("/", 1)[-1].lower()
+
+
+async def box_map(session: AsyncSession) -> dict[str, object]:
+    """model key → the one box (hosts.id) that serves it, from all runtimes,
+    the disabled ones included. A model on two boxes, or also on a cloud
+    runtime, has no box: it cannot be known where an answer ran."""
+    from app.models.runtime import Runtime
+
+    boxes: dict[str, set] = {}
+    cloud: set[str] = set()
+    for rt in (await session.exec(select(Runtime))).all():
+        for ident in (rt.model_identifier, rt.lms_identifier):
+            if not ident:
+                continue
+            if rt.host_id is None:
+                cloud.add(model_key(ident))
+            else:
+                boxes.setdefault(model_key(ident), set()).add(rt.host_id)
+    return {k: next(iter(h)) for k, h in boxes.items() if len(h) == 1 and k not in cloud}
+
+
+async def place_boxes(session: AsyncSession, since: datetime) -> int:
+    """Fix the box of the rows booked since ``since`` (``box_host_id``), from
+    the runtimes of this moment. Rows already placed and rows booked as cloud
+    are never touched, so a later change to a runtime changes nothing in the
+    past. Returns how many rows got a box."""
+    from sqlalchemy import update
+
+    from app.models.model_usage import ModelUsageEvent
+
+    where = await box_map(session)
+    if not where:
+        return 0
+    rows = (await session.exec(
+        select(ModelUsageEvent.id, ModelUsageEvent.model).where(
+            ModelUsageEvent.box_host_id.is_(None),
+            ModelUsageEvent.harvested_at >= since,
+            (ModelUsageEvent.locality.is_(None)) | (ModelUsageEvent.locality != "cloud"),
+        )
+    )).all()
+    by_box: dict[object, list] = {}
+    for row_id, model in rows:
+        host = where.get(model_key(model))
+        if host is not None:
+            by_box.setdefault(host, []).append(row_id)
+    placed = 0
+    for host, ids in by_box.items():
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            await session.exec(
+                update(ModelUsageEvent).where(ModelUsageEvent.id.in_(chunk)).values(box_host_id=host)
+            )
+            placed += len(chunk)
+    await session.commit()
+    return placed
 
 
 def private_key(kind: str, value: str) -> str:

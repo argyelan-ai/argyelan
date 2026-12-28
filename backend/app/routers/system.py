@@ -845,7 +845,8 @@ async def usage_overview(
 
     Scope ``machine`` (the operator's terminal sessions and the boxes too)
     only for an admin while the usage-scope switch is on; everyone else gets
-    ``argyelan``. days is clamped to 1..371, weeks to 1..26; tz (IANA)
+    ``argyelan``. Paid money and the services set up (voice, dictation,
+    Ollama Cloud) only for an admin. days is clamped to 1..371, weeks to 1..26; tz (IANA)
     defaults to settings.usage_timezone. Never a title, folder, session id or
     source file.
     """
@@ -853,9 +854,10 @@ async def usage_overview(
     from app.services import usage_scope
     from app.services.usage_overview import compute_overview
 
-    machine = has_role(current_user, Role.ADMIN) and await usage_scope.machine_enabled(session)
+    admin = has_role(current_user, Role.ADMIN)
+    machine = admin and await usage_scope.machine_enabled(session)
     return await compute_overview(session, scope="machine" if machine else "argyelan",
-                                  days=days, weeks=weeks, tz=_usage_zone(tz))
+                                  days=days, weeks=weeks, tz=_usage_zone(tz), admin=admin)
 
 
 @router.post("/api/v1/admin/usage/backfill-attribution")
