@@ -397,3 +397,13 @@ async def test_the_pulse_hands_the_model_to_the_ledger(async_session, fake_redis
         kw = ledger.observe.await_args.kwargs
         seen.append((kw.get("model"), kw.get("model_source")))
     assert seen == [("model-from-engine", "engine"), ("model-from-runtime", "runtime")]
+
+
+async def test_a_model_given_as_a_path_keeps_its_last_part(session):
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(0, 0, 0), at=T0,
+                        model="/srv/weights/model-a", model_source="engine")
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(10, 0, 5),
+                        at=T0 + timedelta(minutes=5), model="/srv/weights/model-a", model_source="engine")
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(20, 0, 9),
+                        at=T0 + timedelta(minutes=10), model="org/model-b", model_source="engine")
+    assert sorted(r.model for r in await _hours(session)) == ["model-a", "org/model-b"]

@@ -55,16 +55,23 @@ behind an admin switch. The page needs one answer that respects that.
    (`runtime_token_hours.model`: the engine's own metrics, else the slot
    runtime at that moment, read when booking; the past filled once from the
    chats on that box in the same hour, else the nearest within 12 h, else
-   NULL — `model_source` says which). Its list price is `match_price` valid
-   at that hour: (prompt − cached) × input + cached × cache read + written ×
-   output, each field netted on its own. An hour whose cache counter is 0
-   although prompts came takes the box's cache ratio of that UTC week. No
-   model, or a price whose fields are all 0, gives `null` for that part.
-   `sources[boxes].estimate` (always present on `boxes`) is null, or
-   `{inferred_tokens, cache_guessed_tokens, unpriced_tokens}`, all three set:
-   this week's written box tokens with an inferred model, a guessed cache
-   share or no price. They overlap (one hour can be all three), so they are
-   never added up.
+   NULL — `model_source` says which; a model given as a file path keeps its
+   last part). The rows on a box are taken first from the box's count of
+   their own model in that hour, only the rest from the rest of the box.
+   Fields: the whole prompt (box minus rows), its cached part capped by the
+   prompt left, and the written tokens — no money without tokens. Its list
+   price is `match_price` valid at that hour (also under the name without
+   its `org/` prefix): (prompt − cached) × input + cached × cache read +
+   written × output. An hour whose cache counter is 0 although prompts came
+   takes the box's cache ratio of that UTC week, else of the nearest week
+   with one; never one: no price. No model, or a price whose fields are all
+   0, gives `null` for that part. `sources[boxes].estimate` (always present
+   on `boxes`) is null, or `{inferred_usd, cache_guessed_usd,
+   unpriced_tokens}`, all three set, for this week: the list price of parts
+   with an inferred model, of parts with a guessed cache share (the two
+   overlap, never added up), and the prompt and written tokens without a
+   price. `box_models_measured_since` (top level) is the day from which the
+   box model is read when booking; box amounts before it are estimated.
 5. **The sums add up:** sources (`services` included) = days of this week =
    models, for cloud and local, tokens and list price, both scopes; the
    running week = those days. Proven with random data around midnight, the
@@ -107,6 +114,12 @@ behind an admin switch. The page needs one answer that respects that.
   rows are not subtracted, so if one of those boxes has a counter its box-only
   traffic is too high by them. Live on 2026-12-28: 0 such rows (32 706 rows
   placed, every local row).
+- A model change without an engine restart books up to one flush interval
+  (5 min) of the old model's growth under the new one; with a restart (the
+  usual recipe switch) it is exact.
+- Downgrading 0253 drops the model columns; upgrading again fills the past
+  from the chats, so a model the engine had named comes back as
+  `same_hour`/`near` (estimated), never the other way round.
 - A price whose fields are all 0 (`Lokal …` rows in `model_prices`) is "no
   list price known": a local row stored at 0 and a box part at such a price
   show `null`, on the page "no price", never 0. This replaces the earlier
