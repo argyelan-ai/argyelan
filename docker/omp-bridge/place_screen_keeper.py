@@ -130,7 +130,8 @@ CUT_UNCONFIRMED = "cut_unconfirmed"
 HANDED_BACK = "handed_back"
 STARTED_ANEW = "started_anew"
 #: The pages a tab starts with: none of them is a page of anybody.
-BLANK = ("about:blank", "chrome://newtab", "chrome://new-tab-page")
+NEW_TAB = ("chrome://newtab", "chrome://new-tab-page")
+BLANK = ("about:blank", *NEW_TAB)
 
 
 def untold(kind: str) -> dict:
@@ -1980,19 +1981,20 @@ class Hand:
         has the focus already only moves its cursor at a click, and what was
         typed went behind "about:blank"). Once per tab and take. The keeper
         knows the tab in front only as the one last opened or changed, so only
-        while no tab shows a page, or for a tab opened during this take (it
-        came in front when it opened)."""
+        while no tab shows a page, or for a new tab page opened during this
+        take (it comes in front when it opens; a blank tab beside a page may
+        be one a middle click opened behind it)."""
         k = self.keeper
         tab = k.front
         info = k.targets.get(tab) if tab else None
         if info is None or k.shows_a_page_in(info) or tab in self._ready:
             return
-        if k.shows_a_page() and tab in self._there_at_take:
+        if k.shows_a_page() and (tab in self._there_at_take or not str(info.get("url", "")).startswith(NEW_TAB)):
             return
-        self._ready.add(tab)
         await self._press(["Control_L", "l"])
         await asyncio.sleep(READY_SETTLE_S)
         await self._press(["BackSpace"])
+        self._ready.add(tab)
 
     def _point(self, x: float, y: float) -> tuple[int, int]:
         """A share of the picture as a display pixel: the picture is the display."""

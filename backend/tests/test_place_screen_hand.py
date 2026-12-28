@@ -1461,3 +1461,35 @@ async def test_the_address_bar_has_the_cursor_before_it_is_emptied(rig):
     l_up = next(t for sym, down, t in at if sym == "Control_L" and down is False)
     back = next(t for sym, down, t in at if sym == "BackSpace" and down)
     assert back - l_up >= keeper_mod.READY_SETTLE_S * 0.9
+
+
+@pytest.mark.parametrize("url", ["about:blank", ""])
+async def test_a_tab_opened_in_the_back_beside_a_page_is_left_as_it_is(rig, url):
+    """A middle click on a slow link: the new tab is blank and counts as in
+    front, but the person still sees the page; Ctrl+L there would put what
+    they type into the page's address bar."""
+    await rig.ask({"op": "take"})
+    await rig.put({"type": "text", "text": "w"})
+    rig.fake.open_tab(url)
+    await asyncio.sleep(0.02)
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "x"})
+    assert rig.x.did() == [{"op": "text", "text": "x"}]
+
+
+async def test_a_tab_is_ready_only_once_both_keys_went_through(rig):
+    await _only_blank(rig)
+    await rig.ask({"op": "take"})
+    real, failed = rig.x.ask, []
+
+    async def ask(req):
+        if req.get("sym") == "BackSpace" and not failed:
+            failed.append(1)
+            raise asyncio.TimeoutError
+        return await real(req)
+
+    rig.x.ask = ask
+    assert (await rig.put({"type": "text", "text": "w"}))["type"] == "error"
+    rig.x.acts.clear()
+    await rig.put({"type": "text", "text": "w"})
+    assert rig.x.did()[:6] == READY
