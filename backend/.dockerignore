@@ -1,0 +1,12 @@
+# The backend image builds with context ./backend, so Docker reads this file
+# (not the repository-root .dockerignore).
+.venv
+**/.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+**/.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
