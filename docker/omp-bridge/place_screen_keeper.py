@@ -687,7 +687,11 @@ class Keeper:
 
     def shows_a_page(self) -> bool:
         """A tab past a blank start page (a browser that ended has none)."""
-        return any(is_tab(i) and not str(i.get("url", "") or BLANK[0]).startswith(BLANK) for i in self.targets.values())
+        return any(self.shows_a_page_in(i) for i in self.targets.values())
+
+    @staticmethod
+    def shows_a_page_in(info: dict) -> bool:
+        return is_tab(info) and not str(info.get("url", "") or BLANK[0]).startswith(BLANK)
 
     def tab_count(self) -> int:
         return sum(1 for i in self.targets.values() if is_tab(i))
@@ -1841,6 +1845,8 @@ class Hand:
         #: line of an earlier one (still on its way) never types into the next.
         #: It starts anywhere: a keeper that started again does not repeat one.
         self.takes = secrets.randbelow(1 << 40)
+        self._ready: set[tuple[int, str]] = set()  # (take, tab) made ready for an address
+        self._there_at_take: set[str] = set()  # the tabs when control was taken
 
     # -- take, hold, done -------------------------------------------------
 
@@ -1867,6 +1873,7 @@ class Hand:
                 raise CdpError(CUT_UNCONFIRMED)
             await self._let_go(close_menus=False, forget=True)  # nothing pressed, nothing copied from before
             self.takes += 1
+            self._ready, self._there_at_take = set(), set(k.targets)
             k.person = True
             self._hold()
             logger.info("control_taken")
@@ -1955,9 +1962,30 @@ class Hand:
             if k.display is None:
                 raise CdpError("no_page")
             try:
+                await self._ready_for_an_address()
                 await self._dispatch(ev)
             except asyncio.TimeoutError:
                 raise CdpError("browser_not_answering") from None
+
+    async def _ready_for_an_address(self) -> None:
+        """The person's first input on a blank tab: the cursor in an empty
+        address bar, as in a new tab of a browser of one's own. So an address
+        arrives typed at once, and also after a click into the bar (a bar that
+        has the focus already only moves its cursor at a click, and what was
+        typed went behind "about:blank"). Once per tab and take. The keeper
+        knows the tab in front only as the one last opened or changed, so only
+        while no tab shows a page, or for a tab opened during this take (it
+        came in front when it opened)."""
+        k = self.keeper
+        tab = k.front
+        info = k.targets.get(tab) if tab else None
+        if info is None or k.shows_a_page_in(info) or (self.takes, tab) in self._ready:
+            return
+        if k.shows_a_page() and tab in self._there_at_take:
+            return
+        self._ready.add((self.takes, tab))
+        await self._press(["Control_L", "l"])
+        await self._press(["BackSpace"])
 
     def _point(self, x: float, y: float) -> tuple[int, int]:
         """A share of the picture as a display pixel: the picture is the display."""
