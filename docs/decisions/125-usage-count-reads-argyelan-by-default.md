@@ -97,16 +97,19 @@ the same switch.
   like Argyelan work.
 - If the server secret changes, every key changes and outside files are read
   again from the start, also lines never counted before. Claude Code rows
-  still count once (the answer key `message_id` is not hashed); Grok and
-  Hermes rows are booked a second time, since their only key is the hashed
-  line key. Proposal, not built: keep a short key id with each hashed value,
+  still count once (the answer key `message_id` is not hashed); Grok,
+  Hermes and omp rows from outside Argyelan are booked a second time, since
+  their only key is the hashed line key. Proposal, not built: keep a short key id with each hashed value,
   or dedupe Grok/Hermes on (source, timestamp, tokens), so a new secret does
   not double them.
 - **Way back to older code** (before this ADR) after the switch was on: the
   old code books Grok, Hermes and omp lines under their plain line keys and
   does not know the hashed ones, so delete the `terminal` rows whose
   `message_uuid` starts with `terminal:` (Grok, Hermes, omp) booked since
-  switch-on first, or they count twice. Claude Code rows are safe. Then
+  switch-on first, or they count twice. Claude Code rows are safe. Back up
+  the table before deleting: the old code reads Hermes only 30 days back and
+  Grok only as far as its log still reaches, so older deleted rows do not
+  come back. Then
   downgrade 0252.
 - Host agents (a lead or other agent that runs as a host Claude Code, Grok or
   Hermes session) are Argyelan's own work, but their transcripts lie in the
@@ -115,8 +118,9 @@ the same switch.
   Decided: they stay behind the switch (operator lead, 2026-12-28).
 - Box: when the switch goes on, up to one flush interval
   (`runtime_token_flush_interval`, 300 s) of traffic from the off period is
-  booked with the first hour; a box that restarted while off books its whole
-  counter since that restart.
+  booked with the first hour. A box that restarted while off books only its
+  growth after the last reading taken while off; only a box that was never
+  read during the whole off period books its whole counter since the restart.
 - `task_id` of terminal rows is still resolved as before (dispatch marker,
   workspace) — it names an Argyelan task, not an outside folder.
 
