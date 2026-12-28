@@ -1,6 +1,6 @@
 // J-usage (docs/produkt/landkarte.yaml): "When I want to know what the work
-// cost and how much ran locally, I want tokens and cost per week, source and
-// task." Step F-insights, at phone width.
+// cost and how much ran locally, I want tokens and list price per week, day,
+// source and model." Step F-insights, at phone width.
 //
 // Usage rows normally come from the token harvester reading real transcripts,
 // so there is no API to create them: the fixture writes known rows straight
@@ -15,12 +15,12 @@ test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true
 type Row = { harness: string; locality: "local" | "cloud"; input: number; output: number; cost: number; age: string };
 
 const ROWS: Row[] = [
-  // this week: 600K local (400K in + 200K out), 200K cloud (150K + 50K) for $4.75
-  { harness: "head-omp", locality: "local", input: 400_000, output: 200_000, cost: 0, age: "1 minute" },
-  { harness: "head-claude", locality: "cloud", input: 150_000, output: 50_000, cost: 4.75, age: "1 minute" },
-  // same time last week: 100K local (50K out), 100K cloud (20K out) for $1.00
-  { harness: "head-omp", locality: "local", input: 50_000, output: 50_000, cost: 0, age: "7 days 1 minute" },
-  { harness: "head-claude", locality: "cloud", input: 80_000, output: 20_000, cost: 1.0, age: "7 days 1 minute" },
+  // this week: 6M local (4M in + 2M out), 2M cloud (1.5M + 0.5M) for $4.75
+  { harness: "head-omp", locality: "local", input: 4_000_000, output: 2_000_000, cost: 0, age: "1 minute" },
+  { harness: "head-claude", locality: "cloud", input: 1_500_000, output: 500_000, cost: 4.75, age: "1 minute" },
+  // same time last week: 1M local (0.5M out), 1M cloud (0.2M out) for $1.00
+  { harness: "head-omp", locality: "local", input: 500_000, output: 500_000, cost: 0, age: "7 days 1 minute" },
+  { harness: "head-claude", locality: "cloud", input: 800_000, output: 200_000, cost: 1.0, age: "7 days 1 minute" },
 ];
 
 function isoWeek(d: Date): number {
@@ -30,7 +30,7 @@ function isoWeek(d: Date): number {
   return Math.ceil(((t.getTime() - yearStart.getTime()) / 86_400_000 + 1) / 7);
 }
 
-test("cost and local share per week, day and source match the recorded usage", async ({ page }) => {
+test("list price and own share per week, day, source and model match the recorded usage", async ({ page }) => {
   const now = new Date();
   test.skip(now.getUTCHours() === 0 && now.getUTCMinutes() < 5, "rows 1 minute old would fall on yesterday");
 
@@ -51,22 +51,29 @@ test("cost and local share per week, day and source match the recorded usage", a
   await page.goto("/insights");
   const main = page.getByRole("main");
 
-  // Hero: this week's cost and local share (output tokens: 200K of 250K).
-  await expect(main.getByTestId("hero-cost")).toHaveText("$4.75");
-  const local = main.getByTestId("hero-local");
-  await expect(local).toContainText(/80%\s*ran locally/);
-  await expect(local).toContainText("last week 71.4%"); // 50K of 70K output tokens
+  // The week at the top: list price, and the share of written tokens from
+  // the own boxes (2M of 2.5M).
+  await expect(main.getByTestId("hero-list")).toContainText(/\$4\.75\s*list price/);
+  await expect(main.getByTestId("hero-share")).toContainText(/80%\s*on your own boxes/);
 
-  // Today in the day grid: 800K tokens, the cost and 75% local (all tokens).
-  await expect(main.getByTestId("heatmap-day")).toContainText(/800K tokens · \$4\.75 · 75% local/);
+  // Today in the day grid: 2.5M written tokens and their price.
+  await expect(main.getByTestId("heatmap-day")).toContainText(/2\.5M tokens · \$4\.75/);
 
-  // Where it came from: only the cloud heads cost money.
-  const sources = main.getByRole("region", { name: "Where usage comes from" });
-  await expect(sources.getByTestId("source-heads:cloud")).toContainText(/Heads cloud.*\$4\.75/);
+  // Where it came from and which model: the same numbers again.
+  await expect(main.getByTestId("source-chats")).toContainText(/2\.5M\s*\$4\.75/);
+  await expect(main.getByTestId("model-cloud-model")).toContainText(/0\.5M\s*\$4\.75/);
+  // A local run stored at 0 has no list price, it was not free.
+  await expect(main.getByTestId("model-local-model")).toContainText(/2\.0M\s*no price/);
 
-  // Local share per week: last week and this week.
-  const trend = main.getByRole("list", { name: /Local share of output tokens/ });
+  // Share per week: last week (0.5M of 0.7M) and this week.
+  const weeks = main.getByRole("list", { name: /Share of your own boxes/ });
   const lastWeek = new Date(now.getTime() - 7 * 86_400_000);
-  await expect(trend.getByRole("listitem", { name: `W${isoWeek(lastWeek)}: 71.4%` })).toBeVisible();
-  await expect(trend.getByRole("listitem", { name: `W${isoWeek(now)}: 80%` })).toBeVisible();
+  await expect(weeks.getByRole("listitem", { name: `Week ${isoWeek(lastWeek)}: 71%` })).toBeVisible();
+  await expect(weeks.getByRole("listitem", { name: `Week ${isoWeek(now)}: 80%` })).toBeVisible();
+
+  // The switch in the app bar moves every number together.
+  await page.getByRole("radio", { name: "Local" }).filter({ visible: true }).click();
+  await expect(main.getByTestId("hero-local")).toContainText(/2\.0M\s*tokens/);
+  await expect(main.getByTestId("source-chats")).toContainText(/2\.0M/);
+  await expect(main.getByTestId("model-cloud-model")).toHaveCount(0);
 });
