@@ -110,6 +110,14 @@ What the cut does **not** protect: what the agent left inside a page before it. 
 - **If the keeper dies**, the browser and the display end with it and port 9222 is free until MC's minute loop starts it again. The agent may take the port in that time. The new keeper then says `failed` with `door_taken` and door `taken`; it refuses `start` and the door (`door_taken`), because there is nothing of the agent it could cut, and it tries the port again every 2 s. Measured: the agent held the port, the person saw `door_taken`, and when the agent let go the screen came back to `off`. The agent's own listener there reaches no browser of the screen.
 - **The display number moves.** Xvfb's lock is fixed in `/tmp` (only root may turn it off), and the agent can write `/tmp`. A lock or socket that is not the keeper's moves the display to the next number (32 tries); if all are taken the screen says `failed` with `display_taken`, never `starting` for ever. The keeper tells the helper the number. Xvfb opens its socket folder to all on every start; the keeper, its owner, closes it again right away, so the display also comes back after Xvfb died.
 
+### Addendum 2026-12-28 (§5): the model is told of a hand-back
+
+Measured on omp 18.14.2 with a real model: after a hand-back the agent loaded the address again and the person's input was gone, with the sentence in the prompt alone in 3 of 5 runs, and it sent the empty form. With a note from the system it kept the input in 10 of 10. So, beside the message of **Done** above:
+
+- **The keeper holds that a hand-back is untold**, in memory: a `done` of somebody who had control, whatever ended it (the button, the line that dropped, the keeper's own time limit). It goes with the browser. The agent's door answers `GET /mc/hand-back` with it, without starting a browser, and `?told=<id>` takes it.
+- **An extension of omp asks before every model request** (`mc-hand-note.mjs`, loaded in a chat's computer only) and puts a note in front of the person's new message, or behind the step's result in a running turn. A custom entry of the session holds its place, so every later request shows it there, also after a restart; the person never sees it. A sub-agent is not told. Two take-overs before the model reads are one note.
+- **Not built:** a guard in the keeper that refuses the first page load after a hand-back. Measured: the agent repeated the call, which then loaded.
+
 ## Alternatives
 
 - **omp starts a visible browser itself.** Rejected: the sandbox is switched off in omp's code, the browser dies with omp, and nothing stands between agent and browser when a person takes over.

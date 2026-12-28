@@ -252,6 +252,16 @@ def chat_report_hook() -> Optional[str]:
     return hook if os.path.isfile(hook) else None
 
 
+def place_note_hook(env: "Mapping[str, str]") -> Optional[str]:
+    """The extension that tells the model of a hand-back of the browser
+    (mc-hand-note.mjs), in a chat's own computer only (``MC_PLACE``): there
+    the screen keeper is asked. Journal on or off."""
+    if env.get("MC_PLACE") != "1" or env.get("MC_SEAL_PROFILE"):
+        return None
+    hook = env.get("OMP_HAND_NOTE_FILE", "/opt/omp-bridge/mc-hand-note.mjs")
+    return hook if os.path.isfile(hook) else None
+
+
 def operating_card_path() -> str:
     """Where docker_agent_sync writes the agent's Operating Card:
     `$HOME/.claude/CARD.md` (the claude-config bind mount). The file exists
@@ -557,6 +567,8 @@ class ACPClient:
             command = [*command, "--hook", self._report_hook]
             options = {"pass_fds": (report_pipe[1],)}
             env["MC_CHAT_REPORT_FD"] = str(report_pipe[1])
+        if (note := place_note_hook(env)) is not None:
+            command = [*command, "--hook", note]  # after the report's: it reads what that one made
         try:
             self._proc = subprocess.Popen(
                 command,

@@ -993,18 +993,19 @@ def record(tmp_path, name: str, *, at: int, words: dict | None = None) -> None:
 
 def killed_after_sending(tmp_path, *, answered: bool, texts=((B, STEER),)):
     """The daemon dies when the message is out: before the agent's answer was
-    read, or right after it."""
+    read, or right after it. Returns a time when it was out (ms): what omp
+    records of it is written later."""
     hold = threading.Event()
     sess, client, gate = at_work(tmp_path, on_steer=None if answered else lambda _t: hold.wait(5))
-    before = chat_journal.now_ms()
     for message_id, text in texts:
         send(sess, text, message_id)
     assert wait_for(lambda: all(said(tmp_path, m) for m, _ in texts) if answered else steered_with(client))
+    sent = chat_journal.now_ms()
     sess._journal.do("write_open")
     kill(sess)
     hold.set()
     gate.set()
-    return before
+    return sent
 
 
 def after_the_restart(tmp_path):
@@ -1301,3 +1302,120 @@ def test_answered_is_what_comes_after_the_agent_has_read_it(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+@pytest.mark.parametrize("how", ["timeout", "not offered"])
+def test_background_work_that_ends_with_the_process_is_told(tmp_path, how):
+    """The reply is there, only a command in the background runs; /jobs does
+    not say, so the Stop ends the agent's process, and the command with it."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, real = "jobs", sess._ask_quietly
+
+    def ask(c, sid, command):
+        if command.startswith("/jobs"):
+            raise acp_client.ACPTimeout("no answer")
+        return real(c, sid, command)
+
+    sess._ask_quietly, client.end_hard, sess._end_child = ask, lambda: None, lambda: None
+    sess._set_commands([{"name": n} for n in (("jobs",) if how == "timeout" else ()) + (acp_chat.STOP_NOTE_COMMAND,)])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    send(sess, "Hello again.", C)
+    assert sess.wait_idle(5)
+    sess.close()
+    assert client.notes or any("called off" in m for m in client.model)
+
+
+def test_a_turn_that_ran_out_of_time_is_no_stop_to_tell(tmp_path):
+    """The process is ended for it, and nobody has pressed Stop."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, sess._end_child = "jobs", lambda: None
+    sess._end_background_jobs = lambda: "it does not say"
+    assert sess._settle_stop(time_is_up=True)["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()
+
+
+def test_a_stop_before_the_agent_got_anything_calls_nothing_off(tmp_path):
+    """Right after a restart its commands are not known yet, so a Stop ends the
+    process. It was given nothing: nothing ran (5 of 5 false notes, omp 18.14.2)."""
+    sess = start(tmp_path)
+    sess._jobs_command, sess._end_child = "jobs", lambda: None
+    sess._set_commands([])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()
+
+
+@pytest.mark.parametrize("listing", ["timeout", "something odd"])
+def test_the_agent_said_nothing_ran_so_nothing_is_called_off(tmp_path, listing):
+    """`kill all` answers that no job runs, only the list after it fails."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, real = "jobs", sess._ask_quietly
+
+    def ask(c, sid, command):
+        if command == "/jobs kill all":
+            return acp_chat._JOBS_NOT_RUNNING + "."
+        if command.startswith("/jobs"):
+            if listing == "timeout":
+                raise acp_client.ACPTimeout("no answer")
+            return listing
+        return real(c, sid, command)
+
+    sess._ask_quietly, client.end_hard, sess._end_child = ask, lambda: None, lambda: None
+    sess._set_commands([{"name": n} for n in ("jobs", acp_chat.STOP_NOTE_COMMAND)])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()
+
+
+def test_a_stop_over_a_hanging_opening_calls_nothing_off(tmp_path):
+    """`/new` on the process that serves hangs and Stop ends that process: the
+    conversation it had is done, and stays."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    opened = threading.Event()
+    opened.set()
+    sess._jobs_command, sess._stop_requested = "jobs", True
+    sess._hung = {"done": opened, "problem": None, "opening": True}
+    assert sess._settle_stop()["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is None
+    sess.close()
+
+
+def test_a_stop_that_found_nothing_does_not_hide_a_later_one(tmp_path):
+    """"Nothing runs" is true of the Stop it was said to, not of the next one,
+    when a command has been started since."""
+    sess, client, gate = at_work(tmp_path)
+    gate.set()
+    assert sess.wait_idle(5)
+    sess._jobs_command, real, silent = "jobs", sess._ask_quietly, []
+
+    def ask(c, sid, command):
+        if command.startswith("/jobs"):
+            if silent:
+                raise acp_client.ACPTimeout("no answer")
+            return acp_chat._JOBS_NOT_RUNNING + "." if "kill" in command else acp_chat._JOBS_NONE
+        return real(c, sid, command)
+
+    sess._ask_quietly, client.end_hard, sess._end_child = ask, lambda: None, lambda: None
+    sess._set_commands([{"name": n} for n in ("jobs", acp_chat.STOP_NOTE_COMMAND)])
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_JOBS
+    assert sess._stop_to_tell() is None
+    send(sess, "Start something in the background.", C)
+    assert sess.wait_idle(5)
+    silent.append(1)
+    sess.cancel()
+    assert sess.wait_idle(10) and sess.state()["lastStop"]["via"] == acp_chat.STOP_VIA_PROCESS
+    assert sess._stop_to_tell() is not None
+    sess.close()

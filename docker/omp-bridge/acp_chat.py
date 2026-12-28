@@ -577,6 +577,10 @@ class ChatSession:
         # (or has failed to), and while it is at it: a second press must not
         # cancel the command that does it.
         self._stop_settled = False
+        # For `_settle_stop`, was anything at work: the process a message has
+        # gone to, and that it said itself no background job was running.
+        self._prompted: Any = None
+        self._no_jobs = False
         # The last Stop as the state shows it: {"turn", "outcome": "stopped" |
         # "incomplete", "via", "detail"?, "at"}.
         self._last_stop: Optional[dict] = None
@@ -3233,7 +3237,8 @@ class ChatSession:
         try:
             while True:
                 killed = self._ask_quietly(client, sid, f"/{self._jobs_command} kill all")
-                if self._stop_requested and not killed.startswith(_JOBS_NOT_RUNNING) and self._stop_to_tell() is None:
+                self._no_jobs = killed.startswith(_JOBS_NOT_RUNNING)
+                if self._stop_requested and not self._no_jobs and self._stop_to_tell() is None:
                     self._remember_stop()  # nobody knew of it: a command in the background
                 listed = self._ask_quietly(client, sid, f"/{self._jobs_command}")
                 count = _JOBS_RUNNING_RE.search(listed)
@@ -3290,8 +3295,9 @@ class ChatSession:
             if not (self._stop_requested or time_is_up) or self._stop_settled or self._closed \
                     or self._jobs_command is None and self._hung is None:
                 return None
-            self._stop_settled = True
+            self._stop_settled, self._no_jobs = True, False
             turn, hung, self._hung = self._turn, self._hung, None
+            client_then = self._client  # ending it may put another in its place
         if hung is None:
             if not self._client_alive():
                 return None  # the turn's own end reports a dead process
@@ -3319,6 +3325,14 @@ class ChatSession:
                 "via": via, "at": _now_iso(), **({"detail": problem} if problem else {})}
         with self._lock:
             self._last_stop, self._stop_is_over = stop, True
+            # What only ended with the process was at work, too: `/jobs` did not
+            # say. A process that was given nothing had none (right after a
+            # restart its commands are not known yet), and neither had one that
+            # said so itself. An opening that hung had been given nothing.
+            if via == STOP_VIA_PROCESS and self._stop_requested and self._stop_to_tell() is None \
+                    and self._prompted is client_then and not self._no_jobs \
+                    and not (hung and hung.get("opening")):
+                self._remember_stop()
             if problem is None and (kept := self._stop_to_tell()) is not None:
                 self._choose(stopped={**kept, "ended": True})
         opening = bool(hung and hung.get("opening"))
@@ -4364,7 +4378,7 @@ class ChatSession:
                 # "not sent" (ADR-117 §5.2). Not writable: the turn fails and
                 # the message stays undelivered.
                 self._deliveries.handed_over(message_id)
-            self._prompt_out = True
+            self._prompt_out, self._prompted = True, client
             self._begin_steering_locked()
         try:
             result = self._prompt_when_free(client, sid, _model_text(_model_text(text, context), stopped))

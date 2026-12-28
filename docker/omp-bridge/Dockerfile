@@ -189,6 +189,9 @@ COPY acp_journal_mapper.py /opt/omp-bridge/acp_journal_mapper.py
 COPY chat_journal.py      /opt/omp-bridge/chat_journal.py
 COPY chat_session_lock.py /opt/omp-bridge/chat_session_lock.py
 COPY mc-chat-ext.mjs      /opt/omp-bridge/mc-chat-ext.mjs
+# Tells the model of a hand-back of a place's browser (ADR-122 §5); acp_client.py
+# loads it in a place only.
+COPY mc-hand-note.mjs     /opt/omp-bridge/mc-hand-note.mjs
 # sink_migration.py (S1-R3): acp_chat.py imports it at start — moves MC's old
 # display copies into <folder>/.mc/. Without this line the chat daemon does not
 # start (tests/test_dockerfile_copies_modules.py guards every such import).

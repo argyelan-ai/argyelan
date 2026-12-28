@@ -806,14 +806,26 @@ def test_a_further_message_tries_a_new_chat_at_once(outage):
 
 
 def test_who_writes_on_uses_up_no_tries(outage, monkeypatch):
-    """Eight messages within a second."""
+    """Eight messages within a second: the pool's clock stands still while
+    they are written, so a slow machine is within that second too."""
+    later = [0.0]  # what the clock has been moved on
+    stopped = [time.monotonic()]
+    clock = SimpleNamespace(monotonic=lambda: (stopped[0] if stopped else time.monotonic()) + later[0],
+                            sleep=time.sleep)
+    monkeypatch.setattr(acp_chat_pool, "time", clock)
     monkeypatch.setattr(acp_chat_pool, "WRITTEN_AGAIN_S", 1.0)
     outage.pauses(60)
-    for i in range(8):
+    assert outage.say("t0")["ok"]
+    assert _soon(lambda: len(outage.clients) == 1 and outage.clients[0].closed)
+    opening = next(iter(outage.pool._opening.values()))
+    for i in range(1, 8):
         assert outage.say(f"t{i}")["ok"]
-        time.sleep(0.05)
+        assert _soon(lambda: not opening.anew), "it has heard of it"
     assert len(outage.clients) == 1, "not a start for each of them"
-    assert _soon(lambda: len(outage.clients) == 2) and outage.pool._opening
+    later[0] = 2.0
+    assert _soon(lambda: len(outage.clients) == 2 and outage.clients[1].closed) and outage.pool._opening
+    assert opening.tries == 0
+    stopped.clear()  # the clock runs again, for the next try
     DeadClient.broken = False
     outage.say("last")
     chat = outage.chat(A)
