@@ -1,5 +1,4 @@
 import json
-from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool
@@ -118,16 +117,21 @@ async def system_alerts(
 
 @router.get("/api/v1/system/daily-metrics")
 async def system_daily_metrics(
+    tz: str | None = None,
     session: AsyncSession = Depends(get_session),
     current_user = Depends(require_user),
 ):
     """The daily metrics digest (M1–M6) for the Home page — MC first, the
     Slack/Telegram copy stays optional. Computed live on every call with the
-    same code as the digest (app/services/daily_metrics_digest.py)."""
+    same code as the digest (app/services/daily_metrics_digest.py). The usage
+    of the week is the Insights answer's, in the scope this account may see;
+    ``tz`` as there."""
+    from app.auth import has_role
     from app.services.daily_metrics_digest import compute_daily_metrics
 
     now = utcnow()
-    metrics = await compute_daily_metrics(session, now=now)
+    metrics = await compute_daily_metrics(
+        session, now=now, admin=has_role(current_user, Role.ADMIN), tz=_usage_zone(tz))
     return {**metrics, "computed_at": now.isoformat()}
 
 
@@ -321,27 +325,6 @@ async def system_metrics(
     }
 
 
-@router.get("/api/v1/intelligence/insights")
-async def intelligence_insights(
-    current_user=Depends(require_user),
-):
-    """Current intelligence analysis from Redis cache."""
-    try:
-        redis = await get_redis()
-        raw = await redis.get(RedisKeys.intelligence_insights())
-        if raw:
-            return json.loads(raw)
-    except Exception:
-        pass
-    return {
-        "task_durations": {"avg_minutes": 0, "total": 0, "outliers": [], "per_agent": {}},
-        "agent_performance": [],
-        "failure_patterns": {"total": 0, "patterns": {}, "details": []},
-        "anomalies": [],
-        "analyzed_at": None,
-    }
-
-
 class IntelligenceConfig(BaseModel):
     enabled: bool = True
     interval_seconds: int = Field(default=600, ge=60)  # MEM-05: raise default to 10 min
@@ -440,395 +423,49 @@ async def trigger_intelligence(
     return {"analyzed_at": analyzed_at}
 
 
-@router.get("/api/v1/intelligence/reports")
-async def intelligence_reports(
-    limit: int = 5,
-    session: AsyncSession = Depends(get_session),
-    current_user=Depends(require_user),
-):
-    """Daily LLM-generated intelligence reports from BoardMemory."""
-    from app.models.memory import BoardMemory
-    from sqlmodel import select
-
-    result = await session.exec(
-        select(BoardMemory)
-        .where(
-            BoardMemory.memory_type == "insight",
-            BoardMemory.auto_generated == True,  # noqa: E712
-        )
-        .order_by(BoardMemory.created_at.desc())  # type: ignore[union-attr]
-        .limit(limit)
-    )
-    return list(result.all())
-
-
-# ── Cost Tracking ──────────────────────────────────────────────────
-
-
-@router.get("/api/v1/intelligence/costs")
-async def intelligence_costs(
-    days: int = 30,
-    include_sessions: bool = False,
-    session: AsyncSession = Depends(get_session),
-    current_user=Depends(require_user),
-):
-    """Cost overview: per agent + total for the last N days.
-
-    Data source: model_usage_events (Token Harvester — Phase 31).
-    Response schema: CostOverview / CostAgentSummary / CostSessionSummary
-    (compatible with frontend-v2/src/lib/types.ts).
-    With include_sessions=true also includes session-level breakdown (top 100).
-    """
-    import datetime
-    from sqlalchemy import and_, case, func
-    from sqlmodel import select
-    from app.models.model_usage import ModelUsageEvent
-    from app.models.agent import Agent as AgentModel
-
-    cutoff = utcnow() - datetime.timedelta(days=days)
-
-    from app.services.token_harvester import OPERATOR_SESSION_HARNESS
-
-    # Rows without an agent: head runs (docs/specs/head-launcher.md) and the
-    # operator's own host Claude Code sessions (token_harvester, never booked
-    # on the lead) each get their own bucket instead of "Unattributed".
-    no_agent_kind = case(
-        (and_(ModelUsageEvent.agent_id.is_(None), ModelUsageEvent.harness.like("head-%")), "heads"),
-        (
-            and_(
-                ModelUsageEvent.agent_id.is_(None),
-                ModelUsageEvent.harness == OPERATOR_SESSION_HARNESS,
-            ),
-            "operator",
-        ),
-        else_="",
-    ).label("no_agent_kind")
-
-    _NO_AGENT_BUCKETS = {"heads": ("heads", "Heads"), "operator": ("operator", "Operator sessions")}
-
-    def _bucket(agent_id, kind: str) -> tuple[str, str]:
-        if agent_id:
-            return str(agent_id), agent_name_cache.get(str(agent_id), "?")
-        # The UI keys rows by agent_id → distinct non-UUID ids per bucket.
-        return _NO_AGENT_BUCKETS.get(kind or "", ("", "Unattributed"))
-
-    # Aggregate per agent (agent_id NULL = heads / operator sessions / unknown)
-    agent_result = await session.exec(
-        select(
-            ModelUsageEvent.agent_id,
-            no_agent_kind,
-            func.sum(ModelUsageEvent.input_tokens).label("total_in"),
-            func.sum(ModelUsageEvent.output_tokens).label("total_out"),
-            func.sum(ModelUsageEvent.cost_usd).label("total_cost"),
-            func.count(ModelUsageEvent.id).label("event_count"),
-        )
-        .where(ModelUsageEvent.ts >= cutoff)
-        .group_by(ModelUsageEvent.agent_id, no_agent_kind)
-    )
-
-    # Load agent names once (batch)
-    agent_name_cache: dict = {}
-    agent_rows = agent_result.all()
-    for row in agent_rows:
-        if row.agent_id and str(row.agent_id) not in agent_name_cache:
-            agent_obj = await session.get(AgentModel, row.agent_id)
-            agent_name_cache[str(row.agent_id)] = agent_obj.name if agent_obj else "?"
-
-    agent_costs = []
-    total_in = total_out = 0
-    total_cost = 0.0
-    for row in agent_rows:
-        a_in = row.total_in or 0
-        a_out = row.total_out or 0
-        # None: none of the group's models has a price (not the same as free)
-        a_cost = None if row.total_cost is None else float(row.total_cost)
-        total_in += a_in
-        total_out += a_out
-        total_cost += a_cost or 0.0
-
-        # agent_id NULL → "Heads" (head runs), "Operator sessions" (the
-        # operator's own host Claude Code) or "Unattributed" (anything else).
-        # The UI schema needs agent_id as a string.
-        aid_str, aname = _bucket(row.agent_id, row.no_agent_kind)
-
-        agent_costs.append({
-            "agent_id": aid_str,
-            "agent_name": aname,
-            "tokens_in": a_in,
-            "tokens_out": a_out,
-            "cost_usd": None if a_cost is None else round(a_cost, 4),
-            "event_count": row.event_count,
-        })
-
-    result: dict = {
-        "period_days": days,
-        "total_tokens_in": total_in,
-        "total_tokens_out": total_out,
-        "total_cost_usd": round(total_cost, 4),
-        "agents": sorted(
-            agent_costs,
-            key=lambda x: (x["cost_usd"] is not None, x["cost_usd"] or 0.0),
-            reverse=True,
-        ),
-    }
-
-    # Optional: session-level breakdown (top 100, sorted by cost)
-    if include_sessions:
-        session_result = await session.exec(
-            select(
-                ModelUsageEvent.agent_id,
-                no_agent_kind,
-                ModelUsageEvent.session_id,
-                func.sum(ModelUsageEvent.input_tokens).label("total_in"),
-                func.sum(ModelUsageEvent.output_tokens).label("total_out"),
-                func.sum(ModelUsageEvent.cost_usd).label("total_cost"),
-                func.count(ModelUsageEvent.id).label("event_count"),
-                func.max(ModelUsageEvent.ts).label("last_event_at"),
-            )
-            .where(ModelUsageEvent.ts >= cutoff)
-            .group_by(ModelUsageEvent.agent_id, no_agent_kind, ModelUsageEvent.session_id)
-            .order_by(func.sum(ModelUsageEvent.cost_usd).desc().nulls_last())
-            .limit(100)
-        )
-        sessions = []
-        for row in session_result.all():
-            aid_str, aname = _bucket(row.agent_id, row.no_agent_kind)
-            sessions.append({
-                "agent_id": aid_str,
-                "agent_name": aname,
-                # session_key is session_id in the new schema (JSONL sessionId)
-                "session_key": row.session_id or "",
-                "tokens_in": row.total_in or 0,
-                "tokens_out": row.total_out or 0,
-                "cost_usd": None if row.total_cost is None else round(float(row.total_cost), 4),
-                "event_count": row.event_count,
-                "last_event_at": row.last_event_at.isoformat() if row.last_event_at else None,
-            })
-        result["sessions"] = sessions
-
-    return result
-
-
-@router.get("/api/v1/intelligence/costs/by-model")
-async def costs_by_model(
-    days: int = 30,
-    session: AsyncSession = Depends(get_session),
-    current_user=Depends(require_user),
-):
-    """Token and cost breakdown per model.
-
-    Response: list of {model, harness_list, event_count, input_tokens,
-    output_tokens, cache_read_tokens, cache_write_tokens, cost_usd}
-    Sorted by cost_usd DESC; null = the model has no price, last.
-    """
-    import datetime as dt
-    from sqlalchemy import func
-    from sqlmodel import select
-    from app.models.model_usage import ModelUsageEvent
-
-    cutoff = utcnow() - dt.timedelta(days=days)
-
-    result = await session.exec(
-        select(
-            ModelUsageEvent.model,
-            func.count(ModelUsageEvent.id).label("event_count"),
-            func.sum(ModelUsageEvent.input_tokens).label("input_tokens"),
-            func.sum(ModelUsageEvent.output_tokens).label("output_tokens"),
-            func.sum(ModelUsageEvent.cache_read_tokens).label("cache_read_tokens"),
-            func.sum(ModelUsageEvent.cache_write_tokens).label("cache_write_tokens"),
-            func.sum(ModelUsageEvent.cost_usd).label("cost_usd"),
-        )
-        .where(ModelUsageEvent.ts >= cutoff)
-        .group_by(ModelUsageEvent.model)
-        .order_by(func.sum(ModelUsageEvent.cost_usd).desc().nulls_last())
-    )
-
-    # Harness list per model (separate query)
-    harness_result = await session.exec(
-        select(ModelUsageEvent.model, ModelUsageEvent.harness)
-        .where(ModelUsageEvent.ts >= cutoff)
-        .distinct()
-    )
-    harness_map: dict[str, set[str]] = {}
-    for row in harness_result.all():
-        harness_map.setdefault(row.model, set()).add(row.harness)
-
-    return [
-        {
-            "model": row.model,
-            "harness_list": sorted(harness_map.get(row.model, set())),
-            "event_count": row.event_count,
-            "input_tokens": row.input_tokens or 0,
-            "output_tokens": row.output_tokens or 0,
-            "cache_read_tokens": row.cache_read_tokens or 0,
-            "cache_write_tokens": row.cache_write_tokens or 0,
-            "cost_usd": None if row.cost_usd is None else round(float(row.cost_usd), 6),
-        }
-        for row in result.all()
-    ]
-
-
-@router.get("/api/v1/intelligence/costs/timeseries")
-async def costs_timeseries(
-    days: int = 30,
-    session: AsyncSession = Depends(get_session),
-    current_user=Depends(require_user),
-):
-    """Cost time series — per day: tokens_in, tokens_out, cost_usd.
-
-    Response: [{date: "YYYY-MM-DD", tokens_in, tokens_out, cost_usd}]
-    Sorted chronologically.
-    """
-    import datetime as dt
-    from sqlalchemy import func, cast, Date
-    from sqlmodel import select
-    from app.models.model_usage import ModelUsageEvent
-
-    cutoff = utcnow() - dt.timedelta(days=days)
-
-    # func.date() works in SQLite (returns "YYYY-MM-DD" string) and
-    # PostgreSQL (returns a date object). str() normalizes both to a string.
-    date_expr = func.date(ModelUsageEvent.ts)
-
-    result = await session.exec(
-        select(
-            date_expr.label("date"),
-            func.sum(ModelUsageEvent.input_tokens).label("tokens_in"),
-            func.sum(ModelUsageEvent.output_tokens).label("tokens_out"),
-            func.sum(ModelUsageEvent.cost_usd).label("cost_usd"),
-        )
-        .where(ModelUsageEvent.ts >= cutoff)
-        .group_by(date_expr)
-        .order_by(date_expr)
-    )
-
-    return [
-        {
-            "date": str(row.date),
-            "tokens_in": row.tokens_in or 0,
-            "tokens_out": row.tokens_out or 0,
-            "cost_usd": round(float(row.cost_usd or 0.0), 6),
-        }
-        for row in result.all()
-    ]
-
-
-@router.get("/api/v1/intelligence/costs/by-task")
-async def costs_by_task(
-    days: int = 30,
-    limit: int = 10,
-    session: AsyncSession = Depends(get_session),
-    current_user=Depends(require_user),
-):
-    """Most expensive tasks — top N by cost_usd.
-
-    Response: [{task_id, task_title, event_count, input_tokens, output_tokens, cost_usd}]
-    Only events with task_id != NULL. cost_usd null = no model with a price, last.
-    """
-    import datetime as dt
-    from sqlalchemy import func
-    from sqlmodel import select
-    from app.models.model_usage import ModelUsageEvent
-    from app.models.task import Task
-
-    cutoff = utcnow() - dt.timedelta(days=days)
-
-    result = await session.exec(
-        select(
-            ModelUsageEvent.task_id,
-            func.count(ModelUsageEvent.id).label("event_count"),
-            func.sum(ModelUsageEvent.input_tokens).label("input_tokens"),
-            func.sum(ModelUsageEvent.output_tokens).label("output_tokens"),
-            func.sum(ModelUsageEvent.cost_usd).label("cost_usd"),
-        )
-        .where(
-            ModelUsageEvent.ts >= cutoff,
-            ModelUsageEvent.task_id.isnot(None),
-        )
-        .group_by(ModelUsageEvent.task_id)
-        .order_by(func.sum(ModelUsageEvent.cost_usd).desc().nulls_last())
-        .limit(limit)
-    )
-
-    rows = result.all()
-
-    # Load task titles (batch)
-    task_cache: dict = {}
-    for row in rows:
-        if row.task_id and str(row.task_id) not in task_cache:
-            task_obj = await session.get(Task, row.task_id)
-            task_cache[str(row.task_id)] = task_obj.title if task_obj else "—"
-
-    return [
-        {
-            "task_id": str(row.task_id),
-            "task_title": task_cache.get(str(row.task_id), "—"),
-            "event_count": row.event_count,
-            "input_tokens": row.input_tokens or 0,
-            "output_tokens": row.output_tokens or 0,
-            "cost_usd": None if row.cost_usd is None else round(float(row.cost_usd), 6),
-        }
-        for row in rows
-    ]
+# ── Usage overview (Insights) ───────────────────────────────────────
 
 
 def _usage_zone(tz: str | None) -> str:
-    """The zone Insights counts days in: the caller's, else the configured one."""
+    """The zone usage days are counted in: the caller's, else the server's.
+    A browser can name one nobody knows ("Etc/Unknown"); that is no reason to
+    answer nothing, the answer names the zone it counted in."""
     from app.config import settings
     from app.services.usage_baseline import zone
 
-    tz = tz or settings.usage_timezone
     try:
         zone(tz)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return tz
+    except ValueError:
+        tz = None
+    return tz or settings.usage_timezone
 
 
-@router.get("/api/v1/intelligence/costs/by-week")
-async def costs_by_week(
-    weeks: int = 6,
+@router.get("/api/v1/intelligence/overview")
+async def usage_overview(
+    days: int = 371,
+    weeks: int = 12,
     tz: str | None = None,
     session: AsyncSession = Depends(get_session),
     current_user=Depends(require_user),
 ):
-    """E0 token baseline — tokens, list-price cost and local share per ISO
-    week × source (operator, lead, agents:<harness>, heads:<locality>,
-    unattributed). Rules: app/services/usage_baseline.py.
+    """The Insights page in one answer: written tokens and list price per day,
+    per week, per source, per model; the services and the money they billed.
+    Rules: app/services/usage_overview.py.
 
-    Response: {generated_at, start, tz, weeks: [{week, week_start, partial,
-    totals, sources: [{source, ...totals}]}]}. weeks is clamped to 1..26;
-    the current week is partial. tz (IANA) defaults to settings.usage_timezone.
-    Each week's totals also carry {box, via_mc_local, external} — the local
-    boxes' own counters next to MC's local tokens — and the response
-    box_tracking_since (None until a box was first seen).
+    Scope ``machine`` (the operator's terminal sessions and the boxes too)
+    only for an admin while the usage-scope switch is on; everyone else gets
+    ``argyelan``. Paid money and the services set up (voice, dictation,
+    Ollama Cloud) only for an admin. days is clamped to 1..371, weeks to 1..26; tz (IANA)
+    defaults to settings.usage_timezone. Never a title, folder, session id or
+    source file.
     """
-    from app.services.usage_baseline import compute_weekly_baseline
+    from app.auth import has_role
+    from app.services import usage_scope
+    from app.services.usage_overview import compute_overview
 
-    return await compute_weekly_baseline(session, weeks=weeks, tz=_usage_zone(tz))
-
-
-@router.get("/api/v1/intelligence/costs/by-day")
-async def costs_by_day(
-    days: int = 182,
-    tz: str | None = None,
-    session: AsyncSession = Depends(get_session),
-    current_user=Depends(require_user),
-):
-    """Insights heatmap — tokens, list-price cost and local share per calendar
-    day in tz (IANA, default settings.usage_timezone). Same query and source
-    rules as by-week, so a day and its week agree.
-
-    Response: {generated_at, start, tz, days: [{date, ...totals,
-    generated_tokens, local_generated_tokens, top_source}]}, every day of the
-    window oldest first, today last. days is clamped to 1..371.
-    Each day also carries {box, via_mc_local, external} (the local boxes'
-    own counters, MC's local share of them, the rest = direct API use) and
-    the response box_tracking_since; see usage_baseline.box_view.
-    """
-    from app.services.usage_baseline import compute_daily_usage
-
-    return await compute_daily_usage(session, days=days, tz=_usage_zone(tz))
+    admin = has_role(current_user, Role.ADMIN)
+    return await compute_overview(session, scope=await usage_scope.scope_for(session, admin=admin),
+                                  days=days, weeks=weeks, tz=_usage_zone(tz), admin=admin)
 
 
 @router.post("/api/v1/admin/usage/backfill-attribution")

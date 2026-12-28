@@ -4177,52 +4177,10 @@
         "summary": "Update Intelligence Config"
       }
     },
-    "/api/v1/intelligence/costs": {
+    "/api/v1/intelligence/overview": {
       "get": {
-        "operationId": "intelligence_costs_api_v1_intelligence_costs_get",
-        "summary": "Intelligence Costs"
-      }
-    },
-    "/api/v1/intelligence/costs/by-day": {
-      "get": {
-        "operationId": "costs_by_day_api_v1_intelligence_costs_by_day_get",
-        "summary": "Costs By Day"
-      }
-    },
-    "/api/v1/intelligence/costs/by-model": {
-      "get": {
-        "operationId": "costs_by_model_api_v1_intelligence_costs_by_model_get",
-        "summary": "Costs By Model"
-      }
-    },
-    "/api/v1/intelligence/costs/by-task": {
-      "get": {
-        "operationId": "costs_by_task_api_v1_intelligence_costs_by_task_get",
-        "summary": "Costs By Task"
-      }
-    },
-    "/api/v1/intelligence/costs/by-week": {
-      "get": {
-        "operationId": "costs_by_week_api_v1_intelligence_costs_by_week_get",
-        "summary": "Costs By Week"
-      }
-    },
-    "/api/v1/intelligence/costs/timeseries": {
-      "get": {
-        "operationId": "costs_timeseries_api_v1_intelligence_costs_timeseries_get",
-        "summary": "Costs Timeseries"
-      }
-    },
-    "/api/v1/intelligence/insights": {
-      "get": {
-        "operationId": "intelligence_insights_api_v1_intelligence_insights_get",
-        "summary": "Intelligence Insights"
-      }
-    },
-    "/api/v1/intelligence/reports": {
-      "get": {
-        "operationId": "intelligence_reports_api_v1_intelligence_reports_get",
-        "summary": "Intelligence Reports"
+        "operationId": "usage_overview_api_v1_intelligence_overview_get",
+        "summary": "Usage Overview"
       }
     },
     "/api/v1/intelligence/trigger": {
@@ -6256,15 +6214,6 @@
       "post": {
         "operationId": "report_usage_api_v1_voice_live_usage_post",
         "summary": "Report Usage",
-        "tags": [
-          "voice-live"
-        ]
-      }
-    },
-    "/api/v1/voice/live/usage/summary": {
-      "get": {
-        "operationId": "usage_summary_api_v1_voice_live_usage_summary_get",
-        "summary": "Usage Summary",
         "tags": [
           "voice-live"
         ]

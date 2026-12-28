@@ -69,6 +69,14 @@ async def test_beacon_endpoint_counts_and_reads_back(auth_client):
     assert body["weeks"][-1]["routes"] == {"/agents/:id": 1}
 
 
+async def test_only_an_admin_reads_the_counts_every_account_is_counted(client):
+    from tests.test_usage_overview import _login_as
+
+    await _login_as(client, "viewer")
+    assert (await client.post("/api/v1/usage/page", json={"route": "/"})).status_code == 204
+    assert (await client.get("/api/v1/usage/pages")).status_code == 403
+
+
 async def test_beacon_endpoint_rejects_free_text(auth_client):
     resp = await auth_client.post("/api/v1/usage/page", json={"route": "/a b"})
     assert resp.status_code == 422

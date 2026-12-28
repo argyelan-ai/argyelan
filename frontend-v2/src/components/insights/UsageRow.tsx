@@ -1,0 +1,58 @@
+import type { ReactNode } from "react";
+import { useTranslations } from "next-intl";
+import { C } from "@/lib/colors";
+
+/** Two number columns on one right edge, the same in both lists. */
+const COLS = "grid grid-cols-[minmax(0,1fr)_4rem_4.5rem] items-center gap-2";
+
+/** The list's heading with the two column names. */
+export function UsageHead({ id, title }: { id: string; title: string }) {
+  const t = useTranslations("insights");
+  return (
+    <div className={`${COLS} items-baseline text-xs`} style={{ color: C.textMuted }}>
+      <h2 id={id} className="text-base font-semibold" style={{ color: C.textPrimary }}>{title}</h2>
+      <span className="text-right">{t("sources.tokens")}</span>
+      <span className="text-right first-letter:uppercase">{t("hero.list")}</span>
+    </div>
+  );
+}
+
+/**
+ * One line of the two lists on Insights: name, tokens, list price. What does
+ * not fit the columns (paid money, "not measured") takes both of them.
+ */
+export function UsageRow({
+  name,
+  note,
+  tokens,
+  price,
+  wide,
+  testId,
+}: {
+  name: ReactNode;
+  /** Only for trouble: a source that went quiet. */
+  note?: ReactNode;
+  tokens?: string;
+  price?: string;
+  wide?: string;
+  testId?: string;
+}) {
+  return (
+    <div className={`${COLS} min-h-11 text-sm tabular-nums`} data-testid={testId}>
+      <div className="min-w-0 py-2" style={{ color: C.textPrimary }}>
+        {name}
+        {note}
+      </div>
+      {wide !== undefined ? (
+        <span className="col-span-2 text-right" style={{ color: C.textSecondary }}>{wide}</span>
+      ) : (
+        <>
+          <span className="text-right" style={{ color: C.textPrimary }}>{tokens}</span>
+          <span className="text-right" style={{ color: C.textMuted }}>{price}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+export const rowLine = { borderBottom: `1px solid ${C.borderSubtle}` } as const;

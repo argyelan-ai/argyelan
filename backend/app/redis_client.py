@@ -298,10 +298,6 @@ class RedisKeys:
         return "mc:intelligence:lock"
 
     @staticmethod
-    def intelligence_insights() -> str:
-        return "mc:intelligence:insights"
-
-    @staticmethod
     def intelligence_daily_dedup() -> str:
         return "mc:intelligence:daily_destillation"
 

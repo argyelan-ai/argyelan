@@ -1,164 +1,328 @@
-/** Insights page: one story in a fixed order, days in the browser's zone. */
-import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+/** Insights: one answer feeds the page; unknown is never shown as zero. */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { mkUsageByDay, mkUsageByWeek } from "@/lib/__tests__/usageFixtures";
-import { mkByModel, mkByTask, mkCosts, mkInsights } from "@/components/insights/__tests__/insightsFixtures";
+import { useAppStore } from "@/lib/store";
+import { METRICS, browserTimeZone, formatMoney, formatTokens, type OverviewDay, type UsageOverview, type UsageSlice } from "@/lib/insights";
+import recorded from "@/lib/__tests__/recorded/insights.json";
 
 vi.mock("@/components/layout/AppShell", () => ({
-  default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  default: ({ children, mobileAction }: { children: React.ReactNode; mobileAction?: React.ReactNode }) => (
+    <div>
+      <div data-testid="bar">{mobileAction}</div>
+      {children}
+    </div>
+  ),
 }));
 
 import InsightsPage from "../page";
 
-function renderPage() {
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={qc}>
-      <InsightsPage />
-    </QueryClientProvider>,
-  );
+// Made-up numbers. Two full weeks ending Sunday 2026-12-27.
+const days: OverviewDay[] = Array.from({ length: 14 }, (_, i) => ({
+  date: new Date(Date.UTC(2026, 11, 14 + i)).toISOString().slice(0, 10),
+  cloud: { tokens: 3_000_000, list_usd: i < 7 ? 50 : 100 },
+  local: { tokens: 1_000_000, list_usd: 2 },
+}));
+const week = { cloud: { tokens: 21_000_000, list_usd: 700 }, local: { tokens: 7_000_000, list_usd: 14 } };
+const none = { tokens: 0, list_usd: null };
+const at = "2026-12-27T12:00:00Z";
+
+function overview(over: Partial<UsageOverview> = {}): UsageOverview {
+  return {
+    generated_at: at,
+    tz: "Europe/Berlin",
+    scope: "machine",
+    box_models_known_since: null,
+    complete_since: "2026-12-14",
+    paid_week_usd: 0.29,
+    days,
+    weeks: [{ week: "2026-W51", week_start: "2026-12-14", ...week }, { week: "2026-W52", week_start: "2026-12-21", ...week }],
+    sources: [
+      { id: "terminal", cloud: week.cloud, local: none, measured_at: at, stale: false },
+      { id: "boxes", cloud: none, local: week.local, measured_at: at, stale: false },
+    ],
+    services: [
+      { id: "voice", name: "voice", measured: true, measured_at: at, tokens: null, list_usd: null, paid_usd: 0.29 },
+      { id: "dictation", name: "dictation", measured: false, measured_at: null, tokens: null, list_usd: null, paid_usd: null },
+    ],
+    models: [
+      { model: "claude-opus-5-6", name: null, where: "cloud", tokens: 21_000_000, list_usd: 700 },
+      { model: "grok-4.7", name: "Grok 4.7", where: "cloud", tokens: 900, list_usd: null },
+    ],
+    ...over,
+  };
+}
+
+function show(data: UsageOverview | Error) {
+  const spy = vi.spyOn(api.intelligence, "overview");
+  if (data instanceof Error) spy.mockRejectedValue(data);
+  else spy.mockResolvedValue(data);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return { client, ...render(<QueryClientProvider client={client}><InsightsPage /></QueryClientProvider>) };
 }
 
 beforeEach(() => {
   vi.restoreAllMocks();
-  vi.spyOn(api.intelligence, "byDay").mockResolvedValue(mkUsageByDay());
-  vi.spyOn(api.intelligence, "byWeek").mockResolvedValue(mkUsageByWeek());
-  vi.spyOn(api.intelligence, "insights").mockResolvedValue(mkInsights());
-  vi.spyOn(api.intelligence, "config").mockResolvedValue({ analysis_window_days: 7 } as never);
-  vi.spyOn(api.intelligence, "byModel").mockResolvedValue(mkByModel());
-  vi.spyOn(api.intelligence, "byTask").mockResolvedValue(mkByTask());
-  vi.spyOn(api.intelligence, "costs").mockResolvedValue(mkCosts());
-  vi.spyOn(api.intelligence, "reports").mockResolvedValue([]);
-  vi.spyOn(api.usage, "pages").mockResolvedValue({ generated_at: "", weeks: [] });
-  vi.spyOn(api.heads, "list").mockRejectedValue(new Error("heads_disabled"));
-  vi.spyOn(api.voiceLive, "usageSummary").mockRejectedValue(new Error("API 404"));
+  useAppStore.setState({ currentUser: null });
 });
+
+const openInfo = async () => {
+  fireEvent.click(await screen.findByRole("button", { name: "About the numbers" }));
+  return screen.findByTestId("insights-info-sheet");
+};
 
 describe("InsightsPage", () => {
-  it("tells the story in order: hero, heatmap, sources, trend, box, done, details", async () => {
-    const { container } = renderPage();
-    await screen.findByTestId("hero-cost");
-    const regions = [...container.querySelectorAll("[data-region]")].map((el) => el.getAttribute("data-region"));
-    expect(regions).toEqual(["hero", "heatmap", "sources", "trend", "box", "done", "details"]);
+  it("shows list price and paid money apart, never added", async () => {
+    show(overview());
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$714list price+96% on last week");
+    expect(screen.getByTestId("hero-paid")).toHaveTextContent("$0.29paid");
+    expect(screen.getByTestId("hero-share")).toHaveTextContent("25%on your own boxes$14");
   });
 
-  it("has no tabs and no eyebrow line any more", async () => {
-    renderPage();
-    await screen.findByTestId("hero-cost");
-    expect(screen.queryByRole("tablist")).toBeNull();
-    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Insights");
+  it("carries no sentence: the explanations stand in the sheet", async () => {
+    const { container } = show(overview());
+    await screen.findByTestId("hero-list");
+    expect(container.textContent).not.toMatch(/\p{L}{3,}\.(\s|$)/u);
   });
 
-  it("has one switch All · Cloud · Local at the top that moves the cost", async () => {
-    const days = mkUsageByDay();
-    days.days = days.days.map((d) => ({ ...d, local_cost_usd: d.cost_usd / 4 }));
-    vi.spyOn(api.intelligence, "byDay").mockResolvedValue(days);
-    renderPage();
-    const cost = await screen.findByTestId("hero-cost");
-    const group = screen.getByRole("radiogroup", { name: "Which usage the page shows" });
-    expect(within(group).getAllByRole("radio").map((r) => r.textContent)).toEqual(["All", "Cloud", "Local"]);
-    expect(within(group).getByRole("radio", { name: "All" })).toHaveAttribute("aria-checked", "true");
-    const all = cost.textContent;
-
-    fireEvent.click(within(group).getByRole("radio", { name: "Cloud" }));
-    expect(within(group).getByRole("radio", { name: "Cloud" })).toHaveAttribute("aria-checked", "true");
-    const cloud = screen.getByTestId("hero-cost").textContent;
-    expect(cloud).not.toBe(all);
-
-    fireEvent.click(within(group).getByRole("radio", { name: "Local" }));
-    const local = screen.getByTestId("hero-cost").textContent;
-    expect(local).not.toBe(all);
-    expect(local).not.toBe(cloud);
-    expect(screen.getByText(/local runs at the API list price/)).toBeInTheDocument();
+  it("names what has no price and what is not measured instead of a zero", async () => {
+    show(overview());
+    expect(await screen.findByTestId("model-grok-4.7")).toHaveTextContent("900no price");
+    fireEvent.click(screen.getByTestId("source-services"));
+    expect(screen.getByTestId("service-dictation")).toHaveTextContent("not measured");
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("Not measuredDictation. Also other computers");
+    expect(sheet).toHaveTextContent("No priceGrok 4.7. Missing from the list price.");
   });
 
-  it("asks for days and weeks in the browser's time zone", async () => {
-    renderPage();
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    await waitFor(() => expect(api.intelligence.byDay).toHaveBeenCalledWith(371, tz));
-    expect(api.intelligence.byWeek).toHaveBeenCalledWith(12, tz);
+  it("puts tokens before the price on Local and leaves the boxes out on Cloud", async () => {
+    show(overview());
+    await screen.findByTestId("hero-list");
+    fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
+    expect(screen.getByTestId("hero-local")).toHaveTextContent("7.0Mtokens$1425% of everything");
+    expect(screen.queryByTestId("hero-paid")).toBeNull();
+    fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Cloud" }));
+    expect(screen.queryByTestId("source-boxes")).toBeNull();
   });
 
-  it("says so when the usage numbers cannot be loaded, and keeps the rest", async () => {
-    vi.spyOn(api.intelligence, "byDay").mockRejectedValue(new Error("boom"));
-    renderPage();
-    expect(await screen.findByText("Could not load the usage numbers.")).toBeInTheDocument();
-    expect(screen.getByTestId("details-models")).toBeInTheDocument();
-    expect(await screen.findByTestId("done-totals")).toBeInTheDocument();
+  it("says at the top when a source went quiet, and marks the day", async () => {
+    const data = overview();
+    data.sources[1] = { ...data.sources[1], stale: true };
+    show(data);
+    expect(await screen.findByTestId("insights-stale")).toHaveTextContent("Boxes: no data since Dec 27");
+    expect(screen.getByTestId("source-boxes")).toHaveTextContent("last Dec 27");
+    expect(screen.getByTestId("heatmap-day")).toHaveTextContent("incomplete");
   });
 
-  it("shows the live voice's minutes and cost after the local boxes (voice PR 6)", async () => {
-    vi.spyOn(api.voiceLive, "usageSummary").mockResolvedValue({
-      enabled: true,
-      today: { calls: 2, seconds: 720, cost_usd: 0.84 },
-      week: { calls: 9, seconds: 2820, cost_usd: 3.1 },
-      budget_usd: 5,
-      budget_reached: false,
-      per_minute_usd: 0.066,
-    });
-    const { container } = renderPage();
-    await screen.findByTestId("voice-usage-today");
-    const regions = [...container.querySelectorAll("[data-region]")].map((el) => el.getAttribute("data-region"));
-    expect(regions).toEqual(["hero", "heatmap", "sources", "trend", "box", "voice", "done", "details"]);
-    expect(screen.getByTestId("voice-usage-today")).toHaveTextContent("Today12 min$0.84");
-    expect(screen.getByTestId("voice-usage-week")).toHaveTextContent("7 days47 min$3.10");
-    expect(screen.getByTestId("voice-usage-budget")).toHaveTextContent("Daily budget $5.00");
-    expect(screen.getByTestId("voice-usage-per-minute")).toHaveTextContent("$0.07 per call minute");
+  it("explains the time before counting was complete only on a day before it", async () => {
+    show(overview({ complete_since: "2026-12-21" }));
+    const day = await screen.findByTestId("heatmap-day");
+    expect(day).not.toHaveTextContent("only Argyelan");
+    for (let i = 0; i < 7; i++) fireEvent.click(screen.getByRole("button", { name: "Day before" }));
+    expect(day).toHaveTextContent("Dec 20");
+    expect(day).toHaveTextContent("only Argyelan");
+    // Last week was counted differently: no comparison with it.
+    expect(screen.queryByTestId("hero-change")).toBeNull();
   });
 
-  it("says when today's voice budget is used up", async () => {
-    vi.spyOn(api.voiceLive, "usageSummary").mockResolvedValue({
-      enabled: true,
-      today: { calls: 5, seconds: 3000, cost_usd: 5.02 },
-      week: { calls: 5, seconds: 3000, cost_usd: 5.02 },
-      budget_usd: 5,
-      budget_reached: true,
-      per_minute_usd: 0.1,
-    });
-    renderPage();
-    expect(await screen.findByTestId("voice-usage-budget")).toHaveTextContent("used up today");
+  it("says in the sheet what is counted, and gives an admin the way to the switch", async () => {
+    useAppStore.setState({ currentUser: { id: "1", email: "a@b.c", name: "A", role: "admin" } as never });
+    show(overview({ scope: "argyelan", complete_since: null }));
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("Only what runs through Argyelan.");
+    expect(sheet).not.toHaveTextContent("Only work on Argyelan.");
+    expect(within(sheet).getByRole("link", { name: "Change what is counted" })).toHaveAttribute("href", "/settings?section=intelligence");
   });
 
-  it("no voice row while the voice is off and nothing was spent", async () => {
-    vi.spyOn(api.voiceLive, "usageSummary").mockResolvedValue({
-      enabled: false,
-      today: { calls: 0, seconds: 0, cost_usd: 0 },
-      week: { calls: 0, seconds: 0, cost_usd: 0 },
-      budget_usd: 5,
-      budget_reached: false,
-      per_minute_usd: null,
-    });
-    renderPage();
-    await screen.findByTestId("done-totals");
-    await waitFor(() => expect(api.voiceLive.usageSummary).toHaveBeenCalled());
-    expect(screen.queryByTestId("voice-usage-empty")).toBeNull();
-    expect(document.querySelector('[data-region="voice"]')).toBeNull();
+  it("offers a new chat when nothing was counted", async () => {
+    show(overview({ paid_week_usd: null, days: days.map((d) => ({ ...d, cloud: none, local: none })) }));
+    expect(await screen.findByTestId("insights-empty")).toBeInTheDocument();
+    expect(screen.queryByTestId("hero-list")).toBeNull();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.getByRole("button", { name: "About the numbers" })).toBeInTheDocument();
   });
 
-  it("leaves the heads row out while the launcher is off", async () => {
-    renderPage();
-    await screen.findByTestId("done-totals");
-    expect(screen.queryByTestId("done-heads")).toBeNull();
+  it("is not empty when a list price stands without any written token", async () => {
+    const read = { tokens: 0, list_usd: 5.2 };
+    show(overview({ paid_week_usd: null, days: days.map((d, i) => ({ ...d, cloud: none, local: i === 13 ? read : none })), sources: [{ id: "boxes", cloud: none, local: read, measured_at: at, stale: false }], services: [], models: [] }));
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$5.20list price");
+    expect(screen.queryByTestId("insights-empty")).toBeNull();
+    expect(screen.getByTestId("heatmap-day")).toHaveTextContent("0 tokens · $5.20");
+  });
+
+  it("moves through All, Cloud and Local with the arrow keys, one stop for Tab", async () => {
+    show(overview());
+    await screen.findByTestId("hero-list");
+    const bar = within(screen.getByTestId("bar"));
+    const stops = () => bar.getAllByRole("radio").filter((r) => r.tabIndex === 0).map((r) => r.textContent);
+    expect(stops()).toEqual(["All"]);
+    act(() => bar.getByRole("radio", { name: "All" }).focus());
+    await userEvent.keyboard("{ArrowRight}");
+    expect(bar.getByRole("radio", { name: "Cloud" })).toBeChecked();
+    expect(bar.getByRole("radio", { name: "Cloud" })).toHaveFocus();
+    expect(screen.getByTestId("hero-cloud")).toBeInTheDocument();
+    expect(stops()).toEqual(["Cloud"]);
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(bar.getByRole("radio", { name: "Local" })).toBeChecked();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(bar.getByRole("radio", { name: "All" })).toHaveFocus();
+  });
+
+  it("offers to try again when the numbers did not load, and shows them then", async () => {
+    show(new Error("boom"));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    vi.spyOn(api.intelligence, "overview").mockResolvedValue(overview());
+    fireEvent.click(again);
+    expect(await screen.findByTestId("hero-list")).toBeInTheDocument();
+    expect(screen.queryByTestId("insights-failed")).toBeNull();
+  });
+
+  it("keeps the numbers when loading again failed, and says how old they are", async () => {
+    const { client } = show(overview());
+    await screen.findByTestId("hero-list");
+    vi.spyOn(api.intelligence, "overview").mockRejectedValue(new Error("boom"));
+    await client.refetchQueries();
+    expect(await screen.findByTestId("insights-old")).toHaveTextContent("As of Dec 27");
+    expect(screen.getByTestId("hero-list")).toBeInTheDocument();
+    vi.spyOn(api.intelligence, "overview").mockResolvedValue(overview());
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByTestId("insights-old")).toBeNull());
+  });
+
+  it("asks once for a year of days in the browser's zone", async () => {
+    show(overview());
+    await screen.findByTestId("hero-list");
+    expect(vi.mocked(api.intelligence.overview).mock.calls).toEqual([[371, 12, browserTimeZone()]]);
+  });
+
+  it("says a source switched on but never read has no data yet", async () => {
+    const data = overview();
+    data.sources.push({ id: "chats", cloud: none, local: none, measured_at: null, stale: true });
+    show(data);
+    expect(await screen.findByTestId("insights-stale")).toHaveTextContent("Chats: no data yet");
+    expect(screen.getByTestId("source-chats")).toHaveTextContent("no data yet0");
+  });
+
+  it("says nothing yet on a week without usage, not a price and not a missing one", async () => {
+    show(overview({ days: days.map((d, i) => (i < 7 ? d : { ...d, cloud: none, local: none })), sources: [], services: [], models: [], paid_week_usd: null }));
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent(/^Nothing yet$/);
+    expect(document.querySelector("main, [data-region=hero]")).not.toHaveTextContent("$0");
   });
 });
 
-describe("InsightsPage — no jump while loading", () => {
-  it("shows the switch and a skeleton at once, before the data is in", () => {
-    vi.spyOn(api.intelligence, "byDay").mockReturnValue(new Promise(() => {}));
-    vi.spyOn(api.intelligence, "byWeek").mockReturnValue(new Promise(() => {}));
-    renderPage();
-    expect(screen.getByRole("radiogroup", { name: "Which usage the page shows" })).toBeInTheDocument();
-    const skeleton = screen.getByTestId("insights-skeleton");
-    expect(skeleton).toHaveAttribute("aria-busy", "true");
-    // hero + heatmap + the four cards, each a block with a fixed height
-    expect(skeleton.querySelectorAll("[class*='h-']").length).toBeGreaterThanOrEqual(6);
+// Recorded from the real route with invented numbers (backend/tests/test_insights_page_contract.py).
+const RECORDED = { off: recorded.overview_off, on: recorded.overview_on, member: recorded.overview_member };
+
+describe.each(Object.keys(RECORDED) as (keyof typeof RECORDED)[])("recorded answer: %s", (name) => {
+  const data = RECORDED[name].answer as unknown as UsageOverview;
+
+  it.each(METRICS)("on %s the lines under Where from are the big number", async (metric) => {
+    show(data);
+    await screen.findByTestId("hero-list");
+    fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: { all: "All", cloud: "Cloud", local: "Local" }[metric] }));
+    // Only the lines a person sees count, each with the numbers it shows.
+    const lines = within(document.querySelector<HTMLElement>("[data-region=sources]")!).getAllByTestId(/^source-/).map((line) => {
+      const source = data.sources.find((s) => `source-${s.id}` === line.dataset.testid)!;
+      const sides: UsageSlice[] = metric === "all" ? [source.cloud, source.local] : [source[metric]];
+      const usd = sides.some((s) => s.list_usd !== null) ? sides.reduce((a, s) => a + (s.list_usd ?? 0), 0) : null;
+      const tokens = sides.reduce((a, s) => a + s.tokens, 0);
+      expect(line).toHaveTextContent(`${formatTokens(tokens, "en")}${usd === null ? "no price" : formatMoney(usd, "en")}`);
+      return { tokens, usd: usd ?? 0 };
+    });
+    const tokens = lines.reduce((a, l) => a + l.tokens, 0);
+    const usd = lines.reduce((a, l) => a + l.usd, 0);
+    if (metric === "local") expect(screen.getByTestId("hero-local")).toHaveTextContent(`${formatTokens(tokens, "en")}tokens${formatMoney(usd, "en")}`);
+    else expect(screen.getByTestId("hero-list")).toHaveTextContent(`${formatMoney(usd, "en")}list price`);
+    if (metric === "cloud") expect(screen.getByTestId("hero-cloud")).toHaveTextContent(`${formatTokens(tokens, "en")}tokens`);
+  });
+});
+
+describe("the real answer", () => {
+  it("says behind the i that the boxes' price is estimated, and nothing about it on the page", async () => {
+    const { container } = show(recorded.overview_on.answer as unknown as UsageOverview);
+    await screen.findByTestId("hero-list");
+    expect(container).not.toHaveTextContent(/estimated/i);
+    expect(await openInfo()).toHaveTextContent("Not a bill. Estimated for boxes directly.");
   });
 
-  it("drops the skeleton once the data is in", async () => {
-    renderPage();
-    await screen.findByTestId("hero-cost");
-    expect(screen.queryByTestId("insights-skeleton")).toBeNull();
+  it("names the day since when the boxes' model is known, without calling the days after it exact", async () => {
+    const data = structuredClone(recorded.overview_on.answer) as unknown as UsageOverview;
+    data.box_models_known_since = "2026-12-22";
+    show(data);
+    await screen.findByTestId("hero-list");
+    expect(await openInfo()).toHaveTextContent("Not a bill. Estimated for boxes directly, model known since December 22.");
   });
+
+  it("speaks of the time before when nothing of this week is estimated", async () => {
+    const data = structuredClone(recorded.overview_on.answer) as unknown as UsageOverview;
+    data.box_models_known_since = "2026-12-01";
+    data.sources.find((s) => s.id === "boxes")!.estimate = null;
+    show(data);
+    await screen.findByTestId("hero-list");
+    expect(await openInfo()).toHaveTextContent("Not a bill. Estimated for boxes directly before December 1.");
+  });
+
+  it("names a box model without a price that only read, and leads to the price", async () => {
+    useAppStore.setState({ currentUser: { id: "1", email: "a@b.c", name: "A", role: "admin" } as never });
+    const data = structuredClone(recorded.overview_on.answer) as unknown as UsageOverview;
+    data.sources.find((s) => s.id === "boxes")!.estimate = { inferred_usd: 0, cache_guessed_usd: 0, unpriced_tokens: 5_000 };
+    data.models = [...data.models.filter((m) => m.list_usd !== null), { model: "box-model-x", name: null, where: "local", tokens: 0, list_usd: null }];
+    show(data);
+    await screen.findByTestId("hero-list");
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("No pricebox model x. Missing from the list price.");
+    expect(within(sheet).getByRole("link", { name: "Add a price" })).toBeInTheDocument();
+  });
+
+  it("does not say estimated when every price is exact, and names a part without one", async () => {
+    const data = structuredClone(recorded.overview_on.answer) as unknown as UsageOverview;
+    data.sources.find((s) => s.id === "boxes")!.estimate = { inferred_usd: 0, cache_guessed_usd: 0, unpriced_tokens: 5 };
+    data.models = data.models.filter((m) => m.list_usd !== null);
+    data.box_models_known_since = null;
+    show(data);
+    await screen.findByTestId("hero-list");
+    const sheet = await openInfo();
+    expect(sheet).not.toHaveTextContent("Estimated");
+    expect(sheet).toHaveTextContent("No pricePart of boxes directly. Missing from the list price.");
+    expect(within(sheet).queryByRole("link", { name: "Add a price" })).toBeNull();
+  });
+
+  it("gives the usage nobody knows the model of a word, and no price to add for it", async () => {
+    useAppStore.setState({ currentUser: { id: "1", email: "a@b.c", name: "A", role: "admin" } as never });
+    const data = recorded.overview_on.answer as unknown as UsageOverview;
+    show({ ...data, models: data.models.filter((m) => m.model !== "new-model-without-price") });
+    expect(await screen.findByTestId("model-unknown")).toHaveTextContent(/^Unknown model.*no price$/);
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("No priceUnknown model. Missing from the list price.");
+    expect(within(sheet).queryByRole("link", { name: "Add a price" })).toBeNull();
+  });
+
+  it("shows benchmarks under Local with what ran on the own boxes", async () => {
+    show(recorded.overview_on.answer as unknown as UsageOverview);
+    await screen.findByTestId("hero-list");
+    fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
+    fireEvent.click(screen.getByTestId("source-services"));
+    const local = recorded.overview_on.answer.sources.find((s) => s.id === "services")!.local;
+    expect(screen.getByTestId("service-bench")).toHaveTextContent(`Benchmarks${formatTokens(local.tokens, "en")}`);
+    expect(screen.queryByTestId("service-voice")).toBeNull();
+  });
+
+  it("tells a member nothing about paid money or the way to the switch", async () => {
+    useAppStore.setState({ currentUser: { id: "2", email: "b@b.c", name: "B", role: "viewer" } as never });
+    show(recorded.overview_member.answer as unknown as UsageOverview);
+    await screen.findByTestId("hero-list");
+    expect(screen.queryByTestId("hero-paid")).toBeNull();
+    const sheet = await openInfo();
+    expect(sheet).not.toHaveTextContent("Paid");
+    expect(within(sheet).queryByRole("link")).toBeNull();
+  });
+});
+
+it("writes tokens in one form, at every border", () => {
+  const values = [0, 840, 999, 1_000, 12_345, 99_999, 100_000, 203_527, 949_999, 950_000, 2_000_000, 28_240_000, 1_250_000_000];
+  const forms = (locale: string) => values.map((n) => formatTokens(n, locale).replace(/\u00a0/g, " "));
+  expect(forms("en")).toEqual(["0", "840", "999", "1K", "12K", "100K", "0.1M", "0.2M", "0.9M", "1.0M", "2.0M", "28.2M", "1.3B"]);
+  expect(forms("de")).toEqual(["0", "840", "999", "1 Tsd.", "12 Tsd.", "100 Tsd.", "0,1 Mio.", "0,2 Mio.", "0,9 Mio.", "1,0 Mio.", "2,0 Mio.", "28,2 Mio.", "1,3 Mrd."]);
 });

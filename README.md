@@ -189,7 +189,7 @@ comes from (lead agent, omp agents, heads, you) and the local share per
 week. Costs are shown at list price, even on flat-rate plans, so you can
 compare. The chat's context ring shows the prompt cache hit rate.
 
-![Insights with demo data: tokens per day, the share that ran locally, usage by source and local share per week](docs/assets/mc-insights.png)
+![Insights with demo data: this week at list price, the share the own boxes did, activity per day, where usage came from and which models](docs/assets/mc-insights.png)
 
 *The numbers in this picture are demo data.*
 

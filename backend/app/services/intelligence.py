@@ -170,7 +170,6 @@ class IntelligenceService:
             insights["anomalies"] = anomalies
             insights["analyzed_at"] = utcnow().isoformat()
 
-            await self._cache_insights(insights)
             await self._populate_agent_metrics(session)
             await self._maybe_daily_destillation(insights, config)
 
@@ -578,23 +577,6 @@ class IntelligenceService:
             await redis.set(dedup_key, "1", ex=7200)
 
         await session.commit()
-
-    # ── Insight Cache (Redis) ──────────────────────────────────────────
-
-    async def _cache_insights(self, insights: dict) -> None:
-        """Cache current analysis results as JSON in Redis."""
-        try:
-            redis = await get_redis()
-            await redis.set(
-                RedisKeys.intelligence_insights(),
-                json.dumps(insights, default=str),
-                # TTL must outlive one delayed/skipped cycle — with TTL ==
-                # interval any drift opened windows where the API served an
-                # empty cache ("0 completed" flashes on /insights).
-                ex=max(2 * self._interval, 1200),
-            )
-        except Exception as e:
-            logger.warning("Failed to cache insights: %s", e)
 
     # ── LLM Distillation (daily) ──────────────────────────────────────
 

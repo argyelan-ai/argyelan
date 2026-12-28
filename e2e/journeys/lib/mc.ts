@@ -65,7 +65,11 @@ export async function operatorToken(): Promise<string> {
   let res = await post("/auth/register", account);
   if (!res.ok) res = await post("/auth/login", { email: account.email, password: account.password });
   if (!res.ok) throw new ApiError(res.status, await res.text(), "operator login");
-  return ((await res.json()) as { access_token: string }).access_token;
+  const { access_token } = (await res.json()) as { access_token: string };
+  // The first admin of a fresh stack still has the setup wizard ahead, and any
+  // page would be left for it a moment after opening. The journeys start behind it.
+  await api("POST", "/auth/first-run/complete", access_token);
+  return access_token;
 }
 
 /** Runs SQL inside the test stack's database container (fixtures only).

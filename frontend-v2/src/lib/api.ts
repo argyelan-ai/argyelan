@@ -13,9 +13,7 @@ import type {
   BoardMemory,
   BrowserLiveTargetsResponse,
   Credential,
-  CostOverview,
   IntelligenceConfig,
-  IntelligenceInsights,
   Loop,
   LoopCreate,
   LoopDetail,
@@ -105,9 +103,6 @@ import type {
   ModelPriceCreate,
   ModelPriceUpdate,
   UnmatchedModel,
-  CostByModel,
-  CostTimeseries,
-  CostByTask,
   FsRoot,
   FsEntry,
   FsMeta,
@@ -308,21 +303,6 @@ export interface VoiceLiveConfigResponse {
   voice: string;
   limits?: VoiceLiveLimitsResponse;
   budget?: { limit_usd: number; spent_usd: number; reached: boolean; resets_at: string };
-}
-
-export interface VoiceUsageBucket {
-  calls: number;
-  seconds: number;
-  cost_usd: number;
-}
-
-export interface VoiceUsageSummary {
-  enabled: boolean;
-  today: VoiceUsageBucket;
-  week: VoiceUsageBucket;
-  budget_usd: number;
-  budget_reached: boolean;
-  per_minute_usd: number | null;
 }
 
 /** The areas of Jarvis's read switches (ADR-115 §3), in settings order. */
@@ -598,7 +578,9 @@ export const api = {
       ),
     status: () => request<SystemStatus>("/api/v1/system/status"),
     alerts: () => request<import("./homeAlerts").HomeAlertsResponse>("/api/v1/system/alerts"),
-    dailyMetrics: () => request<import("./usage").DailyMetrics>("/api/v1/system/daily-metrics"),
+    // tz as for Insights: the week's usage is the same number there.
+    dailyMetrics: (tz?: string) =>
+      request<import("./usage").DailyMetrics>(`/api/v1/system/daily-metrics${tz ? `?tz=${encodeURIComponent(tz)}` : ""}`),
     journeys: () => request<import("./journeys").JourneysResponse>("/api/v1/system/journeys"),
     metrics: () => request<SystemMetrics>("/api/v1/system/metrics"),
     metricsHistory: () => request<MetricsHistoryResponse>("/api/v1/system/metrics/history"),
@@ -648,34 +630,21 @@ export const api = {
 
   // ── Intelligence ──────────────────────────────────────────────────────────────
   intelligence: {
-    insights: () => request<IntelligenceInsights>("/api/v1/intelligence/insights"),
-    costs: (days = 30, includeSessions = false) =>
-      request<CostOverview>(`/api/v1/intelligence/costs?days=${days}&include_sessions=${includeSessions}`),
-    reports: (limit?: number) => request<BoardMemory[]>(`/api/v1/intelligence/reports${limit ? `?limit=${limit}` : ""}`),
     config: () => request<IntelligenceConfig>("/api/v1/intelligence/config"),
     updateConfig: (data: IntelligenceConfig) =>
       request<IntelligenceConfig>("/api/v1/intelligence/config", { method: "PUT", body: JSON.stringify(data) }),
     trigger: () => request<{ analyzed_at: string }>("/api/v1/intelligence/trigger", { method: "POST" }),
-    byModel: (days = 30) =>
-      request<CostByModel[]>(`/api/v1/intelligence/costs/by-model?days=${days}`),
-    timeseries: (days = 30) =>
-      request<CostTimeseries[]>(`/api/v1/intelligence/costs/timeseries?days=${days}`),
-    byTask: (days = 30, limit = 10) =>
-      request<CostByTask[]>(`/api/v1/intelligence/costs/by-task?days=${days}&limit=${limit}`),
     // tz: the browser's IANA zone, so days and weeks end at the operator's midnight.
-    byWeek: (weeks = 6, tz?: string) =>
-      request<import("./usage").UsageByWeek>(
-        `/api/v1/intelligence/costs/by-week?weeks=${weeks}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`,
+    overview: (days: number, weeks: number, tz?: string) =>
+      request<import("./insights").UsageOverview>(
+        `/api/v1/intelligence/overview?days=${days}&weeks=${weeks}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`,
       ),
-    byDay: (days = 182, tz?: string) =>
-      request<import("./insights").UsageByDay>(
-        `/api/v1/intelligence/costs/by-day?days=${days}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`,
-      ),
-  },
-
-  // ── Page usage (E0 beacon; the POST lives in lib/pageBeacon.ts) ─────────────
-  usage: {
-    pages: (weeks = 1) => request<import("./usage").PageViews>(`/api/v1/usage/pages?weeks=${weeks}`),
+    usageScope: () => request<import("./insights").UsageScopeSetting>("/api/v1/intelligence/usage-scope"),
+    setUsageScope: (machine: boolean) =>
+      request<import("./insights").UsageScopeSetting>("/api/v1/intelligence/usage-scope", {
+        method: "PUT",
+        body: JSON.stringify({ machine }),
+      }),
   },
 
   // ── Files (global filesystem browser, /api/v1/files/*) ──────────────────────
@@ -2833,8 +2802,6 @@ export const api = {
       budget_usd: number;
       hang_up: "budget_reached" | "max_length" | null;
     }> => request("/api/v1/voice/live/usage", { method: "POST", body: JSON.stringify(body) }),
-    /** Today's and the last 7 days' live voice minutes and cost (Insights). */
-    usageSummary: (): Promise<VoiceUsageSummary> => request("/api/v1/voice/live/usage/summary"),
     /** The agent the navigation mic talks to: the lead agent of the active
      *  board (voice PR 5). 404 `no_lead` / feature off → the mic stays Jarvis. */
     defaultTarget: (boardId?: string | null): Promise<{ agent_id: string; agent_name: string }> =>

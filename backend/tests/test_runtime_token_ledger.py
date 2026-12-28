@@ -328,3 +328,82 @@ async def test_pulse_survives_a_broken_ledger(async_session, fake_redis):
 
     meta = await fake_redis.get(RedisKeys.host_pulse_meta(str(host.id)))
     assert '"available": true' in meta
+
+
+# ── the model per hour ────────────────────────────────────────────────────
+
+
+def test_the_model_comes_from_the_engines_own_metrics():
+    from app.services.runtime_token_ledger import box_model
+
+    vllm = ('vllm:prompt_tokens_total{model_name="org/model-a"} 10\n'
+            'vllm:generation_tokens_total{model_name="org/model-a"} 5\n')
+    assert box_model(vllm, "vllm") == "org/model-a"
+    native = 'tensorfold:server_info{model="model-b",backend="cuda"} 1\ntensorfold:prompt_tokens_total 9\n'
+    assert box_model(native, "tensorfold") == "model-b"
+    two = vllm + 'vllm:generation_tokens_total{model_name="model-c"} 1\n'
+    assert box_model(two, "vllm") is None  # two names: no evidence which one
+    assert box_model("vllm:prompt_tokens_total 10\n", "vllm") is None
+    assert box_model('other_engine:x{model_name="model-d"} 1\n', "vllm") is None
+
+
+async def test_each_model_of_an_hour_gets_its_own_row(session):
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(0, 0, 0), at=T0,
+                        model="model-a", model_source="engine")
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(100, 10, 20),
+                        at=T0 + timedelta(minutes=5), model="model-a", model_source="engine")
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(130, 10, 25),
+                        at=T0 + timedelta(minutes=10), model="model-b", model_source="runtime")
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(150, 10, 27),
+                        at=T0 + timedelta(minutes=15))
+    rows = sorted(await _hours(session), key=lambda r: r.model or "")
+    assert [(r.model, r.model_source, r.prompt_tokens, r.generated_tokens) for r in rows] == [
+        (None, None, 20, 2), ("model-a", "engine", 100, 20), ("model-b", "runtime", 30, 5)]
+
+
+async def test_the_ledger_books_the_model_of_each_scrape(session):
+    ledger = _ledger(session)
+    await ledger.observe(HOST, "tensorfold", _c(1000, 800, 50), T0, model="model-a", model_source="engine")
+    await ledger.observe(HOST, "tensorfold", _c(4000, 3000, 250), T0 + timedelta(seconds=60),
+                         model="model-a", model_source="engine")
+    # restart with another model: the scrape before it stays with the old one
+    await ledger.observe(HOST, "tensorfold", _c(100, 40, 5), T0 + timedelta(seconds=120),
+                         model="model-b", model_source="engine")
+    rows = sorted(await _hours(session), key=lambda r: r.model)
+    assert [(r.model, r.prompt_tokens) for r in rows] == [("model-a", 3000), ("model-b", 100)]
+
+
+async def test_the_pulse_hands_the_model_to_the_ledger(async_session, fake_redis):
+    from tests.test_runtime_pulse import _fake_get_redis, _mark_reachable, _mk_host, _mk_slot_runtime
+
+    host = await _mk_host(async_session, slug="duo-head")
+    rt = await _mk_slot_runtime(async_session, host, slug="duo-slot")
+    rt.model_identifier = "model-from-runtime"
+    await async_session.commit()
+    await _mark_reachable(fake_redis, rt.slug, reachable=True)
+    seen = []
+    for text in ('vllm:prompt_tokens_total{model_name="model-from-engine"} 10\n'
+                 'vllm:generation_tokens_total{model_name="model-from-engine"} 5\n',
+                 'vllm:prompt_tokens_total 10\nvllm:generation_tokens_total 5\n'):
+        ledger = MagicMock(observe=AsyncMock())
+        client = AsyncMock()
+        client.get = AsyncMock(return_value=MagicMock(status_code=200, text=text))
+        client.__aenter__ = AsyncMock(return_value=client)
+        client.__aexit__ = AsyncMock(return_value=False)
+        with patch("app.services.runtime_pulse.get_redis", _fake_get_redis(fake_redis)), \
+             patch("app.services.runtime_pulse.token_ledger", ledger), \
+             patch("httpx.AsyncClient", return_value=client):
+            await RuntimePulse(interval=5).tick(session=async_session)
+        kw = ledger.observe.await_args.kwargs
+        seen.append((kw.get("model"), kw.get("model_source")))
+    assert seen == [("model-from-engine", "engine"), ("model-from-runtime", "runtime")]
+
+
+async def test_a_model_given_as_a_path_keeps_its_last_part(session):
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(0, 0, 0), at=T0,
+                        model="/srv/weights/model-a", model_source="engine")
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(10, 0, 5),
+                        at=T0 + timedelta(minutes=5), model="/srv/weights/model-a", model_source="engine")
+    await book_counters(session, host_id=HOST, engine="vllm", counters=_c(20, 0, 9),
+                        at=T0 + timedelta(minutes=10), model="org/model-b", model_source="engine")
+    assert sorted(r.model for r in await _hours(session)) == ["model-a", "org/model-b"]

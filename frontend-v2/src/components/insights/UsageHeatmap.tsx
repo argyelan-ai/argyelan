@@ -1,22 +1,13 @@
 "use client";
 
 /**
- * Insights → "Tokens per day": one cell per day like the GitHub contribution
- * graph — 26 weeks on the phone, 52 from 1024 px. Colour = generated tokens
- * (input + output, no cache reads) in five brightness steps of the accent by
- * quartiles (DESIGN.md: colour means status, so no green). The page's switch
- * (All · Cloud · Local) picks which tokens colour the days and what the day
- * row says (that slice's tokens, cost and top source). Since the local boxes count their
- * own tokens, a day also holds what was sent straight to a box's API from
- * another machine (local in both modes); the day row names that part.
- *
- *   Tokens per day
- *        Apr      May      Jun      Jul      Aug      Sep
- *   Mon  ▢▣▣▢▣■▣▢▣▣■■▢▣▣▣■■▣▢▣■■▣▣▢
- *   …
- *        less ▢▢▣▣■ more
- *   ‹  Wednesday, 23 September                                          ›
- *      1.2M tokens · of which direct API: 300K · $214 · 38 % local · Mostly You, interactive
+ * Insights → "Activity": one cell per day like the GitHub
+ * contribution graph — 26 weeks on the phone, 52 from 1024 px. Colour =
+ * written tokens in five brightness steps of the accent by quartiles
+ * (DESIGN.md: colour means status, so no green). The page's switch (All ·
+ * Cloud · Local) picks which tokens colour the days and what the day row says.
+ * With the wide scope a thin line marks where counting became complete; a day
+ * left of it says "only Argyelan" when it is picked.
  *
  * A cell is ~12 px — too small to aim at on a phone — so the day row below
  * has 44 px arrows; tapping a cell selects it too. The day text starts on the
@@ -27,16 +18,15 @@ import { useMemo, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { C, alpha } from "@/lib/colors";
-import { formatShare, formatUsd, sourceLabel } from "@/lib/usage";
 import {
-  dayTotals,
-  dayView,
   heatmapGrid,
+  formatMoney, formatTokens,
+  hasUsage,
+  pick,
   shiftDay,
-  formatTokens,
   type HeatLevel,
   type HeatMetric,
-  type UsageByDay,
+  type OverviewDay,
 } from "@/lib/insights";
 
 const CELL = 12;
@@ -51,20 +41,33 @@ export const HEAT_FILL: Record<HeatLevel, string> = {
   4: C.accent,
 };
 
-export function UsageHeatmap({ data, metric = "all" }: { data: UsageByDay; metric?: HeatMetric }) {
+export function UsageHeatmap({
+  days,
+  metric = "all",
+  completeSince = null,
+  staleSince = null,
+}: {
+  days: OverviewDay[];
+  metric?: HeatMetric;
+  /** Days before this one hold only work on Argyelan; null: no such line. */
+  completeSince?: string | null;
+  /** From this day on a source has been quiet: a share would be wrong. */
+  staleSince?: string | null;
+}) {
   const t = useTranslations("insights.heatmap");
-  const ts = useTranslations("insights.source");
+  const tp = useTranslations("insights");
   const locale = useLocale();
-  const today = data.days[data.days.length - 1]?.date ?? "";
+  const today = days[days.length - 1]?.date ?? "";
   const [selected, setSelected] = useState(today);
-  const day = data.days.find((d) => d.date === selected);
+  const day = days.find((d) => d.date === selected);
 
   const dayLabel = (iso: string) =>
-    new Intl.DateTimeFormat(locale, { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).format(
+    new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(
       new Date(`${iso}T00:00:00Z`),
     );
-  const view = day ? dayView(day, metric) : null;
-  const localShare = view?.localShare ?? null;
+  const slice = day ? pick(day, metric) : null;
+  const stale = staleSince !== null && selected >= staleSince;
+  const partial = completeSince !== null && selected < completeSince;
 
   return (
     <section data-region="heatmap" aria-labelledby="heatmap-heading" className="min-w-0">
@@ -73,10 +76,10 @@ export function UsageHeatmap({ data, metric = "all" }: { data: UsageByDay; metri
       </h2>
 
       <div className="mt-4 lg:hidden">
-        <Grid data={data} weeks={26} metric={metric} selected={selected} onSelect={setSelected} />
+        <Grid days={days} completeSince={completeSince} weeks={26} metric={metric} selected={selected} onSelect={setSelected} />
       </div>
       <div className="mt-4 hidden lg:block">
-        <Grid data={data} weeks={52} metric={metric} selected={selected} onSelect={setSelected} />
+        <Grid days={days} completeSince={completeSince} weeks={52} metric={metric} selected={selected} onSelect={setSelected} />
       </div>
 
       {/* The legend sits on the grid's own edge, not flush right (K9). */}
@@ -98,49 +101,31 @@ export function UsageHeatmap({ data, metric = "all" }: { data: UsageByDay; metri
       >
         <button
           type="button"
-          onClick={() => setSelected(shiftDay(data.days, selected, -1))}
-          disabled={selected === data.days[0]?.date}
+          onClick={() => setSelected(shiftDay(days, selected, -1))}
+          disabled={selected === days[0]?.date}
           aria-label={t("prev")}
           className="size-11 flex items-center justify-center cursor-pointer disabled:cursor-default disabled:opacity-40"
           style={{ color: C.textSecondary }}
         >
           <ChevronLeft size={18} aria-hidden />
         </button>
-        <div className="py-3 min-w-0" aria-live="polite">
-          <p className="text-sm font-medium" style={{ color: C.textPrimary }}>{selected && dayLabel(selected)}</p>
-          <p className="mt-1 text-xs" style={{ color: C.textSecondary }}>
-            {!view || view.tokens === 0 ? (
-              t("dayEmpty")
-            ) : (
-              <>
-                <span className="tabular-nums">{t("dayTokens", { tokens: formatTokens(view.tokens, locale) })}</span>
-                {view.external > 0 && (
-                  <>
-                    {" · "}
-                    <span className="tabular-nums">{t("dayExternal", { tokens: formatTokens(view.external, locale) })}</span>
-                  </>
-                )}
-                {" · "}
-                <span className="tabular-nums">{formatUsd(view.cost, locale)}</span>
-                {localShare !== null && localShare > 0 && (
-                  <>
-                    {" · "}
-                    <span className="tabular-nums">{t("dayLocal", { share: formatShare(localShare, locale) ?? "" })}</span>
-                  </>
-                )}
-                {view.topSource && (
-                  <>
-                    {" · "}
-                    {t("mostly", { source: sourceText(ts, view.topSource) })}
-                  </>
-                )}
-              </>
-            )}
-          </p>
-        </div>
+        <p className="flex min-w-0 items-baseline gap-2 py-1 text-sm tabular-nums" aria-live="polite">
+          <span className="shrink-0 font-medium whitespace-nowrap" style={{ color: C.textPrimary }}>{selected && dayLabel(selected)}</span>
+          <span className="min-w-0 text-xs" style={{ color: C.textSecondary }}>
+            {[
+              ...(!slice || !hasUsage(slice)
+                ? [t("dayEmpty")]
+                : [t("dayTokens", { tokens: formatTokens(slice.tokens, locale) }), slice.list_usd === null ? tp("noPrice") : formatMoney(slice.list_usd, locale)]),
+              partial ? t("dayPartial") : null,
+              stale ? t("dayStale") : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+        </p>
         <button
           type="button"
-          onClick={() => setSelected(shiftDay(data.days, selected, 1))}
+          onClick={() => setSelected(shiftDay(days, selected, 1))}
           disabled={selected === today}
           aria-label={t("next")}
           className="size-11 flex items-center justify-center cursor-pointer disabled:cursor-default disabled:opacity-40"
@@ -149,25 +134,20 @@ export function UsageHeatmap({ data, metric = "all" }: { data: UsageByDay; metri
           <ChevronRight size={18} aria-hidden />
         </button>
       </div>
-
-      <p className="mt-2 text-xs" style={{ color: C.textMuted }}>{t("note", { tz: data.tz })}</p>
     </section>
   );
 }
 
-function sourceText(ts: ReturnType<typeof useTranslations>, source: string): string {
-  const l = sourceLabel(source);
-  return ts(l.key, { harness: l.harness ?? "" });
-}
-
 function Grid({
-  data,
+  days,
+  completeSince,
   weeks,
   metric,
   selected,
   onSelect,
 }: {
-  data: UsageByDay;
+  days: OverviewDay[];
+  completeSince: string | null;
   weeks: number;
   metric: HeatMetric;
   selected: string;
@@ -175,13 +155,8 @@ function Grid({
 }) {
   const t = useTranslations("insights.heatmap");
   const locale = useLocale();
-  const grid = useMemo(() => heatmapGrid(data.days, weeks, metric), [data.days, weeks, metric]);
-  const external = useMemo(() => new Map(data.days.map((d) => [d.date, dayTotals(d).external])), [data.days]);
-  const cellTitle = (date: string, value: number) => {
-    const ext = external.get(date) ?? 0;
-    const base = `${date} · ${formatTokens(value, locale)}`;
-    return ext > 0 ? `${base} · ${t("dayExternal", { tokens: formatTokens(ext, locale) })}` : base;
-  };
+  const grid = useMemo(() => heatmapGrid(days, weeks, metric), [days, weeks, metric]);
+  const cellTitle = (date: string, value: number) => `${date} · ${formatTokens(value, locale)}`;
   const month = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "short", timeZone: "UTC" });
   // 2026-09-28 is a Monday: rows 0 (Mon), 2 (Wed), 4 (Fri) get a label.
@@ -191,6 +166,9 @@ function Grid({
   const selectedCol = grid.columns.findIndex((cells) => cells.some((c) => c?.date === selected));
   const selectedAt =
     selectedCol < 0 ? null : { col: selectedCol, row: grid.columns[selectedCol].findIndex((c) => c?.date === selected) };
+
+  // The first column whose Monday lies on or after the day counting became complete.
+  const lineCol = completeSince ? grid.columns.findIndex((cells) => (cells[0]?.date ?? "") >= completeSince) : -1;
 
   return (
     <div className="grid grid-cols-[2.75rem_1fr]">
@@ -234,6 +212,17 @@ function Grid({
               </rect>
             ) : null,
           ),
+        )}
+        {lineCol > 0 && (
+          <line
+            x1={lineCol * PITCH - GAP / 2}
+            x2={lineCol * PITCH - GAP / 2}
+            y1={-2}
+            y2={height + 2}
+            stroke={C.textMuted}
+            strokeWidth={1}
+            data-testid="heatmap-line"
+          />
         )}
         {selectedAt && (
           // A ring around the cell, not a stroke on it: a stroke vanishes on the brightest level.

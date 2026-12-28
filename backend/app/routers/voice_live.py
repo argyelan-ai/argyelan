@@ -23,9 +23,9 @@
   chat's live stream and says WHEN; ``services/voice_progress.py`` says WHAT.
 - ``POST /api/v1/voice/live/usage`` — the call's running token totals from
   OpenAI's ``response.done`` (voice PR 6). MC books the cost and answers
-  whether the call must end now (daily budget, max length).
-- ``GET  /api/v1/voice/live/usage/summary`` — today's and the last 7 days'
-  minutes and cost, for Insights. See ``services/voice_live_usage.py``.
+  whether the call must end now (daily budget, max length). See
+  ``services/voice_live_usage.py``; Insights reads the bill of the week from
+  its own answer (``services/usage_overview.py``).
 
 Admin-only, like typing into the chat (``agent_chat.py`` chat/input): the
 voice talks on the operator's behalf. Separate from ``routers/voice.py``
@@ -970,31 +970,3 @@ async def report_usage(
         budget_usd=result.budget_usd,
         hang_up=result.hang_up,
     )
-
-
-class VoiceUsageBucket(BaseModel):
-    calls: int
-    seconds: int
-    cost_usd: float
-
-
-class VoiceUsageSummary(BaseModel):
-    #: The switch is on (a mic exists). History is shown either way.
-    enabled: bool
-    today: VoiceUsageBucket
-    week: VoiceUsageBucket
-    budget_usd: float
-    budget_reached: bool
-    #: Measured $/min over the last 7 days (None below one minute of calls).
-    per_minute_usd: float | None
-
-
-@router.get("/usage/summary", response_model=VoiceUsageSummary)
-async def usage_summary(
-    _user=Depends(require_role(Role.ADMIN)),
-    session: AsyncSession = Depends(get_session),
-) -> VoiceUsageSummary:
-    """Insights' "Voice" row. Not behind the switch: what was spent stays
-    visible after the voice is turned off."""
-    data = await voice_live_usage.summary(session)
-    return VoiceUsageSummary(enabled=await voice_live.is_enabled(), **data)

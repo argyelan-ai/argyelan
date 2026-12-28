@@ -363,11 +363,10 @@ const SHOTS = {
     await ctx.close();
   },
 
-  /** Insights: tokens per day, where usage comes from, local share per week. */
+  /** Insights: this week at list price, the own boxes' share, activity, where from, models. */
   async "mc-insights"(browser, auth) {
     const ctx = await newContext(browser, auth, DESKTOP);
-    await ctx.route("**/api/v1/intelligence/costs/by-day*", (r) => json(r, fx.usageByDay()));
-    await ctx.route("**/api/v1/intelligence/costs/by-week*", (r) => json(r, fx.usageByWeek()));
+    await ctx.route("**/api/v1/intelligence/overview*", (r) => json(r, fx.usageOverview()));
     const page = await ctx.newPage();
     await page.goto(`${BASE}/insights`);
     await settle(page, 2500);

@@ -66,7 +66,7 @@ from app.config import settings
 from app.models.runtime import Runtime
 from app.redis_client import RedisKeys, get_redis
 from app.services.runtime_model_resolver import session_scope
-from app.services.runtime_token_ledger import parse_box_counters, token_ledger
+from app.services.runtime_token_ledger import box_model, parse_box_counters, token_ledger
 
 logger = logging.getLogger(__name__)
 
@@ -356,11 +356,16 @@ class RuntimePulse:
         """Hand the same scrape to the box token ledger (Insights' box totals).
         Never lets a ledger failure touch the tok/s strip."""
         try:
+            model, source = box_model(text, engine), "engine"
+            if model is None:
+                model, source = (runtime.model_identifier or None), "runtime"
             await token_ledger.observe(
                 runtime.host_id,
                 engine,
                 parse_box_counters(text, engine),
                 datetime.fromtimestamp(now, tz=timezone.utc),
+                model=model,
+                model_source=source if model else None,
             )
         except Exception:  # noqa: BLE001 — the pulse must survive the ledger
             logger.exception("token ledger booking failed for runtime %s", runtime.slug)

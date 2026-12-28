@@ -462,12 +462,15 @@ async def _record_spark_usage_event(session: AsyncSession, entry: BenchEntry, me
             else None
         )
 
+        from app.services import usage_scope
+
         event = ModelUsageEvent(
             agent_id=None,
             task_id=None,
             harness="vanilla",
             model=model,
             provider="vllm",
+            box_host_id=await usage_scope.box_for(session, model, provider="vllm", locality=None),
             session_id=f"bench-{entry.challenge_id}",
             message_uuid=f"vanilla:{entry.challenge_id}:{entry.id}:{uuid.uuid4().hex[:8]}",
             input_tokens=input_tokens,

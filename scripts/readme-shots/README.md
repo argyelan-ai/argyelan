@@ -53,7 +53,7 @@ backend's network namespace instead of needing Caddy.
 | `mc-phone-plan.png` | Plan approval card: approve, refine, or stop the agent | 390×844 @2x |
 | `mc-remote-phone.gif` | Monitor + intervene: answer the question card, the agent carries on | 390×844 @2x |
 | `mc-runtimes.png` | Own GPU boxes: what each one serves, speed, GPU/RAM | 1440×900 @2x |
-| `mc-insights.png` | Tokens per day, where usage comes from, local share per week | 1440×900 @2x |
+| `mc-insights.png` | This week at list price, the own boxes' share, activity, where from, models | 1440×900 @2x |
 | `mc-autonomy.png` | Settings → Autonomy: auto / notify / approve per action | 1440×900 @2x |
 | `mc-home.png` | Home after the first start with the demo board (classic board view) | 1440×900 @2x |
 | `mc-setup-wizard.png` | First-start wizard, last step (demo board is optional) | 1440×900 @2x |

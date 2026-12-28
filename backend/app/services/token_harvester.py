@@ -1223,6 +1223,11 @@ async def run_harvest(
     # Lazy: claude_chat_runner imports this module.
     from app.services.claude_chat_runner import CHATS_DIRNAME
 
+    # Which passes finished (usage_reads: the overview's measured_at/stale).
+    # The chats are read from the agent folders and the head runs; neither
+    # folder there is no reading.
+    chats_read = any(Path(b).exists() for b in agent_base_paths) or Path(heads_root).is_dir()
+    outside_read = True
     try:
         for base_str in agent_base_paths:
             base = Path(base_str)
@@ -1265,6 +1270,7 @@ async def run_harvest(
         logger.error("run_harvest: claude/omp source failed: %s", e)
         await session.rollback()
         stats["source_errors"] += 1
+        chats_read = False
 
     # ── Host Claude Code: ~/.claude/projects/**/*.jsonl — outside Argyelan,
     #    only while the switch is on. Errors are logged by type only: their
@@ -1298,6 +1304,7 @@ async def run_harvest(
         logger.error("run_harvest: host claude source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
+        outside_read = False
 
     # ── Grok source: ~/.grok/logs/unified.jsonl — outside Argyelan ─────────
     try:
@@ -1317,6 +1324,7 @@ async def run_harvest(
         logger.error("run_harvest: grok source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
+        outside_read = False
 
     # ── Hermes source: ~/.hermes/state.db (sqlite) — outside Argyelan ───────
     try:
@@ -1335,6 +1343,7 @@ async def run_harvest(
         logger.error("run_harvest: hermes source failed: %s", type(e).__name__)
         await session.rollback()
         stats["source_errors"] += 1
+        outside_read = False
 
     # ── Head runs: <heads_root>/<run_id>/{omp-sessions,claude-config} ──────
     try:
@@ -1351,6 +1360,39 @@ async def run_harvest(
         logger.error("run_harvest: heads source failed: %s", e)
         await session.rollback()
         stats["source_errors"] += 1
+        chats_read = False
+
+    # A pass that found nothing new still counts as an answer. The outside
+    # sources answer only while the switch is on and one of them can be read
+    # at all (on a fresh install nothing is mounted: that is no answer).
+    outside_readable = (
+        any(Path(b).exists() for b in boss_base_paths)
+        or Path(grok_log_path).exists()
+        or Path(hermes_state_db_path).exists()
+    )
+    # The box of every row booked since the last placement, from the runtimes
+    # of now (usage_scope.place_boxes) — bench rows written in between too.
+    try:
+        from app.models.usage_read import UsageRead
+
+        placing_at = datetime.now(timezone.utc)
+        last = await session.get(UsageRead, "placed")
+        since = last.measured_at if last is not None and last.measured_at else placing_at - timedelta(days=1)
+        await usage_scope.place_boxes(session, since)
+        await usage_scope.mark_read(session, "placed", placing_at)
+    except Exception as e:  # noqa: BLE001 — never fail the harvest over the box column
+        logger.warning("run_harvest: boxes not placed: %s", type(e).__name__)
+        await session.rollback()
+
+    try:
+        read_at = datetime.now(timezone.utc)
+        if chats_read:
+            await usage_scope.mark_read(session, "chats", read_at)
+        if machine and outside_read and outside_readable:
+            await usage_scope.mark_read(session, "terminal", read_at)
+    except Exception as e:  # noqa: BLE001 — never fail the harvest over a timestamp
+        logger.warning("run_harvest: reading time not saved: %s", type(e).__name__)
+        await session.rollback()
 
     logger.info(
         "run_harvest: files=%d new=%d raised=%d backfilled_task_id=%d "
@@ -1845,9 +1887,13 @@ async def _harvest_state(
     with its offset and mtime, so reading continues where it stopped — the
     past is never re-read by accident — and the path leaves the table."""
     state = state_map.get(key)
-    if state is not None or key == legacy:
+    if key == legacy:
         return state
     old = state_map.pop(legacy, None)
+    if state is not None:  # both rows exist: the hashed one goes on, the path goes
+        if old is not None and sa_inspect(old).persistent:
+            await session.delete(old)
+        return state
     if old is None:
         return None
     state = ModelUsageHarvestState(
@@ -2113,12 +2159,9 @@ async def _process_grok_file(
     for r in records:
         r["legacy_uuid"], r["uuid"] = r["uuid"], usage_scope.line_key(r["uuid"])
     candidate_uuids = [u for r in records for u in (r["uuid"], r["legacy_uuid"])]
-    existing_result = await session.exec(
-        select(ModelUsageEvent.message_uuid).where(
-            ModelUsageEvent.message_uuid.in_(candidate_uuids)
-        )
-    )
-    existing_uuids: set[str] = {row for row in existing_result.all()}
+    existing_uuids: set[str] = {
+        row.message_uuid for row in await _booked_rows(session, ModelUsageEvent.message_uuid, candidate_uuids)
+    }
     new_records = [
         r for r in records
         if r["uuid"] not in existing_uuids and r["legacy_uuid"] not in existing_uuids
@@ -2354,12 +2397,9 @@ async def _harvest_hermes(
         u for row in rows
         for u in (f"hermes:{row['id']}", usage_scope.line_key(f"hermes:{row['id']}"))
     ]
-    existing_result = await session.exec(
-        select(ModelUsageEvent.message_uuid).where(
-            ModelUsageEvent.message_uuid.in_(candidate_uuids)
-        )
-    )
-    existing = {row for row in existing_result.all()}
+    existing = {
+        row.message_uuid for row in await _booked_rows(session, ModelUsageEvent.message_uuid, candidate_uuids)
+    }
 
     new_events_count = 0
     for row in rows:

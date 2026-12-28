@@ -375,53 +375,6 @@ async def test_hangup_never_logs_the_key(voice_on, monkeypatch, caplog):
     assert FAKE_KEY not in caplog.text
 
 
-# ── Insights summary ─────────────────────────────────────────────────────
-
-
-async def test_summary_today_and_seven_days(auth_client, voice_on, session):
-    now = datetime.now(timezone.utc)
-    today0 = voice_live_usage.day_start(now)
-    session.add(
-        VoiceLiveCall(
-            ref_hash="1" * 64, agent_name="Boss", cost_usd=0.30,
-            started_at=today0 + timedelta(minutes=1), last_seen_at=today0 + timedelta(minutes=4),
-        )
-    )
-    session.add(
-        VoiceLiveCall(
-            ref_hash="2" * 64, agent_name="Boss", cost_usd=0.70,
-            started_at=today0 - timedelta(days=3), last_seen_at=today0 - timedelta(days=3) + timedelta(minutes=6),
-        )
-    )
-    session.add(  # 8 days ago: outside the 7-day window
-        VoiceLiveCall(
-            ref_hash="3" * 64, agent_name="Boss", cost_usd=9.0,
-            started_at=today0 - timedelta(days=8), last_seen_at=today0 - timedelta(days=8) + timedelta(minutes=6),
-        )
-    )
-    session.add(  # minted but never connected: not a call
-        VoiceLiveCall(ref_hash="4" * 64, agent_name="Boss", started_at=today0 + timedelta(minutes=2),
-                      last_seen_at=today0 + timedelta(minutes=2))
-    )
-    await session.commit()
-    r = await auth_client.get("/api/v1/voice/live/usage/summary")
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["today"] == {"calls": 1, "seconds": 180, "cost_usd": pytest.approx(0.30)}
-    assert body["week"] == {"calls": 2, "seconds": 540, "cost_usd": pytest.approx(1.00)}
-    assert body["budget_usd"] == 5.0
-    assert body["enabled"] is True
-    assert body["per_minute_usd"] == pytest.approx(1.00 / 9, abs=1e-4)
-
-
-async def test_summary_works_with_the_switch_off(auth_client, monkeypatch):
-    """History outlives the switch: Insights still shows what was spent."""
-    monkeypatch.setattr(settings, "voice_live_enabled", False)
-    r = await auth_client.get("/api/v1/voice/live/usage/summary")
-    assert r.status_code == 200
-    assert r.json()["enabled"] is False
-
-
 async def test_agent_delete_keeps_cost_history(auth_client, voice_on, upstream, make_agent, session):
     from unittest.mock import patch
 
@@ -437,4 +390,3 @@ async def test_agent_delete_keeps_cost_history(auth_client, voice_on, upstream, 
     assert len(rows) == 1
     await session.refresh(rows[0])
     assert rows[0].agent_id is None and rows[0].agent_name == "Gone"
-
