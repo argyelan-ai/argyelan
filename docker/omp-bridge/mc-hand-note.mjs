@@ -1,12 +1,13 @@
-// docker/omp-bridge/mc-hand-note.mjs — after a person has given the browser of a
-// chat's computer back, the model hears of it, once (ADR-122 §5).
+// docker/omp-bridge/mc-hand-note.mjs — what happened to the browser of a chat's
+// computer while the model did not look, said to it once (ADR-122 §5): a person
+// gave it back, or it ended and started anew.
 //
 // WHY: the model knows nothing of what the person did there. A real model opened
 // the address again, which reloads the page, and sent the empty form (measured,
 // omp 18.14.2: 3 of 5 with a sentence in the prompt alone, 0 of 10 with this).
 //
-// The screen keeper holds that a hand-back is untold (`/mc/hand-back` at the
-// agent's door of the browser). It is asked before every model request, so the
+// The screen keeper holds the latest such event that is untold (`/mc/hand-back`
+// at the agent's door of the browser). It is asked before every model request, so the
 // note is in the next thing the model reads: a new message, a message that
 // steers a running turn, or the next step of one. A custom entry of the
 // session holds where it stands: every later request shows it at the same
@@ -30,6 +31,12 @@ export const WORDS = "[Browser handed back] The person had your browser and has 
 // The words of the model that close the note, as measured: without an answer
 // of its own a real model read a note and the message behind it as one.
 const HEARD = "Understood. I will attach to the page as it is, look first and not reload it.";
+export const ANEW = "[Browser started anew] Your browser ended and started again; the page you had open in it is gone. "
+  + "Open its address again when you need it. Do not mention this note.";
+const SAID = {
+  handed_back: [WORDS, HEARD],
+  started_anew: [ANEW, "Understood. I will open the address again when I need the page."],
+};
 
 // It remembers whether the door hung.
 function asker() {
@@ -38,8 +45,8 @@ function asker() {
     try {
       const answer = await fetch(DOOR + query, { signal: AbortSignal.timeout(wait) });
       wait = ASK_MS;
-      const id = answer.ok ? (await answer.json()).id : null;
-      return typeof id === "string" && id ? id : null;
+      const { id, kind = "handed_back" } = answer.ok ? await answer.json() : {};
+      return typeof id === "string" && id && SAID[kind] ? { id, kind } : null;
     } catch (e) {
       if (e?.name === "TimeoutError") wait = HUNG_MS;
       return null; // no screen here, or a person has control
@@ -61,19 +68,22 @@ const is = (m, note) => m && m.role === note.role && m.timestamp === note.at && 
 // In front of the person's message, where it was measured; behind anything
 // else (a step's result), so that no call is parted from its result.
 export function placed(messages, notes) {
-  const out = [], left = [...notes];
+  const out = [];
+  let left = [...notes];
   let spoke = null; // an answer of this model, for the form of ours
   for (const m of messages) {
-    const i = left.findIndex((note) => is(m, note));
-    const note = i < 0 ? null : left.splice(i, 1)[0];
+    // Two at one place (the request failed, then more happened): the latest.
+    const here = left.filter((note) => is(m, note)), note = here.at(-1);
+    if (here.length) left = left.filter((n) => !here.includes(n));
     if (m && m.role === "assistant") spoke = m;
     if (!note) { out.push(m); continue; }
-    const said = { role: "user", content: [{ type: "text", text: WORDS }], attribution: "agent", timestamp: m.timestamp };
+    const [words, heard] = SAID[note.kind] || SAID.handed_back; // a note from before kinds is a hand-back
+    const said = { role: "user", content: [{ type: "text", text: words }], attribution: "agent", timestamp: m.timestamp };
     if (m.role !== "user") { out.push(m, said); continue; }
     out.push(said);
     if (spoke) {
       const { errorMessage: _m, errorId: _i, errorStatus: _s, providerPayload: _p, ...form } = spoke;
-      out.push({ ...form, content: [{ type: "text", text: HEARD }], stopReason: "stop", timestamp: m.timestamp });
+      out.push({ ...form, content: [{ type: "text", text: heard }], stopReason: "stop", timestamp: m.timestamp });
     }
     out.push(m);
   }
@@ -89,10 +99,10 @@ export default function mcHandNote(api) {
     try {
       if (helper(ctx.sessionManager)) return undefined;
       // A file named with `@` stands behind the person's message, as one of its own.
-      const id = await ask(), last = event.messages.findLast((m) => m.role !== "fileMention");
+      const got = await ask(), id = got?.id, last = event.messages.findLast((m) => m.role !== "fileMention");
       let notes = notesOf(ctx);
       if (id && last) {
-        if (!notes.some((note) => note.id === id)) api.appendEntry(ENTRY, { id, ...at(last) });
+        if (!notes.some((note) => note.id === id)) api.appendEntry(ENTRY, { ...got, ...at(last) });
         notes = notesOf(ctx);
         // Told only what is stored: else the keeper keeps it for the next request.
         if (notes.some((note) => note.id === id)) await ask(`?told=${id}`);

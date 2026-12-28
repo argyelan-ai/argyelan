@@ -1,13 +1,13 @@
 // The note after a hand-back against a stand-in for omp and for the screen
 // keeper's door: what the model reads, how often, and that no failure ever
 // reaches omp. Run by test_hand_note.py.
-import extension, { WORDS } from "../mc-hand-note.mjs";
+import extension, { WORDS, ANEW } from "../mc-hand-note.mjs";
 
 let failed = 0;
 const check = (what, ok) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
 
 // The door: `untold` is what the keeper holds; `down` = no screen, or a person has control.
-let untold = null, down = false;
+let untold = null, kind, down = false;
 const asked = [];
 globalThis.fetch = async (url) => {
   asked.push(url);
@@ -15,7 +15,7 @@ globalThis.fetch = async (url) => {
   if (down) return { ok: false, json: async () => ({ error: "person_has_control" }) };
   const told = new URL(url).searchParams.get("told");
   if (told && told === untold) untold = null;
-  return { ok: true, json: async () => ({ id: untold }) };
+  return { ok: true, json: async () => ({ id: untold, ...(untold && kind && { kind }) }) };
 };
 
 // omp: a session is its stored entries; a restart is a new extension over the same ones.
@@ -37,7 +37,7 @@ const reply = (at, text) => ({ role: "assistant", timestamp: at, model: "m", usa
 const result = (at, call) => ({ role: "toolResult", timestamp: at, toolCallId: call, content: [{ type: "text", text: "done" }] });
 const words = (m) => (Array.isArray(m.content) ? m.content : []).map((b) => b.text || "").join("");
 const notes = (messages) => messages.filter((m) => words(m) === WORDS).length;
-const shape = (messages) => messages.map((m) => (words(m) === WORDS ? "NOTE" : `${m.role}:${words(m)}`)).join(" | ");
+const shape = (messages) => messages.map((m) => (words(m) === WORDS ? "NOTE" : words(m) === ANEW ? "ANEW" : `${m.role}:${words(m)}`)).join(" | ");
 const HEARD = "assistant:Understood. I will attach to the page as it is, look first and not reload it.";
 
 let s = session(), run = omp(s);
@@ -51,7 +51,7 @@ check("before the person's new message, closed by an answer",
 check("the answer has no leftovers of the one it was formed from",
   out[3].stopReason === "stop" && !("errorMessage" in out[3]) && !("providerPayload" in out[3]));
 check("the keeper is told, after the note is stored", untold === null && s.branch.length === 1);
-check("the conversation itself is not changed", first.length === 3 && !JSON.stringify(s.branch).includes("handed"));
+check("the conversation itself is not changed", first.length === 3 && !JSON.stringify(s.branch).includes("Browser handed"));
 
 const later = [...first, reply(4, "sent"), user(5, "thanks")];
 out = await run(later);
@@ -109,6 +109,23 @@ s = session(); run = omp(s); untold = "h9";
 const file = { role: "fileMention", timestamp: 4, files: [{ path: "x.txt" }] };
 out = await run([user(1, "work"), reply(2, "ok"), user(3, "read @x.txt"), file]);
 check("with a file named: still in front of the person's message", shape(out) === `user:work | assistant:ok | NOTE | ${HEARD} | user:read @x.txt | fileMention:`);
+
+// The browser ended and started anew: the page is gone, said in words of its own.
+s = session(); run = omp(s); untold = "a1"; kind = "started_anew";
+out = await run([user(1, "work"), reply(2, "ok"), user(3, "go on")]);
+check("a browser that started anew: its own words, in front of the message",
+  shape(out).startsWith("user:work | assistant:ok | ANEW | assistant:Understood. I will open") && untold === null);
+// After a hand-back that was told, the browser ends before the model has read.
+s = session(); run = omp(s); untold = "a2"; kind = "handed_back";
+const same = [user(1, "work"), reply(2, "ok"), user(3, "go on")];
+await run(same);
+untold = "a3"; kind = "started_anew";
+out = await run(same);
+check("two at one place: only the latest is said", shape(out).includes("ANEW") && notes(out) === 0 && s.branch.length === 2);
+// A note stored before there were kinds is a hand-back.
+s = session(); s.branch.push({ type: "custom", customType: "mc-hand-note", data: { id: "old", role: "user", at: 3 } });
+check("an entry without a kind is a hand-back", notes(await omp(s)(same)) === 1);
+kind = undefined; untold = null;
 
 // How long the door is waited for. The times asked for are recorded and cut
 // short, so nothing here depends on how fast this machine is.

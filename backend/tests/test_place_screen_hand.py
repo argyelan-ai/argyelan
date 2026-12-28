@@ -1159,12 +1159,76 @@ async def test_the_question_starts_no_browser(rig):
     assert rig.control.screen.started == started
 
 
+async def _said(port: int) -> str | None:
+    """What the agent's model is to hear: the kind of the untold event."""
+    got = await _http(port, f"GET /mc/hand-back HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+    return json.loads(got.split(b"\r\n\r\n", 1)[1]).get("kind")
+
+
+async def test_a_hand_back_says_the_page_is_as_left(rig):
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    assert await _said(rig.port) == "handed_back"
+
+
+async def test_a_browser_the_agent_used_that_ends_is_a_browser_started_anew(rig):
+    await _agent(rig.keeper)
+    rig.keeper.detach()
+    assert await _said(rig.port) == "started_anew"
+    assert await _handed(rig.port, told=await _handed(rig.port)) is None
+
+
+async def test_a_browser_the_agent_never_used_ends_without_a_word(rig):
+    rig.keeper.detach()
+    assert await _handed(rig.port) is None
+
+
+async def test_the_browser_that_ends_after_a_hand_back_is_what_is_said(rig):
+    """Only the latest: the page the person left is gone with it."""
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    await rig.ask({"op": "done"})
+    rig.keeper.detach()
+    assert await _said(rig.port) == "started_anew"
+
+
 async def test_a_browser_that_ends_while_a_person_has_it_is_no_hand_back(rig):
-    """The page the person worked on is gone with the browser: the agent must
-    not be told it is as they left it."""
+    """The page the person worked on is gone with the browser."""
+    await _agent(rig.keeper)
     await rig.ask({"op": "take"})
     rig.keeper.detach()
     await rig.ask({"op": "done"})
+    assert await _said(rig.port) == "started_anew"
+
+
+async def test_what_the_person_did_in_the_new_browser_is_handed_back(rig):
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    rig.keeper.detach()
+    assert (await rig.put({"type": "text", "text": MARKER}))["type"] != "error"
+    await rig.ask({"op": "done"})
+    assert await _said(rig.port) == "handed_back"
+
+
+async def test_a_browser_that_ends_while_done_waits_is_no_hand_back(rig):
+    """Done gives control up at once and then waits for what the person still
+    had going: the browser may end in that time."""
+    await _agent(rig.keeper)
+    await rig.ask({"op": "take"})
+    await rig.control.hand._lock.acquire()
+    done = asyncio.create_task(rig.ask({"op": "done"}))
+    await asyncio.sleep(0.1)
+    assert not rig.keeper.person
+    rig.keeper.detach()
+    rig.control.hand._lock.release()
+    await done
+    assert await _said(rig.port) == "started_anew"
+
+
+async def test_a_cut_without_a_person_leaves_the_page_and_says_nothing(rig):
+    await _agent(rig.keeper)
+    await rig.ask({"op": "door", "open": False})
+    await rig.ask({"op": "door", "open": True})
     assert await _handed(rig.port) is None
 
 
@@ -1174,4 +1238,4 @@ async def test_after_such_a_browser_the_next_take_over_is_a_hand_back_again(rig)
     await rig.ask({"op": "done"})
     await rig.ask({"op": "take"})
     await rig.ask({"op": "done"})
-    assert await _handed(rig.port)
+    assert await _said(rig.port) == "handed_back"

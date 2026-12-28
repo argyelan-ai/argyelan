@@ -126,6 +126,13 @@ NO_BROWSER = "no_browser"
 NOT_IN_CONTROL = "not_in_control"
 #: The browser did not confirm that the agent is out: nobody may take over.
 CUT_UNCONFIRMED = "cut_unconfirmed"
+#: What the agent's model hears of its browser (``Keeper.untold``).
+HANDED_BACK = "handed_back"
+STARTED_ANEW = "started_anew"
+
+
+def untold(kind: str) -> dict:
+    return {"id": secrets.token_hex(8), "kind": kind}
 
 #: The methods an agent may send (one per line, ``#`` comments). Root's file
 #: in the image; the copy next to this program in the repository.
@@ -422,13 +429,13 @@ class Keeper:
         self.front: str | None = None  # the tab last opened, shown or changed
         self.door_open = True
         self.person = False  # a person has control (:class:`Hand`)
-        #: A person had the browser and gave it back, and the agent's model has
-        #: not been told yet (``/mc/hand-back`` at the door). Kept here: the
-        #: page it is about lives exactly as long as this browser.
-        self.handed_back: str | None = None
-        #: The browser ended while a person had it: what they did there is gone,
-        #: so giving it back is no hand-back of a page.
-        self.lost_while_held = False
+        #: What the agent's model has not heard of its browser yet, the latest
+        #: only (``/mc/hand-back`` at the door): ``{"id", "kind"}``, HANDED_BACK
+        #: (a person gave it back, the page as they left it) or STARTED_ANEW
+        #: (it ended, the page is gone).
+        self.untold: dict | None = None
+        self.generation = 0  # one more for every browser that ended
+        self.agent_was_here = False  # an agent connection in this browser
         self.door_taken = False
         self.cut_failed = False  # the last cut was not confirmed: nobody may be let in
         self.agent_queued = 0  # bytes waiting for all agent connections together
@@ -461,8 +468,9 @@ class Keeper:
         """The browser ended: every waiting call fails, every agent
         connection is closed (its sessions are gone with the browser)."""
         self.transport = None
-        self.handed_back = None
-        self.lost_while_held = self.lost_while_held or self.person
+        self.generation += 1
+        self.untold = untold(STARTED_ANEW) if self.agent_was_here else None
+        self.agent_was_here = False
         for client, waiter in list(self._pending.values()):
             if client is None and not waiter.done():
                 waiter.set_exception(CdpError("browser_ended"))
@@ -918,6 +926,7 @@ class Keeper:
         session = got["sessionId"]
         client.root = session
         self.clients.add(client)
+        self.agent_was_here = self.agent_was_here or client.kind == "agent"
         self._own(client, session, page)
 
     def close_client(self, client: Client) -> list:
@@ -1539,9 +1548,10 @@ class Door:
         """``{"id"}`` of the last hand-back the model has not heard of, else
         null. ``?told=<id>``: it has it now, so that it hears of it once, in
         this conversation or another."""
-        if parse_qs(query).get("told") == [self.keeper.handed_back]:
-            self.keeper.handed_back = None
-        await self._http(writer, 200, "application/json", json.dumps({"id": self.keeper.handed_back}).encode())
+        k = self.keeper
+        if k.untold is not None and parse_qs(query).get("told") == [k.untold["id"]]:
+            k.untold = None
+        await self._http(writer, 200, "application/json", json.dumps(k.untold or {"id": None}).encode())
 
     async def _json(self, writer, verb: str, path: str, query: str) -> None:
         k = self.keeper
@@ -1817,6 +1827,7 @@ class Hand:
         #: line of an earlier one (still on its way) never types into the next.
         #: It starts anywhere: a keeper that started again does not repeat one.
         self.takes = secrets.randbelow(1 << 40)
+        self._page_of = -1  # the browser whose page the person holds (Keeper.generation)
 
     # -- take, hold, done -------------------------------------------------
 
@@ -1843,7 +1854,7 @@ class Hand:
                 raise CdpError(CUT_UNCONFIRMED)
             await self._let_go(close_menus=False, forget=True)  # nothing pressed, nothing copied from before
             self.takes += 1
-            k.person, k.lost_while_held = True, False
+            k.person, self._page_of = True, k.generation
             self._hold()
             logger.info("control_taken")
             k._changed()
@@ -1880,8 +1891,10 @@ class Hand:
                 self._timer.cancel()
                 self._timer = None
             await self._let_go(close_menus=True, forget=True)
-            if had and not self.keeper.lost_while_held:  # before the door opens: the agent's next call may come at once
-                self.keeper.handed_back = secrets.token_hex(8)
+            # Before the door opens: the agent's next call may come at once.
+            # Only a page that lives: one the browser took with it is gone.
+            if had and self._page_of == self.keeper.generation:
+                self.keeper.untold = untold(HANDED_BACK)
             await self._open()
             logger.info("control_given_back")
 
@@ -1926,6 +1939,7 @@ class Hand:
                 raise CdpError(NOT_IN_CONTROL)
             if k.display is None:
                 raise CdpError("no_page")
+            self._page_of = k.generation  # also in a browser that started anew while they had it
             try:
                 await self._dispatch(ev)
             except asyncio.TimeoutError:
