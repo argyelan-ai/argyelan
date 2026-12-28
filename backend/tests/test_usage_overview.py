@@ -704,22 +704,25 @@ async def test_prompt_only_hours_are_in_the_estimate(session):
                                  "unpriced_tokens": 1_000_000}
 
 
-async def test_the_answer_says_since_which_full_day_box_models_are_known(session):
+@pytest.mark.parametrize("hours, known", [
+    ([], None),                                                    # only hours from the chats
+    ([(datetime(2026, 12, 21, 6, tzinfo=UTC), "engine")], "2026-12-22"),   # 07:00 Zurich: 21.12. not whole
+    ([(datetime(2026, 12, 20, 23, tzinfo=UTC), "engine"),                  # 00:00 Zurich: whole day ...
+      (datetime(2026, 12, 21, 8, tzinfo=UTC), "near")], "2026-12-22"),     # ... but one hour from the chats
+    ([(datetime(2026, 12, 20, 23, tzinfo=UTC), "engine"),
+      (datetime(2026, 12, 21, 9, tzinfo=UTC), "runtime")], "2026-12-21"),
+])
+async def test_the_answer_says_since_which_full_day_box_models_are_known(session, hours, known):
     """The first whole day (in the asked zone) on which every box hour has a
     model read when booking; nothing more is promised."""
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
     _box_hour(session, host, NOW - timedelta(days=9), source="near", generated=1)
-    await session.commit()
-    assert (await _overview(session, "machine"))["box_models_known_since"] is None
-    # 20.12.: engine from 23:30 UTC (= 21.12. 00:30 Zurich), but 21.12. 08:00 UTC still from the chats
-    _box_hour(session, host, datetime(2026, 12, 20, 23, 30, tzinfo=UTC), source="engine", generated=1)
-    _box_hour(session, host, datetime(2026, 12, 21, 8, tzinfo=UTC), source="near", generated=1)
-    _box_hour(session, host, datetime(2026, 12, 21, 9, tzinfo=UTC), model=None, source=None, generated=1)
-    _box_hour(session, host, NOW - timedelta(hours=2), source="runtime", generated=1)
+    for at, source in hours:
+        _box_hour(session, host, at, source=source, generated=1)
     await session.commit()
     ov = await _overview(session, "machine", tz=ZRH)
     assert "box_models_measured_since" not in ov
-    assert ov["box_models_known_since"] == "2026-12-22"
+    assert ov["box_models_known_since"] == known
     assert (await _overview(session, "argyelan"))["box_models_known_since"] is None
 
 
@@ -727,13 +730,14 @@ async def test_no_path_is_shown_as_a_model_name(session):
     host = await _boxes(session, first_seen=NOW - timedelta(days=30))
     _box_hour(session, host, NOW - timedelta(hours=2), model="models/y/" + LOCAL_MODEL, generated=10)
     _box_hour(session, host, NOW - timedelta(hours=3), model="C:\\weights\\m-win", generated=10)
+    _box_hour(session, host, NOW - timedelta(hours=4), model="weights\\m-win2", generated=10)
     session.add(_row(NOW - timedelta(hours=1), model="/srv/secret/m-chat", out=10_000, locality="local"))
     await session.commit()
     for scope in ("argyelan", "machine"):
         shown = {m["model"] for m in (await _overview(session, scope))["models"]}
         assert not any("/" in m and m.count("/") > 1 or "\\" in m or m.startswith("/") for m in shown), shown
     shown = {m["model"] for m in (await _overview(session, "machine"))["models"]}
-    assert {LOCAL_MODEL, "m-win", "m-chat"} <= shown
+    assert {LOCAL_MODEL, "m-win", "m-win2", "m-chat"} <= shown
 
 
 async def test_cache_reported_above_the_box_is_dropped_not_moved(session):
