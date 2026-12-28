@@ -49,9 +49,15 @@ this week, ``inferred_usd`` (list price of box parts whose model was taken
 from the chats nearby), ``cache_guessed_usd`` (of parts with a week's cache
 ratio) and ``unpriced_tokens`` (prompt and written tokens of parts without a
 price), all three set. The two amounts overlap (one part can be both), so
-they are never added up. ``box_models_measured_since`` (top level, machine
-scope) is the day from which the boxes' model is read when booking (engine
-or slot runtime); box amounts before it are estimated. Null = never yet.
+they are never added up. ``box_models_known_since`` (top level, machine
+scope) is the first whole day on which every box hour has a model read when
+booking (engine or slot runtime); box amounts before it are estimated, and
+nothing is promised for the days after it (the page says "model known
+since", never "measured"). Null = no such day yet.
+
+No path is ever shown as a model name: the answer keeps the last part of a
+name that looks like a path (``/…``, ``~…``, ``.…``, ``C:\…``, or more than
+one ``/``), for box hours and chat rows alike.
 Without a model the traffic is listed as ``unknown``.
 
 The sums add up: the sources (``services`` included) = the days of this week
@@ -240,6 +246,18 @@ def _list_price(model: str | None, at: datetime, prices) -> dict | None:
     return price
 
 
+def shown_model(model: str | None) -> str | None:
+    """A name that looks like a file path keeps its last part (no folders in
+    the answer): ``/a/b/M``, ``~/M``, ``./M``, ``C:\\a\\M`` or ``x/y/M``. An
+    ``org/model`` id stays as it is."""
+    if not model:
+        return model
+    if "\\" in model or model.startswith(("/", "~", ".")) or model.count("/") > 1 or (
+            len(model) > 1 and model[1] == ":"):
+        return model.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or model
+    return model
+
+
 def _week_of(at: datetime) -> datetime:
     day = at.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     return day - timedelta(days=day.weekday())
@@ -355,7 +373,9 @@ async def _box_parts(session: AsyncSession, rows, start: datetime, now: datetime
                 remain[key] = got
             rest.append(remain)
             left_box.append([sum(v[f] for v in remain.values()) for f in range(3)])
-            left_rows.append([sum(v[f] for v in rws.values()) for f in range(3)])
+            # Cache the rows report above the box's own count of their model
+            # is dropped: never taken from another model or the next hour.
+            left_rows.append([sum(v[0] for v in rws.values()), 0, sum(v[2] for v in rws.values())])
         nets = [net_hours([b[f] for b in left_box], [r[f] for r in left_rows]) for f in range(3)]
         for k, h in enumerate(hours):
             parts = mine.get(h)
@@ -535,9 +555,10 @@ async def compute_overview(
     spelling: dict[str, dict[str, int]] = {}  # model key → spelling → tokens
     bench: dict | None = None
 
-    def book(day: date, side: str, tokens: int, usd: float | None, source: str, model: str,
+    def book(day: date, side: str, tokens: int, usd: float | None, source: str, raw_model: str,
              last: datetime | None = None) -> None:
         nonlocal bench
+        model = shown_model(raw_model)
         _put(day_pairs.setdefault(day, _pair())[side], tokens, usd)
         m = day - timedelta(days=day.weekday())
         if m in week_pairs:
@@ -602,12 +623,24 @@ async def compute_overview(
         if began:
             complete_since = _first_full_day(max(began), tzinfo).isoformat()
 
-    measured_since = None
+    known_since = None
     if machine:
         first = (await session.exec(select(func.min(RuntimeTokenHour.hour))
                                     .where(RuntimeTokenHour.model_source.in_(MEASURED_SOURCES)))).first()
         if first is not None:
-            measured_since = _hour_at(first).astimezone(tzinfo).date().isoformat()
+            # The first whole day in ``tz`` on which every box hour has a model
+            # read when booking; nothing is promised for the days after it.
+            unknown_days = {
+                _hour_at(h).astimezone(tzinfo).date()
+                for h, src in (await session.exec(
+                    select(RuntimeTokenHour.hour, RuntimeTokenHour.model_source)
+                    .where(RuntimeTokenHour.hour >= first))).all()
+                if src not in MEASURED_SOURCES
+            }
+            day = _first_full_day(_hour_at(first), tzinfo)
+            while day <= today and day in unknown_days:
+                day += timedelta(days=1)
+            known_since = day.isoformat() if day <= today else None
 
     names = await model_catalog.known_display_names()
     def spelled(key: str) -> str:
@@ -627,7 +660,7 @@ async def compute_overview(
         "scope": scope,
         "complete_since": complete_since,
         "paid_week_usd": paid,
-        "box_models_measured_since": measured_since,
+        "box_models_known_since": known_since,
         "days": [{"date": (first_day + timedelta(days=i)).isoformat(),
                   **_rounded(day_pairs.get(first_day + timedelta(days=i), _pair()))}
                  for i in range(days)],

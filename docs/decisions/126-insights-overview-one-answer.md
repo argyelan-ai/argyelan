@@ -70,8 +70,14 @@ behind an admin switch. The page needs one answer that respects that.
    unpriced_tokens}`, all three set, for this week: the list price of parts
    with an inferred model, of parts with a guessed cache share (the two
    overlap, never added up), and the prompt and written tokens without a
-   price. `box_models_measured_since` (top level) is the day from which the
-   box model is read when booking; box amounts before it are estimated.
+   price. `box_models_known_since` (top level) is the first whole day on
+   which every box hour has a model read when booking (engine or slot
+   runtime); box amounts before it are estimated, and nothing is promised for
+   the days after it — the page says "model known since", never "measured".
+   Cache the rows report above the box's own count of their model is
+   dropped, never taken from another model or hour. No path is ever shown as
+   a model name: the answer keeps the last part, for box hours and chat rows,
+   every role.
 5. **The sums add up:** sources (`services` included) = days of this week =
    models, for cloud and local, tokens and list price, both scopes; the
    running week = those days. Proven with random data around midnight, the
@@ -114,6 +120,12 @@ behind an admin switch. The page needs one answer that respects that.
   rows are not subtracted, so if one of those boxes has a counter its box-only
   traffic is too high by them. Live on 2026-12-28: 0 such rows (32 706 rows
   placed, every local row).
+- A week's own cache ratio counts even when it rests on a single tiny hour
+  (100 prompt, 1 cached would price 100 Mio. prompt at 99 % fresh); it is
+  marked as estimated. Live there is no such week.
+- Rows above their own model's count on a box (1000 against 900) take the
+  missing part from the box's other models in that hour, by the hour-edge
+  rule.
 - A model change without an engine restart books up to one flush interval
   (5 min) of the old model's growth under the new one; with a restart (the
   usual recipe switch) it is exact.

@@ -1886,9 +1886,13 @@ async def _harvest_state(
     with its offset and mtime, so reading continues where it stopped — the
     past is never re-read by accident — and the path leaves the table."""
     state = state_map.get(key)
-    if state is not None or key == legacy:
+    if key == legacy:
         return state
     old = state_map.pop(legacy, None)
+    if state is not None:  # both rows exist: the hashed one goes on, the path goes
+        if old is not None and sa_inspect(old).persistent:
+            await session.delete(old)
+        return state
     if old is None:
         return None
     state = ModelUsageHarvestState(
@@ -2154,12 +2158,9 @@ async def _process_grok_file(
     for r in records:
         r["legacy_uuid"], r["uuid"] = r["uuid"], usage_scope.line_key(r["uuid"])
     candidate_uuids = [u for r in records for u in (r["uuid"], r["legacy_uuid"])]
-    existing_result = await session.exec(
-        select(ModelUsageEvent.message_uuid).where(
-            ModelUsageEvent.message_uuid.in_(candidate_uuids)
-        )
-    )
-    existing_uuids: set[str] = {row for row in existing_result.all()}
+    existing_uuids: set[str] = {
+        row.message_uuid for row in await _booked_rows(session, ModelUsageEvent.message_uuid, candidate_uuids)
+    }
     new_records = [
         r for r in records
         if r["uuid"] not in existing_uuids and r["legacy_uuid"] not in existing_uuids
@@ -2395,12 +2396,9 @@ async def _harvest_hermes(
         u for row in rows
         for u in (f"hermes:{row['id']}", usage_scope.line_key(f"hermes:{row['id']}"))
     ]
-    existing_result = await session.exec(
-        select(ModelUsageEvent.message_uuid).where(
-            ModelUsageEvent.message_uuid.in_(candidate_uuids)
-        )
-    )
-    existing = {row for row in existing_result.all()}
+    existing = {
+        row.message_uuid for row in await _booked_rows(session, ModelUsageEvent.message_uuid, candidate_uuids)
+    }
 
     new_events_count = 0
     for row in rows:
