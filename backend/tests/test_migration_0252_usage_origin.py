@@ -19,7 +19,7 @@ ROWS = {
     ("host", "/h/.claude/projects/-h-lead/s.jsonl"): "terminal",
     ("host", "/h/.mc/agents/boss/claude-config/projects/p/s.jsonl"): "chat",
     ("cli-bridge", "/h/.mc/agents/rex/claude-config/projects/p/s.jsonl"): "chat",
-    ("sparky", "/h/.mc/agents/sparky/omp-sessions/s.jsonl"): "chat",
+    ("cli-bridge", "/h/.mc/agents/alpha/omp-sessions/s.jsonl"): "chat",
     ("head-omp", "/h/.mc/heads/r/omp-sessions/s.jsonl"): "chat",
     ("vanilla", "bench-entry:42"): "service",
 }

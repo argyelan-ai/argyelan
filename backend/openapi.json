@@ -4231,6 +4231,16 @@
         "summary": "Trigger Intelligence"
       }
     },
+    "/api/v1/intelligence/usage-scope": {
+      "get": {
+        "operationId": "get_usage_scope_api_v1_intelligence_usage_scope_get",
+        "summary": "Get Usage Scope"
+      },
+      "put": {
+        "operationId": "put_usage_scope_api_v1_intelligence_usage_scope_put",
+        "summary": "Put Usage Scope"
+      }
+    },
     "/api/v1/internal/bootstrap": {
       "get": {
         "operationId": "agent_bootstrap_api_v1_internal_bootstrap_get",
