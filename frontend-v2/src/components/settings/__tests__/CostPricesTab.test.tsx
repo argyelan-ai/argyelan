@@ -237,4 +237,18 @@ describe("CostPricesTab new price fields", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Not saved.");
     expect(edit).toHaveValue("9");
   });
+
+  it("opens a new form without the message of the one before", async () => {
+    m.unmatched.mockResolvedValue([{ model: "new-model", event_count: 1, total_input_tokens: 1, total_output_tokens: 1 }]);
+    m.create.mockRejectedValue(new Error("422"));
+    renderTab();
+    const open = await screen.findByRole("button", { name: /new-model/ });
+    await userEvent.click(open);
+    fireEvent.change(screen.getByRole("textbox", { name: "Model Pattern" }), { target: { value: "x*" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save price" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved.");
+    await userEvent.click(screen.getAllByRole("button", { name: "Cancel" }).at(-1)!);
+    await userEvent.click(open);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 });

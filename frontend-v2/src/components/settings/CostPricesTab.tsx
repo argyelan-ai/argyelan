@@ -540,6 +540,7 @@ export function CostPricesTab() {
   };
 
   const handleAddFromUnmatched = (model: UnmatchedModel) => {
+    if (!showAddForm) createMutation.reset();
     setShowAddForm(true);
     setTimeout(() => {
       document.getElementById("cost-add-form")?.scrollIntoView({ behavior: "smooth" });

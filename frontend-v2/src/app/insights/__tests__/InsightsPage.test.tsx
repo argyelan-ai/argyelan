@@ -368,6 +368,17 @@ describe("what the list price is made of", () => {
     expect(screen.getByTestId("part-cache_write_5m")).not.toHaveTextContent("kept");
   });
 
+  it("shows no price for a kind that was paid at two prices", async () => {
+    const at = (usd: number) => [{ kind: "answer" as const, tokens: 1_000_000, usd_per_million: usd, list_usd: usd }];
+    const both = { model: "m-1", name: "Both", tokens: 1_000_000 };
+    show(mkOverview([
+      { ...both, where: "cloud", list_usd: 3, parts: at(3) },
+      { ...both, where: "local", list_usd: 1, parts: at(1) },
+    ]));
+    fireEvent.click(await screen.findByRole("button", { name: /^Both/ }));
+    expect(screen.getByTestId("part-answer")).toHaveTextContent(/^Answers2\.0M tokens\$4\.00$/);
+  });
+
   it("never turns a missing price into a zero", async () => {
     show(mkOverview([mkModel("unknown", "local", { answer: [0.2, null], fresh: [3, null] })]));
     fireEvent.click(await screen.findByRole("button", { name: /^Unknown model.*no price/ }));
