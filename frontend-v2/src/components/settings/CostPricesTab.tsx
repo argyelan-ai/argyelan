@@ -210,7 +210,7 @@ function PriceRow({
         ${price.cache_write_per_mtok}
       </td>
       <td
-        className="px-3 py-2.5 text-sm tabular-nums"
+        className="px-3 py-2 text-sm tabular-nums"
         style={{ color: "var(--color-text-body)" }}
       >
         {price.cache_write_1h_per_mtok == null ? "—" : `$${price.cache_write_1h_per_mtok}`}

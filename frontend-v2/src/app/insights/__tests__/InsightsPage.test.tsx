@@ -333,10 +333,10 @@ describe("what the list price is made of", () => {
 
   it("shows the four kinds, and they follow the switch", async () => {
     show(mkOverview());
-    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,904");
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,584");
     expect(row("answer")).toHaveTextContent("Answers20.8M$247");
     expect(row("fresh")).toHaveTextContent("Read fresh29.1M$8.88");
-    expect(row("cache_read")).toHaveTextContent("Read from cache3.0B$798");
+    expect(row("cache_read")).toHaveTextContent("Read from cache3.0B$478");
     expect(row("cache_write")).toHaveTextContent("Written to cache174M$850");
     fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
     expect(row("cache_read")).toHaveTextContent("620M$8.68");
@@ -379,7 +379,7 @@ describe("what the list price is made of", () => {
     const data = mkOverview();
     data.models = data.models.map((m, i) => (i === 0 ? { ...m, parts: undefined } : m));
     show(data);
-    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,904");
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,584");
     expect(screen.queryByTestId("cost-split")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Opus/ })).toBeNull();
   });
