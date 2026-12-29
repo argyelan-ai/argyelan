@@ -174,7 +174,7 @@ describe("CostPricesTab new price fields", () => {
 
   it.each([
     ["en", "over 100,000 tokens"],
-    ["de", "über 100.000 Tokens"],
+    ["de", "über 100.000 Tokens"], // lang-de-ok
   ])("shows the threshold beside the pattern in %s", async (locale, expected) => {
     renderTab(locale as "en" | "de");
     await screen.findByText(PATTERN);
@@ -183,7 +183,7 @@ describe("CostPricesTab new price fields", () => {
 
   it.each([
     ["en", "Only above … tokens", "Cache-W 1h $/Mtok", "Add new price"],
-    ["de", "Nur über … Tokens", "Cache-W 1h $/Mtok", "Neuen Preis hinzufügen"],
+    ["de", "Nur über … Tokens", "Cache-W 1h $/Mtok", "Neuen Preis hinzufügen"], // lang-de-ok
   ])("labels the new fields in %s", async (locale, thresholdLabel, oneHourLabel, addLabel) => {
     m.list.mockResolvedValue([]);
     renderTab(locale as "en" | "de");
