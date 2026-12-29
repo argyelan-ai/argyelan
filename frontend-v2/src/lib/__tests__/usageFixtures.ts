@@ -40,7 +40,7 @@ export function mkModel(model: string, where: "cloud" | "local", kinds: Priced):
 }
 
 const MODELS = [
-  mkModel("claude-opus-5-6", "cloud", { answer: [10, 20], fresh: [1, 4], cache_read: [1_600, 0.4], cache_write_1h: [50, 8], cache_write_5m: [60, 5] }),
+  mkModel("claude-opus-5-6", "cloud", { answer: [10, 20], fresh: [1, 4], cache_read: [1_600, 0.2], cache_write_1h: [50, 8], cache_write_5m: [60, 5] }),
   mkModel("DeepSeek-V4.1-Flash", "local", { answer: [5.2, 0.28], fresh: [22, 0.14], cache_read: [620, 0.014] }),
   mkModel("claude-sonnet-5-5", "cloud", { answer: [4, 10], fresh: [0.8, 2], cache_read: [700, 0.2], cache_write_5m: [56, 2.5] }),
   mkModel("claude-haiku-5-5", "cloud", { answer: [1.1, 5], fresh: [0.2, 1], cache_read: [90, 0.1], cache_write_5m: [8, 1.25] }),
