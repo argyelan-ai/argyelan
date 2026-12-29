@@ -742,6 +742,8 @@ def price_for(model: str | None, prices: list[Any], now: datetime | None = None)
         vf = c.as_aware(p.valid_from)
         if vf is not None and vf > now:
             continue
+        if getattr(p, "prompt_over_tokens", 0):
+            continue  # a price for long prompts only: no size is known here
         if fnmatch.fnmatch(model, p.model_pattern) or fnmatch.fnmatch(model.lower(), p.model_pattern.lower()):
             candidates.append(p)
     if not candidates:

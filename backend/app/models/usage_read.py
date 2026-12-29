@@ -11,6 +11,10 @@ from which ``stale`` is judged.
 source just switched on is not stale before its first due pass. The boxes keep
 the same three intervals on their ledger state (``runtime_token_counters``).
 
+Two rows are marks of the harvester's own work, not readings: ``placed`` (rows
+up to then have their box) and ``cost_parts`` (rows back to then have been
+looked at for their cost split, services/usage_cost_parts.py).
+
 Only a reader id and a time; never a path or a name.
 """
 from datetime import datetime

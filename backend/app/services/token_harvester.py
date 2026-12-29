@@ -278,6 +278,14 @@ def message_key(message_id: Any, request_id: Any) -> str | None:
     return message_id
 
 
+def _one_hour_tokens(usage: dict[str, Any], cache_write: int) -> int:
+    """How many of the ``cache_write`` tokens are kept for one hour. A line
+    that says nothing sane about it still counts: 0, and never above the sum."""
+    creation = usage.get("cache_creation")
+    value = creation.get("ephemeral_1h_input_tokens") if isinstance(creation, dict) else None
+    return min(value, cache_write) if _token_count(value) else 0
+
+
 def _parse_claude_line(d: dict[str, Any]) -> dict[str, Any] | None:
     """Parses a Claude Code transcript line (``type == "assistant"``).
 
@@ -325,6 +333,7 @@ def _parse_claude_line(d: dict[str, Any]) -> dict[str, Any] | None:
         "output_tokens": output_tokens,
         "cache_read_tokens": cache_read,
         "cache_write_tokens": cache_write,
+        "cache_write_1h_tokens": _one_hour_tokens(usage, cache_write),
     }
 
 
@@ -789,13 +798,18 @@ def match_price(
     model: str,
     ts: datetime,
     prices: list[ModelPrice],
+    prompt_tokens: int | None = None,
 ) -> dict[str, float] | None:
     """Finds the best price for a model at time ts.
 
+    ``prompt_tokens``: what the one request read (fresh + cache read + cache
+    write). None = no single request is known: only prices for every size.
+
     Matching logic:
-    1. Only prices with valid_from <= ts
+    1. Only prices with valid_from <= ts, and prompt_over_tokens < prompt_tokens
     2. fnmatch glob on model_pattern ("*" at 0 USD is no price)
-    3. Higher priority wins; on equal priority: newer valid_from wins
+    3. Higher priority wins; on equal priority: newer valid_from, then the
+       higher prompt_over_tokens
 
     Returns a dict with the price fields, or None if there's no match.
     """
@@ -808,12 +822,15 @@ def match_price(
         ts_aware = ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
         if valid_from > ts_aware:
             continue
+        if price.prompt_over_tokens and (prompt_tokens is None or prompt_tokens <= price.prompt_over_tokens):
+            continue
         # The seeded catch-all row ("*" at 0 USD) is not a price: an unknown
         # model has to stay visible as unpriced (cost NULL). Free models have
         # their own 0 rows; a "*" row somebody gave a real price counts.
         if price.model_pattern == "*" and not (
             price.input_per_mtok or price.output_per_mtok
             or price.cache_read_per_mtok or price.cache_write_per_mtok
+            or price.cache_write_1h_per_mtok
         ):
             continue
         # Glob match
@@ -823,8 +840,8 @@ def match_price(
     if not candidates:
         return None
 
-    # Sort: priority DESC, valid_from DESC (newest first)
-    candidates.sort(key=lambda p: (p.priority, p.valid_from), reverse=True)
+    # Sort: priority DESC, valid_from DESC (newest first), prompt_over_tokens DESC
+    candidates.sort(key=lambda p: (p.priority, p.valid_from, p.prompt_over_tokens or 0), reverse=True)
     best = candidates[0]
 
     return {
@@ -832,6 +849,9 @@ def match_price(
         "output_per_mtok": best.output_per_mtok,
         "cache_read_per_mtok": best.cache_read_per_mtok,
         "cache_write_per_mtok": best.cache_write_per_mtok,
+        "cache_write_1h_per_mtok": (
+            best.cache_write_per_mtok if best.cache_write_1h_per_mtok is None else best.cache_write_1h_per_mtok
+        ),
     }
 
 
@@ -841,14 +861,65 @@ def _compute_cost_usd(
     output_tokens: int,
     cache_read_tokens: int,
     cache_write_tokens: int,
+    cache_write_1h_tokens: int | None = None,
 ) -> float:
-    """Computes cost_usd from price info and token counts."""
+    """Computes cost_usd from price info and token counts. To store a cost use
+    ``cost_columns``: it returns the split that belongs to it as well."""
+    one_hour = cache_write_1h_tokens or 0
     return (
         input_tokens * price_info["input_per_mtok"]
         + output_tokens * price_info["output_per_mtok"]
         + cache_read_tokens * price_info["cache_read_per_mtok"]
-        + cache_write_tokens * price_info["cache_write_per_mtok"]
+        + (cache_write_tokens - one_hour) * price_info["cache_write_per_mtok"]
+        + one_hour * price_info.get("cache_write_1h_per_mtok", price_info["cache_write_per_mtok"])
     ) / 1_000_000.0
+
+
+#: What an answer cost and of what (ADR-127): written together, never one alone.
+COST_COLUMNS = (
+    "cost_usd",
+    "cost_fresh_usd",
+    "cost_cache_read_usd",
+    "cost_cache_write_5m_usd",
+    "cost_cache_write_1h_usd",
+)
+
+
+def cost_columns(
+    price_info: dict[str, float] | None,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int,
+    cache_write_tokens: int,
+    cache_write_1h_tokens: int | None = None,
+) -> dict[str, float | None]:
+    """The cost of one answer and its split by kind, as columns of
+    ``model_usage_events``. No price: all None. The written answer is
+    ``cost_usd`` minus the four others."""
+    if price_info is None:
+        return dict.fromkeys(COST_COLUMNS)
+    one_hour = cache_write_1h_tokens or 0
+    return {
+        "cost_usd": _compute_cost_usd(
+            price_info, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, one_hour),
+        "cost_fresh_usd": _compute_cost_usd(price_info, input_tokens, 0, 0, 0),
+        "cost_cache_read_usd": _compute_cost_usd(price_info, 0, 0, cache_read_tokens, 0),
+        "cost_cache_write_5m_usd": _compute_cost_usd(price_info, 0, 0, 0, cache_write_tokens - one_hour),
+        "cost_cache_write_1h_usd": _compute_cost_usd(price_info, 0, 0, 0, one_hour, one_hour),
+    }
+
+
+# One row of these sources is a whole session, not one request: its size says
+# nothing about the size of a request, so it takes the price for every size.
+_SESSION_ROW_SOURCES = frozenset({"hermes"})
+
+
+def request_tokens(source: str, input_tokens: int, cache_read_tokens: int, cache_write_tokens: int) -> int | None:
+    """What the request behind a row read, for ``match_price``; None when the
+    row is no single request."""
+    if source in _SESSION_ROW_SOURCES:
+        return None
+    return input_tokens + cache_read_tokens + cache_write_tokens
 
 
 async def recompute_event_costs(
@@ -858,13 +929,13 @@ async def recompute_event_costs(
     apply: bool = True,
     batch: int = 5_000,
 ) -> int:
-    """Brings ``cost_usd`` of the booked rows in line with the price table and
-    returns how many rows differ. Commits per batch: a run that stops half way
-    is finished by the next one.
+    """Brings ``cost_usd`` and its split by kind in line with the price table
+    and returns how many rows cost something else. Commits per batch: a run
+    that stops half way is finished by the next one.
 
     A model without a price: a 0 left behind by the old "*" fallback becomes
     NULL (unpriced); any other stored cost stays, there is nothing to put in
-    its place.
+    its place, and nobody knows its split (NULL).
     """
     prices = list((await session.exec(select(ModelPrice))).all())
     by_model: dict[str, list[ModelPrice]] = {}
@@ -879,7 +950,9 @@ async def recompute_event_costs(
             ModelUsageEvent.output_tokens,
             ModelUsageEvent.cache_read_tokens,
             ModelUsageEvent.cache_write_tokens,
-            ModelUsageEvent.cost_usd,
+            ModelUsageEvent.cache_write_1h_tokens,
+            ModelUsageEvent.harness,
+            *(getattr(ModelUsageEvent, name) for name in COST_COLUMNS),
         )
         if from_ts is not None:
             query = query.where(ModelUsageEvent.ts >= from_ts)
@@ -893,25 +966,30 @@ async def recompute_event_costs(
         for row in rows:
             if row.model not in by_model:
                 by_model[row.model] = [p for p in prices if fnmatch.fnmatch(row.model, p.model_pattern)]
-            price = match_price(row.model, row.ts, by_model[row.model])
-            if price is not None:
-                cost: float | None = _compute_cost_usd(
-                    price,
-                    row.input_tokens,
-                    row.output_tokens,
-                    row.cache_read_tokens,
-                    row.cache_write_tokens,
-                )
-            else:
-                cost = row.cost_usd or None
-            if cost != row.cost_usd:
-                updates.append({"row_id": row.id, "cost": cost})
-        changed += len(updates)
+            price = match_price(
+                row.model,
+                row.ts,
+                by_model[row.model],
+                request_tokens(row.harness, row.input_tokens, row.cache_read_tokens, row.cache_write_tokens),
+            )
+            new = cost_columns(
+                price,
+                row.input_tokens,
+                row.output_tokens,
+                row.cache_read_tokens,
+                row.cache_write_tokens,
+                row.cache_write_1h_tokens,
+            )
+            if price is None:
+                new["cost_usd"] = row.cost_usd or None
+            if any(value != getattr(row, name) for name, value in new.items()):
+                changed += new["cost_usd"] != row.cost_usd
+                updates.append({"row_id": row.id, **{f"new_{name}": value for name, value in new.items()}})
         if updates and apply:
             await (await session.connection()).execute(
                 update(ModelUsageEvent.__table__)
                 .where(ModelUsageEvent.__table__.c.id == bindparam("row_id"))
-                .values(cost_usd=bindparam("cost")),
+                .values({name: bindparam(f"new_{name}") for name in COST_COLUMNS}),
                 updates,
             )
             await session.commit()
@@ -1732,6 +1810,15 @@ async def run_harvest(
         logger.warning("run_harvest: boxes not placed: %s", type(e).__name__)
         await session.rollback()
 
+    # The split by kind of the rows booked before it was stored, a piece per pass.
+    try:
+        from app.services.usage_cost_parts import fill_cost_parts
+
+        await fill_cost_parts(session)
+    except Exception as e:  # noqa: BLE001 — never fail the harvest over the split
+        logger.warning("run_harvest: cost split not filled: %s", type(e).__name__)
+        await session.rollback()
+
     try:
         read_at = datetime.now(timezone.utc)
         if chats_read:
@@ -1901,7 +1988,8 @@ async def _process_jsonl_file(
             output_tokens=rec["output_tokens"],
             cache_read_tokens=rec["cache_read_tokens"],
             cache_write_tokens=rec["cache_write_tokens"],
-            cost_usd=_cost_of_record(rec, ts, all_prices),
+            cache_write_1h_tokens=rec.get("cache_write_1h_tokens"),
+            **_cost_of_record(rec, ts, all_prices),
             ts=ts,
             source_file=key,
             origin=usage_scope.ORIGIN_TERMINAL if outside else usage_scope.ORIGIN_CHAT,
@@ -2003,17 +2091,19 @@ async def _removed_uuids(session: AsyncSession, uuids: list[str]) -> set[str]:
     return found
 
 
-def _cost_of_record(rec: dict[str, Any], ts: datetime, all_prices: list[ModelPrice]) -> float | None:
-    """List-price cost of one parsed record (None: no price for the model)."""
-    price_info = match_price(rec["model"], ts, all_prices)
-    if price_info is None:
-        return None
-    return _compute_cost_usd(
-        price_info,
+def _cost_of_record(
+    rec: dict[str, Any], ts: datetime, all_prices: list[ModelPrice]
+) -> dict[str, float | None]:
+    """List-price cost of one parsed record and its split (None: no price for
+    the model)."""
+    tokens = (rec["input_tokens"], rec["cache_read_tokens"], rec["cache_write_tokens"])
+    return cost_columns(
+        match_price(rec["model"], ts, all_prices, request_tokens(rec["harness"], *tokens)),
         rec["input_tokens"],
         rec["output_tokens"],
         rec["cache_read_tokens"],
         rec["cache_write_tokens"],
+        rec.get("cache_write_1h_tokens"),
     )
 
 
@@ -2039,7 +2129,8 @@ async def _raise_row(session: AsyncSession, row_id: Any, line: ModelUsageEvent) 
             output_tokens=line.output_tokens,
             cache_read_tokens=line.cache_read_tokens,
             cache_write_tokens=line.cache_write_tokens,
-            cost_usd=line.cost_usd,
+            cache_write_1h_tokens=line.cache_write_1h_tokens,
+            **{name: getattr(line, name) for name in COST_COLUMNS},
             ts=line.ts,
         )
         .execution_options(synchronize_session=False)
@@ -2393,6 +2484,7 @@ async def backfill_omp_token_deltas(
                     ModelUsageEvent.cache_read_tokens,
                     ModelUsageEvent.output_tokens,
                     ModelUsageEvent.cache_write_tokens,
+                    ModelUsageEvent.cache_write_1h_tokens,
                     ModelUsageEvent.model,
                     ModelUsageEvent.ts,
                 ).where(
@@ -2405,7 +2497,7 @@ async def backfill_omp_token_deltas(
             row = row_result.first()
             if row is None:
                 continue
-            event_id, cur_in, cur_cache, out, cache_w, model, ts = row
+            event_id, cur_in, cur_cache, out, cache_w, cache_w_1h, model, ts = row
             booked = lines if len(lines) == 1 else [
                 r for r in lines if r["output_tokens"] == out and _parse_ts(r["timestamp"]) == _aware(ts)]
             if not booked:
@@ -2414,17 +2506,14 @@ async def backfill_omp_token_deltas(
             stats["events_matched"] += 1
             if cur_in == rec["input_tokens"] and cur_cache == rec["cache_read_tokens"]:
                 continue  # already correct → idempotent no-op
-            price_info = match_price(model, ts, all_prices)
-            cost_usd = (
-                _compute_cost_usd(
-                    price_info,
-                    rec["input_tokens"],
-                    out,
-                    rec["cache_read_tokens"],
-                    cache_w,
-                )
-                if price_info is not None
-                else None
+            read = request_tokens(rec["harness"], rec["input_tokens"], rec["cache_read_tokens"], cache_w)
+            cost = cost_columns(
+                match_price(model, ts, all_prices, read),
+                rec["input_tokens"],
+                out,
+                rec["cache_read_tokens"],
+                cache_w,
+                cache_w_1h,
             )
             await session.exec(
                 update(ModelUsageEvent)
@@ -2432,7 +2521,7 @@ async def backfill_omp_token_deltas(
                 .values(
                     input_tokens=rec["input_tokens"],
                     cache_read_tokens=rec["cache_read_tokens"],
-                    cost_usd=cost_usd,
+                    **cost,
                 )
             )
             stats["events_corrected"] += 1
@@ -2605,17 +2694,6 @@ async def _process_grok_file(
             if candidates:
                 task_id = _resolve_task_id(candidates, None, ts)
 
-        price_info = match_price(model, ts, all_prices)
-        cost_usd: float | None = None
-        if price_info is not None:
-            cost_usd = _compute_cost_usd(
-                price_info,
-                rec["input_tokens"],
-                rec["output_tokens"],
-                rec["cache_read_tokens"],
-                rec["cache_write_tokens"],
-            )
-
         event = ModelUsageEvent(
             id=uuid.uuid4(),
             agent_id=agent_id,
@@ -2629,7 +2707,7 @@ async def _process_grok_file(
             output_tokens=rec["output_tokens"],
             cache_read_tokens=rec["cache_read_tokens"],
             cache_write_tokens=rec["cache_write_tokens"],
-            cost_usd=cost_usd,
+            **_cost_of_record({**rec, "model": model, "harness": "grok"}, ts, all_prices),
             ts=ts,
             source_file=key,
             origin=usage_scope.ORIGIN_TERMINAL,
@@ -2841,16 +2919,14 @@ async def _harvest_hermes(
         # but still billed as output.
         output_tokens = row["output_tokens"] + row["reasoning_tokens"]
 
-        price_info = match_price(model, ts, all_prices) if model else None
-        cost_usd: float | None = None
-        if price_info is not None:
-            cost_usd = _compute_cost_usd(
-                price_info,
-                row["input_tokens"],
-                output_tokens,
-                row["cache_read_tokens"],
-                row["cache_write_tokens"],
-            )
+        # One row is a whole session: no request size, the price for every size.
+        cost = cost_columns(
+            match_price(model, ts, all_prices) if model else None,
+            row["input_tokens"],
+            output_tokens,
+            row["cache_read_tokens"],
+            row["cache_write_tokens"],
+        )
 
         # sessions.billing_provider is Hermes' own authoritative provider
         # label when set — only fall back to the model-name heuristic
@@ -2870,7 +2946,7 @@ async def _harvest_hermes(
             output_tokens=output_tokens,
             cache_read_tokens=row["cache_read_tokens"],
             cache_write_tokens=row["cache_write_tokens"],
-            cost_usd=cost_usd,
+            **cost,
             ts=ts,
             source_file=key,
             origin=usage_scope.ORIGIN_TERMINAL,

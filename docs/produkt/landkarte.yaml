@@ -474,7 +474,7 @@ features:
       # The page's one answer (ADR-126).
       - "GET /api/v1/intelligence/overview"
     status: active
-    source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table); ADR-125 (usage scope); ADR-126 (overview)"
+    source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table); ADR-125 (usage scope); ADR-126 (overview); ADR-127 (cost by kind of token)"
     tables:
       # The overview reads model_usage_events (written by the token
       # harvester; the old cost_events table is only a historical archive,

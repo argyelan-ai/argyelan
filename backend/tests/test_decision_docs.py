@@ -104,7 +104,9 @@ from app.services.decision_docs import (
 # +1 on 2026-12-27: ADR-124 (GitHub projects in a chat) — status Proposed.
 # +1 on 2026-12-28: ADR-125 (the usage count reads only Argyelan unless an
 #   admin switches on the whole machine) — Accepted, operator decision.
-EXPECTED_DECISION_DOCS = 124
+# +1 on 2026-12-29: ADR-127 (every answer stores what it cost by kind of
+#   token) — Accepted, page draft confirmed by the operator.
+EXPECTED_DECISION_DOCS = 125
 
 
 def _repo_root() -> Path:

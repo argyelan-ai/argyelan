@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import asc, desc, func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -29,12 +29,19 @@ router = APIRouter(prefix="/api/v1", tags=["model-prices"])
 
 # ── Schemas ────────────────────────────────────────────────────────────────
 
+_INT_MAX = 2**31 - 1  # the column is a 32-bit integer
+
+
 class ModelPriceCreate(BaseModel):
     model_pattern: str
     input_per_mtok: float = 0.0
     output_per_mtok: float = 0.0
     cache_read_per_mtok: float = 0.0
     cache_write_per_mtok: float = 0.0
+    # None: writes kept for one hour cost the same as cache_write_per_mtok
+    cache_write_1h_per_mtok: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    # The price holds for requests that read more than this many tokens
+    prompt_over_tokens: int = Field(default=0, ge=0, le=_INT_MAX)
     currency: str = "USD"
     valid_from: datetime
     priority: int = 0
@@ -47,6 +54,8 @@ class ModelPriceUpdate(BaseModel):
     output_per_mtok: Optional[float] = None
     cache_read_per_mtok: Optional[float] = None
     cache_write_per_mtok: Optional[float] = None
+    cache_write_1h_per_mtok: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    prompt_over_tokens: Optional[int] = Field(default=None, ge=0, le=_INT_MAX)
     currency: Optional[str] = None
     valid_from: Optional[datetime] = None
     priority: Optional[int] = None
@@ -66,6 +75,8 @@ def _price_to_dict(p: ModelPrice) -> dict:
         "output_per_mtok": p.output_per_mtok,
         "cache_read_per_mtok": p.cache_read_per_mtok,
         "cache_write_per_mtok": p.cache_write_per_mtok,
+        "cache_write_1h_per_mtok": p.cache_write_1h_per_mtok,
+        "prompt_over_tokens": p.prompt_over_tokens,
         "currency": p.currency,
         "valid_from": p.valid_from.isoformat(),
         "priority": p.priority,
@@ -80,11 +91,13 @@ async def list_prices(
     session: AsyncSession = Depends(get_session),
     current_user=Depends(require_role(Role.ADMIN)),
 ):
-    """List all prices (sorted: priority DESC, model_pattern ASC)."""
+    """List all prices (sorted: priority DESC, model_pattern ASC, newest first, then by prompt size)."""
     result = await session.exec(
         select(ModelPrice).order_by(
             desc(ModelPrice.priority),
             asc(ModelPrice.model_pattern),
+            desc(ModelPrice.valid_from),
+            asc(ModelPrice.prompt_over_tokens),
         )
     )
     return [_price_to_dict(p) for p in result.all()]
@@ -108,6 +121,8 @@ async def create_price(
         output_per_mtok=payload.output_per_mtok,
         cache_read_per_mtok=payload.cache_read_per_mtok,
         cache_write_per_mtok=payload.cache_write_per_mtok,
+        cache_write_1h_per_mtok=payload.cache_write_1h_per_mtok,
+        prompt_over_tokens=payload.prompt_over_tokens,
         currency=payload.currency,
         valid_from=vf,
         priority=payload.priority,
@@ -169,7 +184,7 @@ async def recompute_costs(
     session: AsyncSession = Depends(get_session),
     current_user=Depends(require_role(Role.ADMIN)),
 ):
-    """Recompute cost_usd for all events (from from_ts if given) using the current price table.
+    """Recompute cost_usd and its split by kind for all events (from from_ts if given) using the current price table.
 
     Returns {"updated": N}, N = events whose cost changed. A model without a
     price loses the 0 USD of the old fallback and shows as unpriced.
@@ -194,8 +209,10 @@ async def update_price(
     if not price:
         raise HTTPException(status_code=404, detail="Price not found")
 
-    for field, value in payload.model_dump(exclude_none=True).items():
-        setattr(price, field, value)
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        # null means "not sent", except where null is a value of its own
+        if value is not None or field == "cache_write_1h_per_mtok":
+            setattr(price, field, value)
 
     session.add(price)
     await session.commit()

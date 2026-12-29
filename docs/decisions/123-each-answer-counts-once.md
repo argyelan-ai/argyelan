@@ -71,6 +71,7 @@ The key is a property of the transcript format, not a setting.
 - Cache writes are priced as 5-minute writes; 1-hour writes cost more
   (2x instead of 1.25x the input price) and are not told apart.
 - Haiku 5.5 is priced with its lower tier (prompts up to 100,000 tokens).
+- The two points above ended with [ADR-127](127-cost-split-by-kind.md) (2026-12-29).
 
 ## References
 

@@ -30,6 +30,7 @@ from app.models.usage_read import UsageRead
 from app.models.voice_live_call import VoiceLiveCall
 from app.routers import system
 from app.services import usage_overview
+from app.services.token_harvester import COST_COLUMNS
 from tests.conftest import test_engine
 from tests.test_usage_overview import _login_as
 
@@ -92,7 +93,9 @@ async def seed(now: datetime = NOW) -> None:
                 s.add(ModelUsageEvent(
                     harness="test", model=model, session_id="s", message_uuid=uuid.uuid4().hex, input_tokens=5,
                     output_tokens=tokens, cache_read_tokens=0, cache_write_tokens=0,
-                    cost_usd=None if usd is None else round(tokens * usd, 4), ts=at, source_file="f",
+                    cost_usd=None if usd is None else round(tokens * usd, 4),
+                    # All of it for the answer; Haiku's split is not known (booked before it was stored).
+                    **({} if usd is None or "haiku" in model else dict.fromkeys(COST_COLUMNS[1:], 0.0)), ts=at, source_file="f",
                     origin=origin, locality="local" if local else "cloud", box_host_id=box.id if local else None))
         for hour in range(0, 24 * 59, 7):
             at = (now - timedelta(hours=hour)).replace(minute=0, second=0, microsecond=0)
@@ -131,6 +134,9 @@ async def test_the_page_s_requests_get_the_recorded_answers(client, monkeypatch)
     boxes = next(s for s in on["sources"] if s["id"] == "boxes")
     assert boxes["local"]["list_usd"] > 0 and boxes["estimate"]["inferred_usd"] > 0
     assert boxes["estimate"]["unpriced_tokens"] > 0
+    parts = {m["model"]: m.get("parts") for m in on["models"]}
+    assert parts["claude-haiku-5-5"] is None and {p["kind"] for p in parts["claude-opus-5-6"]} == {"answer", "fresh"}
+    assert {p["list_usd"] for p in parts["new-model-without-price"]} == {None}
     week = member["weeks"][-1]
     assert home["usage_week"]["tokens"] == week["cloud"]["tokens"] + week["local"]["tokens"]
     assert member["scope"] == "argyelan" and member["paid_week_usd"] is None

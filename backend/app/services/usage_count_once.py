@@ -49,6 +49,7 @@ from app.services.token_harvester import (
     _compute_cost_usd,
     match_price,
     parse_transcript_line,
+    request_tokens,
 )
 from app.utils import ensure_aware, utcnow
 
@@ -81,6 +82,7 @@ class Row:
     cache_write_tokens: int
     cost_usd: float | None
     ts: datetime
+    cache_write_1h_tokens: int | None = None
 
     @property
     def in_scope(self) -> bool:
@@ -315,7 +317,8 @@ def weekly(plan: Plan, prices: list[ModelPrice], zone: tzinfo = timezone.utc) ->
             continue
         week.answers += 1
         week.usd_once += row.cost_usd or 0.0
-        price = match_price(row.model, row.ts, prices)
+        read = request_tokens(row.harness, row.input_tokens, row.cache_read_tokens, row.cache_write_tokens)
+        price = match_price(row.model, row.ts, prices, read)
         if price is not None:
             week.usd_priced += _compute_cost_usd(
                 price,
@@ -323,6 +326,7 @@ def weekly(plan: Plan, prices: list[ModelPrice], zone: tzinfo = timezone.utc) ->
                 row.output_tokens,
                 row.cache_read_tokens,
                 row.cache_write_tokens,
+                row.cache_write_1h_tokens,
             )
         elif row.cost_usd:
             week.usd_priced += row.cost_usd  # kept as is, see recompute_event_costs
