@@ -2932,7 +2932,7 @@
       "priority": "Priorität",
       "priorityAria": "Priorität (höher = spezifischer)",
       "cacheWrite1h": "Cache-W 1h $/Mtok",
-      "promptOverTokens": "Nur über (gelesene Tokens)",
+      "promptOverTokens": "Nur über … Tokens",
       "overTokens": "über {tokens} Tokens",
       "validFrom": "Gültig ab",
       "validFromAria": "Gültig ab (Datum)",

@@ -331,7 +331,7 @@ function AddPriceForm({
           />
         </div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         {(
           [
             ["input_per_mtok", "Input $/Mtok"],
@@ -368,8 +368,23 @@ function AddPriceForm({
             ariaLabel={t("cacheWrite1h")}
           />
         </div>
+        <div>
+          <label
+            className="text-xs font-medium block mb-1"
+            style={{ color: "var(--color-text-secondary)" }}
+          >
+            {t("promptOverTokens")}
+          </label>
+          <InputNumber
+            value={form.prompt_over_tokens}
+            onChange={(v) => update({ prompt_over_tokens: Math.max(0, Math.round(v)) })}
+            ariaLabel={t("promptOverTokens")}
+            step="1"
+            min={0}
+          />
+        </div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-2 gap-3">
         <div>
           <label
             className="text-xs font-medium block mb-1"
@@ -405,21 +420,6 @@ function AddPriceForm({
               color: "var(--color-text-primary)",
               minHeight: 44,
             }}
-          />
-        </div>
-        <div>
-          <label
-            className="text-xs font-medium block mb-1"
-            style={{ color: "var(--color-text-secondary)" }}
-          >
-            {t("promptOverTokens")}
-          </label>
-          <InputNumber
-            value={form.prompt_over_tokens}
-            onChange={(v) => update({ prompt_over_tokens: Math.max(0, Math.round(v)) })}
-            ariaLabel={t("promptOverTokens")}
-            step="1"
-            min={0}
           />
         </div>
       </div>
