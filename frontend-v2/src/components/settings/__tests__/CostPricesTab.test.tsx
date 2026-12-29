@@ -106,7 +106,7 @@ describe("CostPricesTab new price fields", () => {
     m.list.mockResolvedValue([basePrice({ cache_write_1h_per_mtok: 6 })]);
     renderTab();
     await openEdit();
-    const input = screen.getByRole("spinbutton", { name: "Cache-W 1h $/Mtok" });
+    const input = screen.getByRole("textbox", { name: "Cache-W 1h $/Mtok" });
     await userEvent.clear(input);
     await userEvent.click(screen.getByRole("button", { name: "Save price" }));
 
@@ -120,8 +120,8 @@ describe("CostPricesTab new price fields", () => {
     m.list.mockResolvedValue([basePrice({ cache_write_1h_per_mtok: null })]);
     renderTab();
     await openEdit();
-    const input = screen.getByRole("spinbutton", { name: "Cache-W 1h $/Mtok" });
-    expect(input).toHaveValue(null);
+    const input = screen.getByRole("textbox", { name: "Cache-W 1h $/Mtok" });
+    expect(input).toHaveValue("");
     await userEvent.type(input, "0");
     await userEvent.click(screen.getByRole("button", { name: "Save price" }));
 
@@ -152,7 +152,7 @@ describe("CostPricesTab new price fields", () => {
     renderTab();
     await openEdit();
     expect(screen.getByRole("button", { name: "Save price" }).closest("table")).toBeNull();
-    expect(screen.getByRole("spinbutton", { name: "Cache-W 1h $/Mtok" })).toHaveValue(6);
+    expect(screen.getByRole("textbox", { name: "Cache-W 1h $/Mtok" })).toHaveValue("6");
   });
 
   it("shows the 1 hour price beside the existing cache write price", async () => {
@@ -174,7 +174,7 @@ describe("CostPricesTab new price fields", () => {
 
   it.each([
     ["en", "over 100,000 tokens"],
-    ["de", "über 100.000 Tokens"], // lang-de-ok
+    ["de", /^über 100['’]000 Tokens$/], // lang-de-ok
   ])("shows the threshold beside the pattern in %s", async (locale, expected) => {
     renderTab(locale as "en" | "de");
     await screen.findByText(PATTERN);
@@ -190,23 +190,51 @@ describe("CostPricesTab new price fields", () => {
     await userEvent.click(screen.getByRole("button", { name: addLabel }));
 
     expect(screen.getByText(thresholdLabel)).toBeInTheDocument();
-    expect(screen.getByRole("spinbutton", { name: thresholdLabel })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: thresholdLabel })).toBeInTheDocument();
     expect(screen.getByText(oneHourLabel)).toBeInTheDocument();
-    expect(screen.getByRole("spinbutton", { name: oneHourLabel })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: oneHourLabel })).toBeInTheDocument();
   });
 
-  it("starts the threshold at 0 and refuses negatives", async () => {
-    m.list.mockResolvedValue([]);
+  it.each([
+    ["200,000", 200_000], ["200.000", 200_000], ["200’000", 200_000], ["200 000", 200_000], ["250000", 250_000], ["", 0],
+  ])("reads the size limit %j the way the table writes it", async (typed, sent) => {
     renderTab();
-    await userEvent.click(screen.getByRole("button", { name: "Add new price" }));
-    const threshold = screen.getByRole("spinbutton", { name: "Only above … tokens" });
-    expect(threshold).toHaveValue(0);
-
-    fireEvent.change(threshold, { target: { value: "-5" } });
-    expect(threshold).toHaveValue(0);
-
-    await userEvent.type(screen.getByRole("textbox", { name: "Model Pattern" }), "x*");
+    await openEdit();
+    fireEvent.change(screen.getByRole("textbox", { name: "Only above … tokens" }), { target: { value: typed } });
     await userEvent.click(screen.getByRole("button", { name: "Save price" }));
-    expect(m.create.mock.calls[0][0]).toMatchObject({ prompt_over_tokens: 0 });
+    expect(m.update.mock.calls[0][1].prompt_over_tokens).toBe(sent);
+  });
+
+  it.each([
+    ["Only above … tokens", "1.5"], ["Only above … tokens", "-5"], ["Only above … tokens", "20,0000"],
+    ["Cache-W 1h $/Mtok", "6e"], ["Cache-W 1h $/Mtok", "-1"], ["Input $/Mtok", "x"],
+  ])("does not save %s = %j and says why", async (name, typed) => {
+    renderTab();
+    await openEdit();
+    fireEvent.change(screen.getByRole("textbox", { name }), { target: { value: typed } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Enter numbers only.");
+    expect(screen.getByRole("button", { name: "Save price" })).toBeDisabled();
+  });
+
+  it("takes a price with a comma", async () => {
+    renderTab();
+    await openEdit();
+    fireEvent.change(screen.getByRole("textbox", { name: "Cache-W 1h $/Mtok" }), { target: { value: "0,2" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save price" }));
+    expect(m.update.mock.calls[0][1].cache_write_1h_per_mtok).toBe(0.2);
+  });
+
+  it("keeps what is typed while a second form opens, and says when the server refuses", async () => {
+    m.unmatched.mockResolvedValue([{ model: "new-model", event_count: 1, total_input_tokens: 1, total_output_tokens: 1 }]);
+    m.update.mockRejectedValue(new Error("422"));
+    renderTab();
+    await openEdit();
+    fireEvent.change(screen.getByRole("textbox", { name: "Input $/Mtok" }), { target: { value: "9" } });
+    await userEvent.click(await screen.findByRole("button", { name: /new-model/ }));
+    const [, edit] = screen.getAllByRole("textbox", { name: "Input $/Mtok" });
+    expect(edit).toHaveValue("9");
+    await userEvent.click(screen.getAllByRole("button", { name: "Save price" })[1]);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved.");
+    expect(edit).toHaveValue("9");
   });
 });

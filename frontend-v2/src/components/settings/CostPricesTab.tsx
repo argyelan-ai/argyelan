@@ -35,19 +35,16 @@ function InputNumber({
   onChange,
   ariaLabel,
   step = "0.01",
-  min,
 }: {
   value: number;
   onChange: (v: number) => void;
   ariaLabel: string;
   step?: string;
-  min?: number;
 }) {
   return (
     <input
       type="number"
       step={step}
-      min={min}
       value={value}
       onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
       aria-label={ariaLabel}
@@ -70,46 +67,57 @@ function InputNumber({
   );
 }
 
-function NullableInputNumber({
+/** A price as typed: "0.2" or "0,2"; empty is null, anything else NaN. */
+export function parsePrice(raw: string): number | null {
+  const text = raw.trim().replace(",", ".");
+  if (text === "") return null;
+  return /^(\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : NaN;
+}
+
+/** A number of tokens as typed, also grouped the way the table shows it (100,000 · 100.000 · 100’000); empty is 0, anything else NaN. */
+export function parseTokens(raw: string): number {
+  const text = raw.trim();
+  if (text === "") return 0;
+  return /^(\d+|\d{1,3}([.,'’\s]\d{3})+)$/.test(text) ? Number(text.replace(/\D/g, "")) : NaN;
+}
+
+/**
+ * A number typed as text. A browser's own number field hides what it cannot
+ * read (it reports "200.000" as 200 and "6e" as empty), so a wrong price would
+ * be saved without a word. Here it becomes NaN, and the form does not save.
+ */
+function TypedNumber<T extends number | null>({
   value,
+  parse,
   onChange,
   ariaLabel,
-  step = "0.001",
 }: {
-  value: number | null;
-  onChange: (v: number | null) => void;
+  value: T;
+  parse: (raw: string) => T;
+  onChange: (v: T) => void;
   ariaLabel: string;
-  step?: string;
 }) {
+  const [text, setText] = useState(value === null ? "" : String(value));
+  const invalid = Number.isNaN(value);
   return (
     <input
-      type="number"
-      step={step}
-      value={value ?? ""}
+      type="text"
+      inputMode="decimal"
+      value={text}
       onChange={(e) => {
-        const raw = e.target.value;
-        if (raw === "") {
-          onChange(null);
-          return;
-        }
-        const parsed = parseFloat(raw);
-        onChange(Number.isNaN(parsed) ? null : parsed);
+        setText(e.target.value);
+        onChange(parse(e.target.value));
       }}
       aria-label={ariaLabel}
+      aria-invalid={invalid}
       className={inputBaseClasses}
       style={{
         backgroundColor: C.bgDeep,
         borderWidth: 1,
         borderStyle: "solid",
-        borderColor: "var(--color-border)",
+        borderColor: invalid ? C.error : "var(--color-border)",
         color: "var(--color-text-primary)",
         minHeight: 44,
-      }}
-      onFocus={(e) => {
-        e.currentTarget.style.borderColor = C.borderAccent;
-      }}
-      onBlur={(e) => {
-        e.currentTarget.style.borderColor = "var(--color-border)";
       }}
     />
   );
@@ -180,7 +188,7 @@ function PriceRow({
           </span>
           {threshold > 0 && (
             <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-              {t("overTokens", { tokens: new Intl.NumberFormat(locale).format(threshold) })}
+              {t("overTokens", { tokens: threshold.toLocaleString(locale === "de" ? "de-CH" : "en-GB") })}
             </span>
           )}
         </div>
@@ -278,14 +286,22 @@ function AddPriceForm({
   onSave,
   onCancel,
   isLoading,
+  failed,
 }: {
   initial?: Partial<ModelPriceCreate>;
   onSave: (data: ModelPriceCreate) => void;
   onCancel: () => void;
   isLoading: boolean;
+  failed: boolean;
 }) {
   const t = useTranslations("settings.costs");
   const [form, setForm] = useState<ModelPriceCreate>({ ...EMPTY_FORM, ...initial });
+
+  const invalid = [
+    form.input_per_mtok, form.output_per_mtok, form.cache_read_per_mtok, form.cache_write_per_mtok,
+    form.cache_write_1h_per_mtok, form.prompt_over_tokens,
+  ].some(Number.isNaN);
+  const problem = invalid ? t("invalidNumber") : failed ? t("saveFailed") : null;
 
   const update = (patch: Partial<ModelPriceCreate>) =>
     setForm((prev) => ({ ...prev, ...patch }));
@@ -347,11 +363,11 @@ function AddPriceForm({
             >
               {label}
             </label>
-            <InputNumber
+            <TypedNumber<number>
               value={form[field]}
+              parse={(raw) => parsePrice(raw) ?? 0}
               onChange={(v) => update({ [field]: v })}
               ariaLabel={label}
-              step="0.001"
             />
           </div>
         ))}
@@ -362,8 +378,9 @@ function AddPriceForm({
           >
             {t("cacheWrite1h")}
           </label>
-          <NullableInputNumber
+          <TypedNumber<number | null>
             value={form.cache_write_1h_per_mtok}
+            parse={parsePrice}
             onChange={(v) => update({ cache_write_1h_per_mtok: v })}
             ariaLabel={t("cacheWrite1h")}
           />
@@ -375,12 +392,11 @@ function AddPriceForm({
           >
             {t("promptOverTokens")}
           </label>
-          <InputNumber
+          <TypedNumber<number>
             value={form.prompt_over_tokens}
-            onChange={(v) => update({ prompt_over_tokens: Math.max(0, Math.round(v)) })}
+            parse={parseTokens}
+            onChange={(v) => update({ prompt_over_tokens: v })}
             ariaLabel={t("promptOverTokens")}
-            step="1"
-            min={0}
           />
         </div>
       </div>
@@ -426,7 +442,7 @@ function AddPriceForm({
       <div className="flex items-center gap-2 pt-1">
         <button
           onClick={() => onSave(form)}
-          disabled={!form.model_pattern || isLoading}
+          disabled={!form.model_pattern || invalid || isLoading}
           aria-label={t("saveAria")}
           className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-[var(--color-on-accent)] cursor-pointer transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed"
           style={{
@@ -449,6 +465,7 @@ function AddPriceForm({
         >
           <X size={14} /> {t("cancel")}
         </button>
+        {problem && <p role="alert" className="text-sm" style={{ color: C.error }}>{problem}</p>}
       </div>
     </div>
   );
@@ -547,7 +564,10 @@ export function CostPricesTab() {
           </div>
           {!(editing && !showAddForm) && (
           <button
-            onClick={() => setShowAddForm(!showAddForm)}
+            onClick={() => {
+              createMutation.reset();
+              setShowAddForm(!showAddForm);
+            }}
             aria-label={showAddForm ? t("closeFormAria") : t("addAria")}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all duration-200"
             style={{
@@ -572,12 +592,13 @@ export function CostPricesTab() {
               onSave={(data) => createMutation.mutate(data)}
               onCancel={() => setShowAddForm(false)}
               isLoading={createMutation.isPending}
+              failed={createMutation.isError}
             />
           </div>
         )}
 
         {/* Edit form: above the table, which scrolls sideways and would cut it off */}
-        {editing && !showAddForm && (
+        {editing && (
           <div
             key={editing.id}
             ref={showOnce}
@@ -589,6 +610,7 @@ export function CostPricesTab() {
               onSave={(data) => updateMutation.mutate({ id: editing.id, data })}
               onCancel={() => setEditingId(null)}
               isLoading={updateMutation.isPending}
+              failed={updateMutation.isError}
             />
           </div>
         )}
@@ -648,7 +670,7 @@ export function CostPricesTab() {
                     key={price.id}
                     price={price}
                     onEdit={() => {
-                      setShowAddForm(false);
+                      updateMutation.reset();
                       setEditingId(price.id);
                     }}
                     onDelete={() => handleDelete(price)}

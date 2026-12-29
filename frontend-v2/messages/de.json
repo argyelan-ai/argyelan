@@ -2939,6 +2939,8 @@
       "validFrom": "Gültig ab",
       "validFromAria": "Gültig ab (Datum)",
       "saveAria": "Preis speichern",
+      "invalidNumber": "Bitte nur Zahlen eingeben.",
+      "saveFailed": "Nicht gespeichert. Bitte nochmals versuchen.",
       "save": "Speichern",
       "unmatchedTitle": "Erkannte Modelle ohne Preis",
       "unmatchedHint": "Diese Modelle haben Events, aber keinen passenden Preiseintrag — Kosten werden als NULL berechnet.",

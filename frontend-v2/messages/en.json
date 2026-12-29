@@ -2939,6 +2939,8 @@
       "validFrom": "Valid From",
       "validFromAria": "Valid from (date)",
       "saveAria": "Save price",
+      "invalidNumber": "Enter numbers only.",
+      "saveFailed": "Not saved. Please try again.",
       "save": "Save",
       "unmatchedTitle": "Detected Models Without a Price",
       "unmatchedHint": "These models have events but no matching price entry, so costs are calculated as NULL.",
