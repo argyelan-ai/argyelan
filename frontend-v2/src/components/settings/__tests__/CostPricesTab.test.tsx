@@ -148,6 +148,13 @@ describe("CostPricesTab new price fields", () => {
     expect(data.prompt_over_tokens).toBe(0);
   });
 
+  it("opens the form outside the table, which scrolls sideways and would cut it off", async () => {
+    renderTab();
+    await openEdit();
+    expect(screen.getByRole("button", { name: "Save price" }).closest("table")).toBeNull();
+    expect(screen.getByRole("spinbutton", { name: "Cache-W 1h $/Mtok" })).toHaveValue(6);
+  });
+
   it("shows the 1 hour price beside the existing cache write price", async () => {
     renderTab();
     await screen.findByText(PATTERN);

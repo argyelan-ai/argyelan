@@ -454,6 +454,9 @@ function AddPriceForm({
   );
 }
 
+/** Outside the component: the same function on every render, so it runs only when the form appears. */
+const showOnce = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
+
 // ── Main component ────────────────────────────────────────────────────────
 
 export function CostPricesTab() {
@@ -472,6 +475,8 @@ export function CostPricesTab() {
     queryKey: ["model-prices"],
     queryFn: api.modelPrices.list,
   });
+
+  const editing = prices?.find((p) => p.id === editingId);
 
   const { data: unmatched } = useQuery({
     queryKey: ["model-prices-unmatched"],
@@ -569,6 +574,23 @@ export function CostPricesTab() {
           </div>
         )}
 
+        {/* Edit form: above the table, which scrolls sideways and would cut it off */}
+        {editing && !showAddForm && (
+          <div
+            key={editing.id}
+            ref={showOnce}
+            className="p-4 border-b"
+            style={{ borderColor: C.borderSubtle }}
+          >
+            <AddPriceForm
+              initial={editing}
+              onSave={(data) => updateMutation.mutate({ id: editing.id, data })}
+              onCancel={() => setEditingId(null)}
+              isLoading={updateMutation.isPending}
+            />
+          </div>
+        )}
+
         {/* Table — horizontal scrollbar on mobile */}
         {loadingPrices ? (
           <div className="flex items-center justify-center py-10">
@@ -619,27 +641,17 @@ export function CostPricesTab() {
                 </tr>
               </thead>
               <tbody>
-                {prices!.map((price) =>
-                  editingId === price.id ? (
-                    <tr key={price.id} style={{ borderBottom: `1px solid ${C.borderSubtle}` }}>
-                      <td colSpan={10} className="p-3">
-                        <AddPriceForm
-                          initial={price}
-                          onSave={(data) => updateMutation.mutate({ id: price.id, data })}
-                          onCancel={() => setEditingId(null)}
-                          isLoading={updateMutation.isPending}
-                        />
-                      </td>
-                    </tr>
-                  ) : (
-                    <PriceRow
-                      key={price.id}
-                      price={price}
-                      onEdit={() => setEditingId(price.id)}
-                      onDelete={() => handleDelete(price)}
-                    />
-                  )
-                )}
+                {prices!.map((price) => (
+                  <PriceRow
+                    key={price.id}
+                    price={price}
+                    onEdit={() => {
+                      setShowAddForm(false);
+                      setEditingId(price.id);
+                    }}
+                    onDelete={() => handleDelete(price)}
+                  />
+                ))}
               </tbody>
             </table>
           </div>
