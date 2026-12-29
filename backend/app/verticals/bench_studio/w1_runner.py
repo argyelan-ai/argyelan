@@ -366,16 +366,18 @@ async def _record_usage(factory, pc: dict, entry_id: uuid.UUID, challenge_id: uu
         return
     try:
         from app.models.model_usage import ModelUsageEvent
+        from app.services.token_harvester import cost_columns
 
         cache = int(metrics.get("tokens_cache_read") or 0)
         uncached_in = max(int(tokens_in or 0) - cache, 0)
         out = int(tokens_out or 0)
         price = pc.get("price") or {}
-        cost = None
+        paid = None
         if (pc.get("money") or {}).get("cost_kind") == "api_price" and price:
-            cost = round((uncached_in * price.get("input_per_mtok", 0)
-                          + cache * price.get("input_per_mtok", 0)
-                          + out * price.get("output_per_mtok", 0)) / 1e6, 6)
+            # The plan quotes no cache price: what was read counts in full.
+            paid = {"input_per_mtok": price.get("input_per_mtok", 0), "output_per_mtok": price.get("output_per_mtok", 0),
+                    "cache_read_per_mtok": price.get("input_per_mtok", 0), "cache_write_per_mtok": 0}
+        cost = cost_columns(paid, uncached_in, out, cache, 0)
         provider = "local" if pc.get("locality") == "local" else (pc.get("provider") or "api")
         model = metrics.get("model") or pc.get("served_model_id") or "unknown"
         async with _session(factory) as s:
@@ -389,7 +391,7 @@ async def _record_usage(factory, pc: dict, entry_id: uuid.UUID, challenge_id: uu
                 session_id=f"bench-{challenge_id}",
                 message_uuid=f"vanilla:{challenge_id}:{entry_id}:{uuid.uuid4().hex[:8]}",
                 input_tokens=uncached_in, output_tokens=out, cache_read_tokens=cache, cache_write_tokens=0,
-                cost_usd=cost, ts=c.now_utc(), source_file=f"bench-entry:{entry_id}", origin="service",
+                **cost, ts=c.now_utc(), source_file=f"bench-entry:{entry_id}", origin="service",
             ))
             await s.commit()
     except Exception:  # noqa: BLE001 — usage tracking must never fail the bench run

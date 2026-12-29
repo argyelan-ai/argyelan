@@ -59,6 +59,15 @@ booking (engine or slot runtime); box amounts before it are estimated, and
 nothing is promised for the days after it (the page says "model known
 since", never "measured"). Null = no such day yet.
 
+``models[].parts``: what a model's ``list_usd`` is made of, one entry per kind
+of token that occurred (``PART_KINDS``; writes to the cache have two prices).
+The kinds are read from the split stored on each row (ADR-127,
+token_harvester.cost_columns) and, for a box, from its three fields; nothing is
+priced here. They add up to ``list_usd`` exactly: what rounding leaves over goes to the
+largest. ``usd_per_million`` only when every row paid the same rate, never an
+average. ``parts`` is left out when the split of one priced row is not known,
+or a box never had a cache counter.
+
 No path is ever shown as a model name: the answer keeps the last part of a
 name that looks like a path (``/…``, ``~…``, ``.…``, ``C:\…``, or more than
 one ``/``), for box hours and chat rows alike.
@@ -132,6 +141,11 @@ BOX_MODEL = "unknown"
 
 _SIDES = ("cloud", "local")
 
+#: The kinds of tokens a provider prices apart (``PartKind`` in insights.ts).
+PART_KINDS = ("answer", "fresh", "cache_read", "cache_write_1h", "cache_write_5m")
+#: Two rates (USD per token) closer than this are one: 0.000001 USD per million.
+_SAME_RATE = 1e-12
+
 
 def _slice() -> dict[str, Any]:
     return {"tokens": 0, "list_usd": None}
@@ -153,6 +167,46 @@ def _rounded(pair: dict) -> dict:
             for side, s in pair.items()}
 
 
+@dataclass
+class _Kind:
+    """One kind of token of a model (or of a group of its rows)."""
+    tokens: int
+    usd: float | None        # None: none of it has a price
+    low: float | None = None   # lowest and highest rate paid, USD per token
+    high: float | None = None
+    unpriced: bool = False   # some of it has no price
+
+    def add(self, other: _Kind) -> None:
+        self.tokens += other.tokens
+        if other.usd is not None:
+            self.usd = (self.usd or 0.0) + other.usd
+        self.low = min((v for v in (self.low, other.low) if v is not None), default=None)
+        self.high = max((v for v in (self.high, other.high) if v is not None), default=None)
+        self.unpriced = self.unpriced or other.unpriced
+
+    @property
+    def usd_per_million(self) -> float | None:
+        """The one rate all of it was paid at; None: no price or more than one."""
+        if self.unpriced or self.low is None or self.high is None:
+            return None
+        if self.high - self.low > max(_SAME_RATE, 1e-6 * self.high):
+            return None
+        return round(max(0.0, self.high) * 1_000_000, 6)
+
+
+def _parts(kinds: dict[str, _Kind], list_usd: float | None) -> list[dict[str, Any]]:
+    """The parts of the answer; their money adds up to the rounded
+    ``list_usd`` to the last digit (counted in millionths of a dollar)."""
+    kinds = {kind: kinds[kind] for kind in PART_KINDS if kind in kinds and kinds[kind].tokens > 0}
+    # The hair above keeps 1.30 at 1.30 when the sum came out as 1.2999999999.
+    micros = {kind: int(max(0.0, k.usd) * 1_000_000 + 1e-3) for kind, k in kinds.items() if k.usd is not None}
+    if micros and list_usd is not None:
+        micros[max(micros, key=micros.__getitem__)] += round(list_usd * 1_000_000) - sum(micros.values())
+    return [{"kind": kind, "tokens": k.tokens, "usd_per_million": k.usd_per_million,
+             "list_usd": micros[kind] / 1_000_000 if kind in micros else None}
+            for kind, k in kinds.items()]
+
+
 def _as_dt(value) -> datetime | None:
     if value is None:
         return None
@@ -170,6 +224,44 @@ def _first_full_day(at: datetime, tzinfo) -> date:
 # ── rows ──────────────────────────────────────────────────────────────────
 
 
+def _kind_columns() -> list:
+    """Per kind of token: its tokens, its money, the lowest and the highest rate."""
+    e = ModelUsageEvent
+    one_hour = func.coalesce(e.cache_write_1h_tokens, 0)
+    kinds = {
+        "answer": (e.output_tokens, e.cost_usd - e.cost_fresh_usd - e.cost_cache_read_usd
+                   - e.cost_cache_write_5m_usd - e.cost_cache_write_1h_usd),
+        "fresh": (e.input_tokens, e.cost_fresh_usd),
+        "cache_read": (e.cache_read_tokens, e.cost_cache_read_usd),
+        "cache_write_1h": (one_hour, e.cost_cache_write_1h_usd),
+        "cache_write_5m": (e.cache_write_tokens - one_hour, e.cost_cache_write_5m_usd),
+    }
+    columns = []
+    for kind, (tokens, usd) in kinds.items():
+        rate = case((tokens > 0, usd / tokens))
+        columns += [func.sum(tokens).label(f"{kind}_tokens"), func.sum(usd).label(f"{kind}_usd"),
+                    func.min(rate).label(f"{kind}_low"), func.max(rate).label(f"{kind}_high")]
+    return columns
+
+
+def _row_kinds(r, usd: float | None) -> dict[str, _Kind] | None:
+    """The kinds of one group of rows; None: the split of a priced row is not known."""
+    if usd is not None and r.priced > r.split:
+        return None
+    kinds = {}
+    for kind in PART_KINDS:
+        tokens = int(getattr(r, f"{kind}_tokens") or 0)
+        if tokens <= 0:
+            continue
+        money = getattr(r, f"{kind}_usd")
+        if usd is None or money is None:
+            kinds[kind] = _Kind(tokens, None, unpriced=True)
+        else:
+            kinds[kind] = _Kind(tokens, float(money), getattr(r, f"{kind}_low"), getattr(r, f"{kind}_high"),
+                                unpriced=r.n > r.priced)
+    return kinds
+
+
 async def _rows(session: AsyncSession, start: datetime, now: datetime):
     """Rows from ``start`` up to ``now`` per UTC hour × origin × locality ×
     model × box. A row dated after ``now`` is in no day and no week."""
@@ -183,12 +275,15 @@ async def _rows(session: AsyncSession, start: datetime, now: datetime):
                 ModelUsageEvent.model,
                 ModelUsageEvent.box_host_id,
                 func.sum(ModelUsageEvent.output_tokens).label("out"),
-                func.sum(ModelUsageEvent.input_tokens + ModelUsageEvent.cache_write_tokens).label("fresh"),
+                func.sum(ModelUsageEvent.input_tokens + ModelUsageEvent.cache_write_tokens).label("uncached"),
                 func.sum(ModelUsageEvent.cache_read_tokens).label("cached"),
                 func.sum(ModelUsageEvent.cost_usd).label("cost"),
                 func.count(ModelUsageEvent.cost_usd).label("priced"),
                 func.count(case((ModelUsageEvent.cost_usd > 0, 1))).label("priced_above_0"),
+                func.count(ModelUsageEvent.cost_fresh_usd).label("split"),
+                func.count().label("n"),
                 func.max(ModelUsageEvent.ts).label("last_ts"),
+                *_kind_columns(),
             )
             .where(ModelUsageEvent.ts >= start, ModelUsageEvent.ts <= now)
             .group_by(hour, ModelUsageEvent.origin, ModelUsageEvent.locality, ModelUsageEvent.model,
@@ -235,6 +330,7 @@ class BoxPart:
     usd: float | None    # list price of the three fields; None = no model, no price or no cache share known
     inferred: bool       # model taken from the chats nearby
     cache_guessed: bool  # the hour had no cache counter: a week's ratio was used
+    kinds: dict[str, _Kind] | None  # None: no cache share known, so no split either
 
 
 def _list_price(model: str | None, at: datetime, prices) -> dict | None:
@@ -354,7 +450,7 @@ async def _box_parts(session: AsyncSession, rows, start: datetime, now: datetime
             t = taken.setdefault((r.box_host_id, _hour_at(r.hour)), {}).setdefault(
                 model_key(r.model) if r.model else None, [0, 0, 0])
             cached = int(r.cached or 0)
-            t[0] += int(r.fresh or 0) + cached
+            t[0] += int(r.uncached or 0) + cached
             t[1] += cached
             t[2] += int(r.out or 0)
 
@@ -406,8 +502,16 @@ async def _box_parts(session: AsyncSession, rows, start: datetime, now: datetime
                 usd = None if price is None else (
                     (prompt - cached) * price["input_per_mtok"] + cached * price["cache_read_per_mtok"]
                     + written * price["output_per_mtok"]) / 1_000_000
+                kinds = None if no_cache else {
+                    kind: _Kind(n_tokens, None, unpriced=True) if price is None else _Kind(
+                        n_tokens, n_tokens * price[field] / 1_000_000, price[field] / 1_000_000, price[field] / 1_000_000)
+                    for kind, n_tokens, field in (("answer", written, "output_per_mtok"),
+                                                  ("fresh", prompt - cached, "input_per_mtok"),
+                                                  ("cache_read", cached, "cache_read_per_mtok"))
+                    if n_tokens
+                }
                 out.append(BoxPart(hour=h, model=model, tokens=written, prompt=prompt, usd=usd,
-                                   inferred=bool(model) and not measured, cache_guessed=guessed))
+                                   inferred=bool(model) and not measured, cache_guessed=guessed, kinds=kinds))
     return out
 
 
@@ -565,11 +669,12 @@ async def compute_overview(
     week_pairs = {m: _pair() for m in mondays}
     sources = {sid: _pair() for sid in SOURCES[scope]}
     models: dict[tuple[str, str], dict] = {}
+    model_kinds: dict[tuple[str, str], dict[str, _Kind] | None] = {}  # None: a split is missing
     spelling: dict[str, dict[str, int]] = {}  # model key → spelling → tokens
     bench: dict | None = None
 
     def book(day: date, side: str, tokens: int, usd: float | None, source: str, raw_model: str,
-             last: datetime | None = None) -> None:
+             kinds: dict[str, _Kind] | None, last: datetime | None = None) -> None:
         nonlocal bench
         model = shown_model(raw_model)
         _put(day_pairs.setdefault(day, _pair())[side], tokens, usd)
@@ -580,6 +685,12 @@ async def compute_overview(
             _put(sources[source][side], tokens, usd)
             key = model_key(model)
             _put(models.setdefault((key, side), _slice()), tokens, usd)
+            known = model_kinds.setdefault((key, side), {})
+            if kinds is None:
+                model_kinds[(key, side)] = None
+            elif known is not None:
+                for kind, k in kinds.items():
+                    known.setdefault(kind, _Kind(0, None)).add(k)
             spelled = spelling.setdefault(key, {})
             spelled[model] = spelled.get(model, 0) + tokens
             if source == "services":
@@ -608,13 +719,13 @@ async def compute_overview(
         # A stored 0 for a local model is "no list price known", not a price.
         usd = float(r.cost or 0.0) if int((r.priced_above_0 if local else r.priced) or 0) > 0 else None
         book(day, "local" if local else "cloud", int(r.out or 0), usd,
-             SOURCE_OF_ORIGIN.get(origin, "chats"), r.model, _as_dt(r.last_ts))
+             SOURCE_OF_ORIGIN.get(origin, "chats"), r.model, _row_kinds(r, usd), _as_dt(r.last_ts))
 
     estimate = {"inferred_usd": 0.0, "cache_guessed_usd": 0.0, "unpriced_tokens": 0}
     if machine:
         for part in await _box_parts(session, rows, start, now):
             day = part.hour.astimezone(tzinfo).date()
-            book(day, "local", part.tokens, part.usd, "boxes", part.model or BOX_MODEL)
+            book(day, "local", part.tokens, part.usd, "boxes", part.model or BOX_MODEL, part.kinds)
             if monday <= day <= today:
                 if part.usd is None:
                     estimate["unpriced_tokens"] += part.prompt + part.tokens
@@ -663,8 +774,11 @@ async def compute_overview(
     model_list = []
     for (key, side), m in models.items():
         model = spelled(key)
+        list_usd = round(m["list_usd"], 6) if m["list_usd"] is not None else None
+        kinds = model_kinds[(key, side)]
         model_list.append({"model": model, "name": names.get(model), "where": side, "tokens": m["tokens"],
-                           "list_usd": round(m["list_usd"], 6) if m["list_usd"] is not None else None})
+                           "list_usd": list_usd,
+                           **({"parts": _parts(kinds, list_usd)} if kinds is not None else {})})
     model_list.sort(key=lambda m: (-m["tokens"], m["model"], m["where"]))
 
     return {

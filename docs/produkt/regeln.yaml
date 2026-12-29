@@ -580,6 +580,21 @@ rules:
     status: active
     checked: 2026-12-28
 
+  - id: R-cost-and-split-together
+    says: "Every place that writes cost_usd of a usage row writes its split by kind of token (cost_fresh_usd, cost_cache_read_usd, cost_cache_write_5m_usd, cost_cache_write_1h_usd) with it, through token_harvester.cost_columns; the written answer is cost_usd minus the four. Without a price all are NULL. Filling in the split of older rows never changes cost_usd and leaves a row alone whose kinds do not add up to it. models[].parts of the Insights overview adds up to list_usd, shows a price only when all rows paid the same, and is left out when the split of a priced row is not known."
+    source: "docs/decisions/127-cost-split-by-kind.md"
+    owner: backend/app/services/token_harvester.py
+    applies_to: ["backend/app/services/token_harvester.py", "backend/app/services/usage_cost_parts.py", "backend/app/services/usage_overview.py", "backend/app/services/usage_count_once.py", "backend/app/verticals/bench_studio/orchestrator.py", "backend/app/verticals/bench_studio/w1_runner.py", "backend/app/models/model_usage.py"]
+    enforced_by:
+      - {test: "backend/tests/test_cost_by_kind.py::test_no_place_in_the_code_writes_a_cost_without_its_split"}
+      - {test: "backend/tests/test_cost_by_kind.py::test_filling_in_the_split_never_changes_a_cost"}
+      - {test: "backend/tests/test_cost_by_kind.py::test_the_parts_add_up_for_every_model_and_week"}
+      - {test: "backend/tests/test_cost_by_kind.py::test_a_price_change_in_the_week_shows_no_price_but_the_right_sum"}
+      - {test: "backend/tests/test_cost_by_kind.py::test_the_cleanup_copies_the_new_columns"}
+      - {test: "backend/tests/test_cost_by_kind_postgres.py::test_migration_0254_there_back_and_there_again"}
+    status: active
+    checked: 2026-12-29
+
   - id: R-chat-never-works-own-run
     says: "A call from an agent's chat session (X-MC-Session-Role: chat) never writes the run state of a task a run of that agent holds (assigned and live, or delivered; for a reviewer the review_handoff card in review, without a time limit) or let go of within 30 minutes: run-state comments, status, deliverables, checklist, recover, a blocking ask, and question/help/delegate (they set the run's task to blocked) and review verdicts (mc review / mc review-note) are refused with 409; reading, a plain question, mc msg and a reply (message comment) stay open (the reply not on the card the agent's review run works), and so do tasks no run holds. The reply goes by task id (mc comment message … --task-id <id>; the chat has no task env): the board-agnostic comment route takes a chat reply with tasks:write, everything else there stays tasks:manage. The context block and the chat's comment wake-up name that reply, and the block names per review card who decides it (the operator with its two buttons, the agent's own review run, or a reviewer agent's run). A chat reply or chat mc msg never ACKs a delivered task; the reply is stored as chat_reply, the chat's thread messages (mc msg, a plain mc ask) carry Message.from_chat, and no watchdog counts either as the run's sign of life (silent card, silent mailbox, stale check, stuck check). Every other reader of a card's activity or the run's latest word skips chat_reply through the one list comment_types.NOT_ACTIVITY_COMMENT_TYPES (activity_comment_filter()): the task list's last activity, the daily digest's stale cards, the reviewer/Lead-reacted checks, the builder a rework goes back to, failure reasons and agent metrics; the UI labels it Chat reply / Chat-Antwort in the timeline and the comments tab. One timeline row per task and action per 10 minutes. The omp chat turn is told what the run is doing instead, on the operator's clock, in plain status words, as a snapshot (as of HH:MM)."
     source: "docs/specs/chat-over-acp.md (The chat never works its agent's own task)"

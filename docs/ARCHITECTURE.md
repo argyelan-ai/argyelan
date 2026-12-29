@@ -1681,6 +1681,12 @@ All ADRs in `docs/decisions/`:
 
 ## Change history (high-level)
 
+- **2026-12-29** — **Every answer stores what it cost by kind of token (ADR-127).** `model_usage_events`
+  gets `cache_write_1h_tokens` and four cost columns (migration 0254), written with `cost_usd` by one
+  function (`token_harvester.cost_columns`); `model_prices` gets a price for 1-hour cache writes and one for
+  long prompts (`prompt_over_tokens`). `services/usage_cost_parts.py` fills in older rows piece by piece
+  without changing an amount. The overview's `models[].parts` adds up to `list_usd`. Rule
+  `R-cost-and-split-together`.
 - **2026-12-28** — **The Insights page reads one answer (ADR-126).** `GET /api/v1/intelligence/overview`
   (`services/usage_overview.py`): days, weeks, sources, services, models in written tokens, list price
   `null` without a price, paid money apart; `machine` scope only for an admin with the usage-scope switch

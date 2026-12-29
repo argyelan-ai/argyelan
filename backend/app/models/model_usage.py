@@ -61,6 +61,10 @@ class ModelUsageEvent(SQLModel, table=True):
     output_tokens: int = Field(default=0)
     cache_read_tokens: int = Field(default=0)   # cache_read_input_tokens
     cache_write_tokens: int = Field(default=0)  # cache_creation_input_tokens (5m+1h)
+    # Of cache_write_tokens (the sum), the part kept for one hour; never more
+    # than the sum. NULL: the source did not say (rows before 0254, every
+    # source but Claude Code); 0: known to be none.
+    cache_write_1h_tokens: int | None = Field(default=None, nullable=True)
 
     # The answer this row books: ``<message.id>|<requestId>`` of the Claude Code
     # transcript line (``<message.id>`` alone when the provider sends no
@@ -72,6 +76,13 @@ class ModelUsageEvent(SQLModel, table=True):
 
     # Computed cost (from model_prices at insert time)
     cost_usd: float | None = Field(default=None, nullable=True)
+    # cost_usd by kind of token (ADR-127), always written together with it
+    # (token_harvester.cost_columns). The written answer is cost_usd minus
+    # these four, so the kinds always add up. All NULL: the split is unknown.
+    cost_fresh_usd: float | None = Field(default=None, nullable=True)
+    cost_cache_read_usd: float | None = Field(default=None, nullable=True)
+    cost_cache_write_5m_usd: float | None = Field(default=None, nullable=True)
+    cost_cache_write_1h_usd: float | None = Field(default=None, nullable=True)
 
     # Timestamps
     ts: datetime = Field(
@@ -131,6 +142,12 @@ class ModelPrice(SQLModel, table=True):
     output_per_mtok: float = Field(default=0.0)  # USD / 1M output tokens
     cache_read_per_mtok: float = Field(default=0.0)   # approx. 0.1x input
     cache_write_per_mtok: float = Field(default=0.0)  # approx. 1.25x input
+    # Cache writes kept for one hour (2x input at Anthropic); NULL: the same
+    # price as cache_write_per_mtok.
+    cache_write_1h_per_mtok: float | None = Field(default=None, nullable=True)
+    # The row holds for requests that read more than this many tokens (fresh +
+    # cache read + cache write); 0: for every request.
+    prompt_over_tokens: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
 
     currency: str = Field(default="USD")
     valid_from: datetime = Field(
@@ -189,7 +206,12 @@ class ModelUsageRemoved(SQLModel, table=True):
     output_tokens: int = Field(default=0)
     cache_read_tokens: int = Field(default=0)
     cache_write_tokens: int = Field(default=0)
+    cache_write_1h_tokens: int | None = Field(default=None, nullable=True)
     cost_usd: float | None = Field(default=None, nullable=True)
+    cost_fresh_usd: float | None = Field(default=None, nullable=True)
+    cost_cache_read_usd: float | None = Field(default=None, nullable=True)
+    cost_cache_write_5m_usd: float | None = Field(default=None, nullable=True)
+    cost_cache_write_1h_usd: float | None = Field(default=None, nullable=True)
     ts: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
     harvested_at: datetime | None = Field(
         default=None, sa_column=Column(DateTime(timezone=True), nullable=True)

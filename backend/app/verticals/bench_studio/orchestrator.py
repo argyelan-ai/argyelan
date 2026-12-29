@@ -446,7 +446,7 @@ async def _record_spark_usage_event(session: AsyncSession, entry: BenchEntry, me
         return  # vLLM response had no usage block — nothing to record
     try:
         from app.models.model_usage import ModelPrice, ModelUsageEvent
-        from app.services.token_harvester import _compute_cost_usd, match_price
+        from app.services.token_harvester import cost_columns, match_price, request_tokens
 
         model = metrics.get("model") or entry.spark_model or "unknown"
         cache_read_tokens = int(metrics.get("cache_read_tokens") or 0)
@@ -455,12 +455,8 @@ async def _record_spark_usage_event(session: AsyncSession, entry: BenchEntry, me
         ts = datetime.now(timezone.utc)
 
         prices = (await session.exec(select(ModelPrice))).all()
-        price_info = match_price(model, ts, prices)
-        cost_usd = (
-            _compute_cost_usd(price_info, input_tokens, output_tokens, cache_read_tokens, 0)
-            if price_info is not None
-            else None
-        )
+        read = request_tokens("vanilla", input_tokens, cache_read_tokens, 0)
+        cost = cost_columns(match_price(model, ts, prices, read), input_tokens, output_tokens, cache_read_tokens, 0)
 
         from app.services import usage_scope
 
@@ -477,7 +473,7 @@ async def _record_spark_usage_event(session: AsyncSession, entry: BenchEntry, me
             output_tokens=output_tokens,
             cache_read_tokens=cache_read_tokens,
             cache_write_tokens=0,
-            cost_usd=cost_usd,
+            **cost,
             ts=ts,
             source_file=f"bench-entry:{entry.id}",
             origin="service",
