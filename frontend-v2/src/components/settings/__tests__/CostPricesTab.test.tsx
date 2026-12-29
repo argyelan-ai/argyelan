@@ -57,7 +57,7 @@ function renderTab(locale: "en" | "de" = "en") {
     <NextIntlClientProvider
       locale={locale}
       messages={locale === "de" ? de : en}
-      timeZone="Europe/Zurich"
+      timeZone="Europe/Berlin"
     >
       <QueryClientProvider client={qc}>
         <CostPricesTab />
@@ -158,7 +158,7 @@ describe("CostPricesTab new price fields", () => {
   });
 
   it("shows null as the note column's dash", async () => {
-    m.list.mockResolvedValue([basePrice({ cache_write_1h_per_mtok: null })]);
+    m.list.mockResolvedValue([basePrice({ cache_write_1h_per_mtok: null, note: "has a note" })]);
     renderTab();
     await screen.findByText(PATTERN);
     const row = screen.getByText(PATTERN).closest("tr");
@@ -175,8 +175,8 @@ describe("CostPricesTab new price fields", () => {
   });
 
   it.each([
-    ["en", "Prompt Over Tokens", "Cache-W 1h $/Mtok", "Add new price"],
-    ["de", "Prompt über Tokens", "Cache-W 1h $/Mtok", "Neuen Preis hinzufügen"],
+    ["en", "Only above (tokens read)", "Cache-W 1h $/Mtok", "Add new price"],
+    ["de", "Nur über (gelesene Tokens)", "Cache-W 1h $/Mtok", "Neuen Preis hinzufügen"],
   ])("labels the new fields in %s", async (locale, thresholdLabel, oneHourLabel, addLabel) => {
     m.list.mockResolvedValue([]);
     renderTab(locale as "en" | "de");
@@ -192,7 +192,7 @@ describe("CostPricesTab new price fields", () => {
     m.list.mockResolvedValue([]);
     renderTab();
     await userEvent.click(screen.getByRole("button", { name: "Add new price" }));
-    const threshold = screen.getByRole("spinbutton", { name: "Prompt Over Tokens" });
+    const threshold = screen.getByRole("spinbutton", { name: "Only above (tokens read)" });
     expect(threshold).toHaveValue(0);
 
     fireEvent.change(threshold, { target: { value: "-5" } });
