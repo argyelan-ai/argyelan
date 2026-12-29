@@ -63,6 +63,7 @@ function Model({ model, name }: { model: OverviewModel; name: string }) {
   const numbers = {
     testId: `model-${model.model}`,
     tokens: formatTokens(model.tokens, locale),
+    noPrice: model.list_usd === null,
     price: model.list_usd === null ? tp("noPrice") : formatMoney(model.list_usd, locale),
   };
   const parts = PART_ORDER.flatMap((kind) => model.parts?.filter((p) => p.kind === kind && p.tokens > 0) ?? []);
@@ -88,7 +89,12 @@ function Model({ model, name }: { model: OverviewModel; name: string }) {
   );
 }
 
-/** How long a cache entry is kept is said only where both prices occur, else it would be a word without a use. */
+/**
+ * The tokens stand beside their price, not in the column above: that column
+ * counts written tokens only, and what was read is a hundred times as much.
+ * How long a cache entry is kept is said only where both prices occur, else it
+ * would be a word without a use.
+ */
 function Parts({ id, parts }: { id: string; parts: UsagePart[] }) {
   const t = useTranslations("insights.split");
   const locale = useLocale();
@@ -99,17 +105,19 @@ function Parts({ id, parts }: { id: string; parts: UsagePart[] }) {
     <ul id={id} className="pb-2 pl-2 md:pl-4">
       {parts.map((p) => (
         <li key={p.kind}>
-          <UsageRow
-            testId={`part-${p.kind}`}
-            name={<span style={{ color: C.textSecondary }}>{t(splitKind(p.kind))}</span>}
-            note={
+          <div className="flex min-h-11 items-center gap-4 text-sm tabular-nums" data-testid={`part-${p.kind}`}>
+            <div className="min-w-0 flex-1 py-2" style={{ color: C.textSecondary }}>
+              {t(splitKind(p.kind))}
               <span className="block text-xs" style={{ color: C.textMuted }}>
-                {[kept(p.kind), p.usd_per_million !== null && t("perMillion", { usd: formatUnitPrice(p.usd_per_million, locale) })].filter(Boolean).join(" · ")}
+                {[
+                  kept(p.kind),
+                  t("tokens", { tokens: formatTokens(p.tokens, locale) }),
+                  p.usd_per_million !== null && t("perMillion", { usd: formatUnitPrice(p.usd_per_million, locale) }),
+                ].filter(Boolean).join(" · ")}
               </span>
-            }
-            tokens={formatTokens(p.tokens, locale)}
-            price={p.list_usd === null ? "" : formatMoney(p.list_usd, locale)}
-          />
+            </div>
+            <span style={{ color: C.textSecondary }}>{p.list_usd === null ? "" : formatMoney(p.list_usd, locale)}</span>
+          </div>
         </li>
       ))}
     </ul>

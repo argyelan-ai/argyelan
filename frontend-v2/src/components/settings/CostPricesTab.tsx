@@ -173,8 +173,8 @@ function PriceRow({
       onMouseEnter={(e) => (e.currentTarget.style.background = "var(--color-bg-surface)")}
       onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
     >
-      <td className="px-3 py-2.5" style={{ whiteSpace: "nowrap" }}>
-        <div className="flex items-baseline gap-2">
+      <td className="px-3 py-2.5 md:sticky md:left-0" style={{ whiteSpace: "nowrap", background: C.bgSurface }}>
+        <div className="flex flex-col">
           <span className="text-sm font-mono" style={{ color: C.accent }}>
             {price.model_pattern}
           </span>
@@ -545,6 +545,7 @@ export function CostPricesTab() {
               {t("subtitle")}
             </div>
           </div>
+          {!(editing && !showAddForm) && (
           <button
             onClick={() => setShowAddForm(!showAddForm)}
             aria-label={showAddForm ? t("closeFormAria") : t("addAria")}
@@ -561,6 +562,7 @@ export function CostPricesTab() {
             {showAddForm ? <X size={12} /> : <Plus size={12} />}
             {showAddForm ? t("cancel") : t("add")}
           </button>
+          )}
         </div>
 
         {/* Add form */}
@@ -628,7 +630,7 @@ export function CostPricesTab() {
                       key={h + i}
                       className={cn(
                         "px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider",
-                        i === 0 ? "sticky left-0" : ""
+                        i === 0 ? "md:sticky md:left-0" : ""
                       )}
                       style={{
                         color: "var(--color-text-muted)",

@@ -359,9 +359,9 @@ describe("what the list price is made of", () => {
     expect(screen.queryByTestId("part-answer")).toBeNull();
     fireEvent.click(opus);
     expect(opus).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByTestId("part-answer")).toHaveTextContent("Answers$20.00 per 1M10.0M$200");
-    expect(screen.getByTestId("part-cache_write_1h")).toHaveTextContent("kept 1 hour · $8.00 per 1M50.0M$400");
-    expect(screen.getByTestId("part-cache_write_5m")).toHaveTextContent("kept 5 min · $5.00 per 1M60.0M$300");
+    expect(screen.getByTestId("part-answer")).toHaveTextContent("Answers10.0M tokens · $20.00 per 1M$200");
+    expect(screen.getByTestId("part-cache_write_1h")).toHaveTextContent("kept 1 hour · 50.0M tokens · $8.00 per 1M$400");
+    expect(screen.getByTestId("part-cache_write_5m")).toHaveTextContent("kept 5 min · 60.0M tokens · $5.00 per 1M$300");
     fireEvent.click(opus);
     expect(screen.queryByTestId("part-answer")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Sonnet 5\.5/ }));
@@ -371,7 +371,7 @@ describe("what the list price is made of", () => {
   it("never turns a missing price into a zero", async () => {
     show(mkOverview([mkModel("unknown", "local", { answer: [0.2, null], fresh: [3, null] })]));
     fireEvent.click(await screen.findByRole("button", { name: /^Unknown model.*no price/ }));
-    expect(screen.getByTestId("part-fresh")).toHaveTextContent(/^Read fresh3\.0M$/);
+    expect(screen.getByTestId("part-fresh")).toHaveTextContent(/^Read fresh3\.0M tokens$/);
     expect(row("fresh")).toHaveTextContent(/^Read fresh3\.0M$/);
   });
 

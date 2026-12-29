@@ -2334,6 +2334,7 @@
       "fresh": "Frisch gelesen",
       "cache_read": "Zwischenspeicher gelesen",
       "cache_write": "Zwischenspeicher geschrieben",
+      "tokens": "{tokens} Tokens",
       "perMillion": "{usd} pro 1 Mio.",
       "hour": "hält 1 Std.",
       "minutes": "hält 5 Min."

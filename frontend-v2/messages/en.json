@@ -2334,6 +2334,7 @@
       "fresh": "Read fresh",
       "cache_read": "Read from cache",
       "cache_write": "Written to cache",
+      "tokens": "{tokens} tokens",
       "perMillion": "{usd} per 1M",
       "hour": "kept 1 hour",
       "minutes": "kept 5 min"
