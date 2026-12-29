@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
-import { METRICS, browserTimeZone, formatMoney, formatTokens, type OverviewDay, type UsageOverview, type UsageSlice } from "@/lib/insights";
+import { METRICS, browserTimeZone, formatMoney, formatTokens, pick, splitRows, weekSoFar, type OverviewDay, type UsageOverview, type UsageSlice } from "@/lib/insights";
+import { mkModel, mkOverview } from "@/lib/__tests__/usageFixtures";
 import recorded from "@/lib/__tests__/recorded/insights.json";
 
 vi.mock("@/components/layout/AppShell", () => ({
@@ -101,7 +102,7 @@ describe("InsightsPage", () => {
     show(overview());
     await screen.findByTestId("hero-list");
     fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
-    expect(screen.getByTestId("hero-local")).toHaveTextContent("7.0Mtokens$1425% of everything");
+    expect(screen.getByTestId("hero-local")).toHaveTextContent("7.0Manswer tokens$1425% of everything");
     expect(screen.queryByTestId("hero-paid")).toBeNull();
     fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Cloud" }));
     expect(screen.queryByTestId("source-boxes")).toBeNull();
@@ -119,10 +120,10 @@ describe("InsightsPage", () => {
   it("explains the time before counting was complete only on a day before it", async () => {
     show(overview({ complete_since: "2026-12-21" }));
     const day = await screen.findByTestId("heatmap-day");
-    expect(day).not.toHaveTextContent("only Argyelan");
+    expect(day).not.toHaveTextContent("incomplete");
     for (let i = 0; i < 7; i++) fireEvent.click(screen.getByRole("button", { name: "Day before" }));
     expect(day).toHaveTextContent("Dec 20");
-    expect(day).toHaveTextContent("only Argyelan");
+    expect(day).toHaveTextContent("incomplete");
     // Last week was counted differently: no comparison with it.
     expect(screen.queryByTestId("hero-change")).toBeNull();
   });
@@ -134,6 +135,13 @@ describe("InsightsPage", () => {
     expect(sheet).toHaveTextContent("Only what runs through Argyelan.");
     expect(sheet).not.toHaveTextContent("Only work on Argyelan.");
     expect(within(sheet).getByRole("link", { name: "Change what is counted" })).toHaveAttribute("href", "/settings?section=intelligence");
+  });
+
+  it("says in the sheet that not every answer was counted before the complete date", async () => {
+    show(overview({ complete_since: "2026-12-14" }));
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("Not every answer was counted.");
+    expect(sheet).not.toHaveTextContent("Only work on Argyelan.");
   });
 
   it("offers a new chat when nothing was counted", async () => {
@@ -149,7 +157,7 @@ describe("InsightsPage", () => {
     show(overview({ paid_week_usd: null, days: days.map((d, i) => ({ ...d, cloud: none, local: i === 13 ? read : none })), sources: [{ id: "boxes", cloud: none, local: read, measured_at: at, stale: false }], services: [], models: [] }));
     expect(await screen.findByTestId("hero-list")).toHaveTextContent("$5.20list price");
     expect(screen.queryByTestId("insights-empty")).toBeNull();
-    expect(screen.getByTestId("heatmap-day")).toHaveTextContent("0 tokens · $5.20");
+    expect(screen.getByTestId("heatmap-day")).toHaveTextContent("0 answer tokens · $5.20");
   });
 
   it("moves through All, Cloud and Local with the arrow keys, one stop for Tab", async () => {
@@ -233,9 +241,9 @@ describe.each(Object.keys(RECORDED) as (keyof typeof RECORDED)[])("recorded answ
     });
     const tokens = lines.reduce((a, l) => a + l.tokens, 0);
     const usd = lines.reduce((a, l) => a + l.usd, 0);
-    if (metric === "local") expect(screen.getByTestId("hero-local")).toHaveTextContent(`${formatTokens(tokens, "en")}tokens${formatMoney(usd, "en")}`);
+    if (metric === "local") expect(screen.getByTestId("hero-local")).toHaveTextContent(`${formatTokens(tokens, "en")}answer tokens${formatMoney(usd, "en")}`);
     else expect(screen.getByTestId("hero-list")).toHaveTextContent(`${formatMoney(usd, "en")}list price`);
-    if (metric === "cloud") expect(screen.getByTestId("hero-cloud")).toHaveTextContent(`${formatTokens(tokens, "en")}tokens`);
+    if (metric === "cloud") expect(screen.getByTestId("hero-cloud")).toHaveTextContent(`${formatTokens(tokens, "en")}answer tokens`);
   });
 });
 
@@ -320,9 +328,77 @@ describe("the real answer", () => {
   });
 });
 
+describe("what the list price is made of", () => {
+  const row = (kind: string) => screen.queryByTestId(`split-${kind}`);
+
+  it("shows the four kinds, and they follow the switch", async () => {
+    show(mkOverview());
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,584");
+    expect(row("answer")).toHaveTextContent("Answers20.8M$247");
+    expect(row("fresh")).toHaveTextContent("Read fresh29.1M$8.88");
+    expect(row("cache_read")).toHaveTextContent("Read from cache3.0B$478");
+    expect(row("cache_write")).toHaveTextContent("Written to cache174M$850");
+    fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
+    expect(row("cache_read")).toHaveTextContent("620M$8.68");
+    expect(row("cache_write")).toBeNull();
+  });
+
+  it("adds up to the number at the top under every position of the switch", () => {
+    const data = mkOverview();
+    for (const metric of METRICS) {
+      const top = pick(weekSoFar(data.days).now, metric);
+      const rows = splitRows(data.models, metric)!;
+      expect(rows.reduce((a, r) => a + (r.list_usd ?? 0), 0)).toBeCloseTo(top.list_usd!, 6);
+      expect(Math.abs(rows.find((r) => r.kind === "answer")!.tokens - top.tokens)).toBeLessThan(10);
+    }
+  });
+
+  it("opens a model by its name: each kind with its price, both cache prices apart", async () => {
+    show(mkOverview());
+    const opus = await screen.findByRole("button", { name: /^Opus 5\.6/ });
+    expect(screen.queryByTestId("part-answer")).toBeNull();
+    fireEvent.click(opus);
+    expect(opus).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("part-answer")).toHaveTextContent("Answers10.0M tokens · $20.00 per 1M$200");
+    expect(screen.getByTestId("part-cache_write_1h")).toHaveTextContent("kept 1 hour · 50.0M tokens · $8.00 per 1M$400");
+    expect(screen.getByTestId("part-cache_write_5m")).toHaveTextContent("kept 5 min · 60.0M tokens · $5.00 per 1M$300");
+    fireEvent.click(opus);
+    expect(screen.queryByTestId("part-answer")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Sonnet 5\.5/ }));
+    expect(screen.getByTestId("part-cache_write_5m")).not.toHaveTextContent("kept");
+  });
+
+  it("shows no price for a kind that was paid at two prices", async () => {
+    const at = (usd: number) => [{ kind: "answer" as const, tokens: 1_000_000, usd_per_million: usd, list_usd: usd }];
+    const both = { model: "m-1", name: "Both", tokens: 1_000_000 };
+    show(mkOverview([
+      { ...both, where: "cloud", list_usd: 3, parts: at(3) },
+      { ...both, where: "local", list_usd: 1, parts: at(1) },
+    ]));
+    fireEvent.click(await screen.findByRole("button", { name: /^Both/ }));
+    expect(screen.getByTestId("part-answer")).toHaveTextContent(/^Answers2\.0M tokens\$4\.00$/);
+  });
+
+  it("never turns a missing price into a zero", async () => {
+    show(mkOverview([mkModel("unknown", "local", { answer: [0.2, null], fresh: [3, null] })]));
+    fireEvent.click(await screen.findByRole("button", { name: /^Unknown model.*no price/ }));
+    expect(screen.getByTestId("part-fresh")).toHaveTextContent(/^Read fresh3\.0M tokens$/);
+    expect(row("fresh")).toHaveTextContent(/^Read fresh3\.0M$/);
+  });
+
+  it("shows no split when one model has none, and that model opens nothing", async () => {
+    const data = mkOverview();
+    data.models = data.models.map((m, i) => (i === 0 ? { ...m, parts: undefined } : m));
+    show(data);
+    expect(await screen.findByTestId("hero-list")).toHaveTextContent("$1,584");
+    expect(screen.queryByTestId("cost-split")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Opus/ })).toBeNull();
+  });
+});
+
 it("writes tokens in one form, at every border", () => {
-  const values = [0, 840, 999, 1_000, 12_345, 99_999, 100_000, 203_527, 949_999, 950_000, 2_000_000, 28_240_000, 1_250_000_000];
+  const values = [0, 840, 999, 1_000, 12_345, 99_999, 100_000, 203_527, 949_999, 950_000, 2_000_000, 28_240_000, 99_960_000, 174_000_000, 1_250_000_000];
   const forms = (locale: string) => values.map((n) => formatTokens(n, locale).replace(/\u00a0/g, " "));
-  expect(forms("en")).toEqual(["0", "840", "999", "1K", "12K", "100K", "0.1M", "0.2M", "0.9M", "1.0M", "2.0M", "28.2M", "1.3B"]);
-  expect(forms("de")).toEqual(["0", "840", "999", "1 Tsd.", "12 Tsd.", "100 Tsd.", "0,1 Mio.", "0,2 Mio.", "0,9 Mio.", "1,0 Mio.", "2,0 Mio.", "28,2 Mio.", "1,3 Mrd."]);
+  expect(forms("en")).toEqual(["0", "840", "999", "1K", "12K", "100K", "0.1M", "0.2M", "0.9M", "1.0M", "2.0M", "28.2M", "100M", "174M", "1.3B"]);
+  expect(forms("de")).toEqual(["0", "840", "999", "1 Tsd.", "12 Tsd.", "100 Tsd.", "0,1 Mio.", "0,2 Mio.", "0,9 Mio.", "1,0 Mio.", "2,0 Mio.", "28,2 Mio.", "100 Mio.", "174 Mio.", "1,3 Mrd."]);
 });

@@ -1729,6 +1729,8 @@ export interface ModelPrice {
   output_per_mtok: number;
   cache_read_per_mtok: number;
   cache_write_per_mtok: number;
+  cache_write_1h_per_mtok?: number | null;
+  prompt_over_tokens?: number;
   currency: string;
   valid_from: string; // ISO string
   priority: number;
@@ -1741,6 +1743,8 @@ export interface ModelPriceCreate {
   output_per_mtok: number;
   cache_read_per_mtok: number;
   cache_write_per_mtok: number;
+  cache_write_1h_per_mtok: number | null;
+  prompt_over_tokens: number;
   currency?: string;
   valid_from: string;
   priority: number;
@@ -1753,6 +1757,8 @@ export interface ModelPriceUpdate {
   output_per_mtok?: number;
   cache_read_per_mtok?: number;
   cache_write_per_mtok?: number;
+  cache_write_1h_per_mtok?: number | null;
+  prompt_over_tokens?: number;
   currency?: string;
   valid_from?: string;
   priority?: number;

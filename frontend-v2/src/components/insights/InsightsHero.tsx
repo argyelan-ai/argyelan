@@ -8,7 +8,8 @@
  *   This week (i)
  *   $3,962  list price             26 %  on your own boxes        $24
  *   5× last week                   ▁▂▂▃▄▄▁▁▂▂▃▄
- *   $0.29  paid
+ *   ▇▇▇▇▇▇▇▇▇▇▇▇▇▇                 $0.29  paid
+ *   Answers …  four kinds
  *
  * List price and paid money are never added up. On Local the tokens lead and
  * the price stands small beside them.
@@ -19,6 +20,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { C, alpha } from "@/lib/colors";
 import { weekNumber } from "@/lib/usage";
 import { formatMoney, formatPercent, formatTokens, hasUsage, localShare, pick, weekSoFar, type HeatMetric, type OverviewWeek, type UsageOverview } from "@/lib/insights";
+import { CostSplit } from "./CostSplit";
 
 export function InsightsHero({ data, metric, info }: { data: UsageOverview; metric: HeatMetric; info: ReactNode }) {
   const t = useTranslations("insights.hero");
@@ -49,18 +51,20 @@ export function InsightsHero({ data, metric, info }: { data: UsageOverview; metr
       </div>
       <div className="mt-1 grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-8 lg:grid-rows-[auto_1fr]">
         {metric === "local" ? (
-          <div data-testid="hero-local">
+          <div className="lg:row-span-2" data-testid="hero-local">
             <Fact value={formatTokens(now.local.tokens, locale)} word={t("tokens")} loud end={localPrice} />
             {share !== null && <Below>{t("share", { share: formatPercent(share, locale) })}</Below>}
+            <CostSplit models={data.models} metric={metric} />
           </div>
         ) : (
-          <div data-testid="hero-list">
+          <div className="lg:row-span-2" data-testid="hero-list">
             {!hasUsage(slice) ? (
               <Fact value={tp("sources.empty")} word={null} loud />
             ) : (
               <Fact value={slice.list_usd === null ? tp("noPrice") : formatMoney(slice.list_usd, locale)} word={slice.list_usd === null ? null : t("list")} loud />
             )}
             <Change now={slice.list_usd} before={before && pick(before, metric).list_usd} />
+            <CostSplit models={data.models} metric={metric} />
           </div>
         )}
 
@@ -70,7 +74,7 @@ export function InsightsHero({ data, metric, info }: { data: UsageOverview; metr
             {share !== null && <Below>{t("share", { share: formatPercent(1 - share, locale) })}</Below>}
           </div>
         ) : (
-          <div className="lg:row-span-2" data-testid="hero-share">
+          <div data-testid="hero-share">
             {metric === "all" && share !== null && <Fact value={formatPercent(share, locale)} word={t("local")} end={localPrice} />}
             <WeekBars weeks={weeks} />
           </div>

@@ -5,13 +5,13 @@ import { C } from "@/lib/colors";
 /** Two number columns on one right edge, the same in both lists. */
 const COLS = "grid grid-cols-[minmax(0,1fr)_4rem_4.5rem] items-center gap-2";
 
-/** The list's heading with the two column names. */
+/** The list's heading with the two column names. The tokens of both lists are the written ones, so the column says so. */
 export function UsageHead({ id, title }: { id: string; title: string }) {
   const t = useTranslations("insights");
   return (
-    <div className={`${COLS} items-baseline text-xs`} style={{ color: C.textMuted }}>
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_4.5rem] items-baseline gap-2 text-xs" style={{ color: C.textMuted }}>
       <h2 id={id} className="text-base font-semibold" style={{ color: C.textPrimary }}>{title}</h2>
-      <span className="text-right">{t("sources.tokens")}</span>
+      <span className="text-right">{t("split.answerTokens")}</span>
       <span className="text-right first-letter:uppercase">{t("hero.list")}</span>
     </div>
   );
@@ -26,14 +26,17 @@ export function UsageRow({
   note,
   tokens,
   price,
+  noPrice,
   wide,
   testId,
 }: {
   name: ReactNode;
-  /** Only for trouble: a source that went quiet. */
+  /** A second line: a source that went quiet, or the price of one kind. */
   note?: ReactNode;
   tokens?: string;
   price?: string;
+  /** `price` is the word for "none": it steps back. */
+  noPrice?: boolean;
   wide?: string;
   testId?: string;
 }) {
@@ -47,8 +50,8 @@ export function UsageRow({
         <span className="col-span-2 text-right" style={{ color: C.textSecondary }}>{wide}</span>
       ) : (
         <>
-          <span className="text-right" style={{ color: C.textPrimary }}>{tokens}</span>
-          <span className="text-right" style={{ color: C.textMuted }}>{price}</span>
+          <span className="text-right" style={{ color: C.textMuted }}>{tokens}</span>
+          <span className="text-right" style={{ color: noPrice ? C.textMuted : C.textPrimary }}>{price}</span>
         </>
       )}
     </div>

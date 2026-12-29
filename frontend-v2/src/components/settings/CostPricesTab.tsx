@@ -67,6 +67,62 @@ function InputNumber({
   );
 }
 
+/** A price as typed: "0.2" or "0,2"; empty is null, anything else NaN. */
+export function parsePrice(raw: string): number | null {
+  const text = raw.trim().replace(",", ".");
+  if (text === "") return null;
+  return /^(\d+\.?\d*|\.\d+)$/.test(text) ? Number(text) : NaN;
+}
+
+/** A number of tokens as typed, also grouped the way the table shows it (100,000 · 100.000 · 100’000); empty is 0, anything else NaN. */
+export function parseTokens(raw: string): number {
+  const text = raw.trim();
+  if (text === "") return 0;
+  return /^(\d+|\d{1,3}([.,'’\s]\d{3})+)$/.test(text) ? Number(text.replace(/\D/g, "")) : NaN;
+}
+
+/**
+ * A number typed as text. A browser's own number field hides what it cannot
+ * read (it reports "200.000" as 200 and "6e" as empty), so a wrong price would
+ * be saved without a word. Here it becomes NaN, and the form does not save.
+ */
+function TypedNumber<T extends number | null>({
+  value,
+  parse,
+  onChange,
+  ariaLabel,
+}: {
+  value: T;
+  parse: (raw: string) => T;
+  onChange: (v: T) => void;
+  ariaLabel: string;
+}) {
+  const [text, setText] = useState(value === null ? "" : String(value));
+  const invalid = Number.isNaN(value);
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={text}
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(parse(e.target.value));
+      }}
+      aria-label={ariaLabel}
+      aria-invalid={invalid}
+      className={inputBaseClasses}
+      style={{
+        backgroundColor: C.bgDeep,
+        borderWidth: 1,
+        borderStyle: "solid",
+        borderColor: invalid ? C.error : "var(--color-border)",
+        color: "var(--color-text-primary)",
+        minHeight: 44,
+      }}
+    />
+  );
+}
+
 function TextInput({
   value,
   onChange,
@@ -116,6 +172,8 @@ function PriceRow({
   onDelete: () => void;
 }) {
   const t = useTranslations("settings.costs");
+  const locale = useLocale();
+  const threshold = price.prompt_over_tokens ?? 0;
   return (
     <tr
       style={{ borderBottom: `1px solid ${C.borderSubtle}` }}
@@ -123,11 +181,17 @@ function PriceRow({
       onMouseEnter={(e) => (e.currentTarget.style.background = "var(--color-bg-surface)")}
       onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
     >
-      <td
-        className="px-3 py-2.5 text-sm font-mono"
-        style={{ color: C.accent, whiteSpace: "nowrap" }}
-      >
-        {price.model_pattern}
+      <td className="px-3 py-2.5 md:sticky md:left-0" style={{ whiteSpace: "nowrap", background: C.bgSurface }}>
+        <div className="flex flex-col">
+          <span className="text-sm font-mono" style={{ color: C.accent }}>
+            {price.model_pattern}
+          </span>
+          {threshold > 0 && (
+            <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+              {t("overTokens", { tokens: threshold.toLocaleString(locale === "de" ? "de-CH" : "en-GB") })}
+            </span>
+          )}
+        </div>
       </td>
       <td
         className="px-3 py-2.5 text-sm tabular-nums"
@@ -152,6 +216,12 @@ function PriceRow({
         style={{ color: "var(--color-text-body)" }}
       >
         ${price.cache_write_per_mtok}
+      </td>
+      <td
+        className="px-3 py-2 text-sm tabular-nums"
+        style={{ color: "var(--color-text-body)" }}
+      >
+        {price.cache_write_1h_per_mtok == null ? "—" : `$${price.cache_write_1h_per_mtok}`}
       </td>
       <td
         className="px-3 py-2.5 text-sm tabular-nums text-center"
@@ -204,6 +274,8 @@ const EMPTY_FORM: ModelPriceCreate = {
   output_per_mtok: 0,
   cache_read_per_mtok: 0,
   cache_write_per_mtok: 0,
+  cache_write_1h_per_mtok: null,
+  prompt_over_tokens: 0,
   valid_from: new Date().toISOString().slice(0, 10) + "T00:00:00Z",
   priority: 50,
   note: "",
@@ -214,14 +286,22 @@ function AddPriceForm({
   onSave,
   onCancel,
   isLoading,
+  failed,
 }: {
   initial?: Partial<ModelPriceCreate>;
   onSave: (data: ModelPriceCreate) => void;
   onCancel: () => void;
   isLoading: boolean;
+  failed: boolean;
 }) {
   const t = useTranslations("settings.costs");
   const [form, setForm] = useState<ModelPriceCreate>({ ...EMPTY_FORM, ...initial });
+
+  const invalid = [
+    form.input_per_mtok, form.output_per_mtok, form.cache_read_per_mtok, form.cache_write_per_mtok,
+    form.cache_write_1h_per_mtok, form.prompt_over_tokens,
+  ].some(Number.isNaN);
+  const problem = invalid ? t("invalidNumber") : failed ? t("saveFailed") : null;
 
   const update = (patch: Partial<ModelPriceCreate>) =>
     setForm((prev) => ({ ...prev, ...patch }));
@@ -267,7 +347,7 @@ function AddPriceForm({
           />
         </div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         {(
           [
             ["input_per_mtok", "Input $/Mtok"],
@@ -283,14 +363,42 @@ function AddPriceForm({
             >
               {label}
             </label>
-            <InputNumber
+            <TypedNumber<number>
               value={form[field]}
+              parse={(raw) => parsePrice(raw) ?? 0}
               onChange={(v) => update({ [field]: v })}
               ariaLabel={label}
-              step="0.001"
             />
           </div>
         ))}
+        <div>
+          <label
+            className="text-xs font-medium block mb-1"
+            style={{ color: "var(--color-text-secondary)" }}
+          >
+            {t("cacheWrite1h")}
+          </label>
+          <TypedNumber<number | null>
+            value={form.cache_write_1h_per_mtok}
+            parse={parsePrice}
+            onChange={(v) => update({ cache_write_1h_per_mtok: v })}
+            ariaLabel={t("cacheWrite1h")}
+          />
+        </div>
+        <div>
+          <label
+            className="text-xs font-medium block mb-1"
+            style={{ color: "var(--color-text-secondary)" }}
+          >
+            {t("promptOverTokens")}
+          </label>
+          <TypedNumber<number>
+            value={form.prompt_over_tokens}
+            parse={parseTokens}
+            onChange={(v) => update({ prompt_over_tokens: v })}
+            ariaLabel={t("promptOverTokens")}
+          />
+        </div>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div>
@@ -334,7 +442,7 @@ function AddPriceForm({
       <div className="flex items-center gap-2 pt-1">
         <button
           onClick={() => onSave(form)}
-          disabled={!form.model_pattern || isLoading}
+          disabled={!form.model_pattern || invalid || isLoading}
           aria-label={t("saveAria")}
           className="flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium text-[var(--color-on-accent)] cursor-pointer transition-all duration-200 disabled:opacity-40 disabled:cursor-not-allowed"
           style={{
@@ -357,10 +465,14 @@ function AddPriceForm({
         >
           <X size={14} /> {t("cancel")}
         </button>
+        {problem && <p role="alert" className="text-sm" style={{ color: C.error }}>{problem}</p>}
       </div>
     </div>
   );
 }
+
+/** Outside the component: the same function on every render, so it runs only when the form appears. */
+const showOnce = (el: HTMLElement | null) => el?.scrollIntoView?.({ block: "nearest" });
 
 // ── Main component ────────────────────────────────────────────────────────
 
@@ -380,6 +492,8 @@ export function CostPricesTab() {
     queryKey: ["model-prices"],
     queryFn: api.modelPrices.list,
   });
+
+  const editing = prices?.find((p) => p.id === editingId);
 
   const { data: unmatched } = useQuery({
     queryKey: ["model-prices-unmatched"],
@@ -426,6 +540,7 @@ export function CostPricesTab() {
   };
 
   const handleAddFromUnmatched = (model: UnmatchedModel) => {
+    if (!showAddForm) createMutation.reset();
     setShowAddForm(true);
     setTimeout(() => {
       document.getElementById("cost-add-form")?.scrollIntoView({ behavior: "smooth" });
@@ -448,8 +563,12 @@ export function CostPricesTab() {
               {t("subtitle")}
             </div>
           </div>
+          {!(editing && !showAddForm) && (
           <button
-            onClick={() => setShowAddForm(!showAddForm)}
+            onClick={() => {
+              createMutation.reset();
+              setShowAddForm(!showAddForm);
+            }}
             aria-label={showAddForm ? t("closeFormAria") : t("addAria")}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all duration-200"
             style={{
@@ -464,6 +583,7 @@ export function CostPricesTab() {
             {showAddForm ? <X size={12} /> : <Plus size={12} />}
             {showAddForm ? t("cancel") : t("add")}
           </button>
+          )}
         </div>
 
         {/* Add form */}
@@ -473,6 +593,25 @@ export function CostPricesTab() {
               onSave={(data) => createMutation.mutate(data)}
               onCancel={() => setShowAddForm(false)}
               isLoading={createMutation.isPending}
+              failed={createMutation.isError}
+            />
+          </div>
+        )}
+
+        {/* Edit form: above the table, which scrolls sideways and would cut it off */}
+        {editing && (
+          <div
+            key={editing.id}
+            ref={showOnce}
+            className="p-4 border-b"
+            style={{ borderColor: C.borderSubtle }}
+          >
+            <AddPriceForm
+              initial={editing}
+              onSave={(data) => updateMutation.mutate({ id: editing.id, data })}
+              onCancel={() => setEditingId(null)}
+              isLoading={updateMutation.isPending}
+              failed={updateMutation.isError}
             />
           </div>
         )}
@@ -504,6 +643,7 @@ export function CostPricesTab() {
                     t("headerOutput"),
                     t("headerCacheR"),
                     t("headerCacheW"),
+                    t("headerCacheW1h"),
                     t("headerPrio"),
                     t("headerFrom"),
                     t("headerNote"),
@@ -513,7 +653,7 @@ export function CostPricesTab() {
                       key={h + i}
                       className={cn(
                         "px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider",
-                        i === 0 ? "sticky left-0" : ""
+                        i === 0 ? "md:sticky md:left-0" : ""
                       )}
                       style={{
                         color: "var(--color-text-muted)",
@@ -526,27 +666,17 @@ export function CostPricesTab() {
                 </tr>
               </thead>
               <tbody>
-                {prices!.map((price) =>
-                  editingId === price.id ? (
-                    <tr key={price.id} style={{ borderBottom: `1px solid ${C.borderSubtle}` }}>
-                      <td colSpan={9} className="p-3">
-                        <AddPriceForm
-                          initial={price}
-                          onSave={(data) => updateMutation.mutate({ id: price.id, data })}
-                          onCancel={() => setEditingId(null)}
-                          isLoading={updateMutation.isPending}
-                        />
-                      </td>
-                    </tr>
-                  ) : (
-                    <PriceRow
-                      key={price.id}
-                      price={price}
-                      onEdit={() => setEditingId(price.id)}
-                      onDelete={() => handleDelete(price)}
-                    />
-                  )
-                )}
+                {prices!.map((price) => (
+                  <PriceRow
+                    key={price.id}
+                    price={price}
+                    onEdit={() => {
+                      updateMutation.reset();
+                      setEditingId(price.id);
+                    }}
+                    onDelete={() => handleDelete(price)}
+                  />
+                ))}
               </tbody>
             </table>
           </div>

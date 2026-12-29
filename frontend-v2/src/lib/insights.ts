@@ -66,7 +66,26 @@ export interface OverviewModel {
   where: "cloud" | "local";
   tokens: number;
   list_usd: number | null;
+  /** What `list_usd` is made of, one entry per kind that occurred. Missing: nobody knows the split. */
+  parts?: UsagePart[];
 }
+
+/**
+ * The kinds of tokens a provider prices apart. Writing to the cache has two
+ * prices, by how long the entry is kept.
+ */
+export type PartKind = "answer" | "fresh" | "cache_read" | "cache_write_1h" | "cache_write_5m";
+
+export interface UsagePart {
+  kind: PartKind;
+  tokens: number;
+  usd_per_million: number | null; // null: no price, or more than one
+  list_usd: number | null;
+}
+
+/** The four kinds the page shows; how long a cache entry is kept matters only inside a model. */
+export const SPLIT_KINDS = ["answer", "fresh", "cache_read", "cache_write"] as const;
+export type SplitKind = (typeof SPLIT_KINDS)[number];
 
 /** The id the server books usage under whose model nobody knows (some requests straight to a box). */
 export const UNKNOWN_MODEL = "unknown";
@@ -173,9 +192,43 @@ export function modelRows(models: OverviewModel[], metric: HeatMetric): Overview
   for (const m of models) {
     if (metric !== "all" && m.where !== metric) continue;
     const seen = rows.get(m.model);
-    rows.set(m.model, seen ? { ...seen, tokens: seen.tokens + m.tokens, list_usd: addKnown(seen.list_usd, m.list_usd) } : m);
+    rows.set(m.model, seen ? { ...seen, tokens: seen.tokens + m.tokens, list_usd: addKnown(seen.list_usd, m.list_usd), parts: addParts(seen.parts, m.parts) } : m);
   }
   return [...rows.values()].sort((a, b) => b.tokens - a.tokens);
+}
+
+/** The parts of a model that ran on both sides; unknown on one side is unknown. */
+function addParts(a: UsagePart[] | undefined, b: UsagePart[] | undefined): UsagePart[] | undefined {
+  if (!a || !b) return undefined;
+  const out = new Map(a.map((p) => [p.kind, p]));
+  for (const p of b) {
+    const seen = out.get(p.kind);
+    out.set(p.kind, seen ? {
+      kind: p.kind,
+      tokens: seen.tokens + p.tokens,
+      usd_per_million: seen.usd_per_million === p.usd_per_million ? p.usd_per_million : null,
+      list_usd: addKnown(seen.list_usd, p.list_usd),
+    } : p);
+  }
+  return [...out.values()];
+}
+
+export const splitKind = (kind: PartKind): SplitKind => (kind === "cache_write_1h" || kind === "cache_write_5m" ? "cache_write" : kind);
+
+/**
+ * This week's list price by kind, summed over the models under the switch, so
+ * it cannot disagree with their lines. Kinds that did not occur are left out.
+ * null as soon as one model has no split: three quarters of a sum explain nothing.
+ */
+export function splitRows(models: OverviewModel[], metric: HeatMetric): ({ kind: SplitKind } & UsageSlice)[] | null {
+  const used = modelRows(models, metric).filter((m) => hasUsage(m) || m.parts);
+  if (used.length === 0 || used.some((m) => !m.parts)) return null;
+  const parts = used.flatMap((m) => m.parts ?? []);
+  return SPLIT_KINDS.map((kind) =>
+    parts
+      .filter((p) => splitKind(p.kind) === kind)
+      .reduce((acc, p) => ({ kind, tokens: acc.tokens + p.tokens, list_usd: addKnown(acc.list_usd, p.list_usd) }), { kind, tokens: 0, list_usd: null as number | null }),
+  ).filter((r) => r.tokens > 0);
 }
 
 /** Tokens, or a price without any (a row that only read). */
@@ -271,13 +324,16 @@ export function weekSoFar(days: OverviewDay[], completeSince: string | null = nu
 /**
  * Tokens in one form everywhere: from 100 000 on millions with one decimal
  * ("0.2M", "2,0 Mio."), from 1 000 on whole thousands ("12K", "12 Tsd."),
- * below that the plain number. Billions keep the shape of the millions.
+ * below that the plain number. Billions keep the shape of the millions; three
+ * digits need no decimal ("174M"), and would not fit the columns with one.
  */
 export function formatTokens(value: number, locale: string): string {
   if (value < 1_000) return new Intl.NumberFormat(locale).format(value);
   // German has no compact form for thousands in Intl, so its unit stands here.
   if (value < 100_000) return `${Math.round(value / 1_000)}${locale.startsWith("de") ? "\u00a0Tsd." : "K"}`;
   const short = new Intl.NumberFormat(locale, { notation: "compact", minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const digits = value >= 1e9 ? value / 1e9 : value / 1e6;
+  if (digits >= 99.95) return new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 0 }).format(value);
   if (value >= 1_000_000) return short.format(value);
   const number = new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value / 1_000_000);
   // The unit and its gap as the locale writes them after a million.
@@ -290,6 +346,11 @@ export function formatMoney(value: number, locale: string): string {
   if (value > 0 && value < 0.01) return `<${formatMoney(0.01, locale)}`;
   const digits = value >= 10 ? 0 : 2;
   return new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits }).format(value);
+}
+
+/** A price per million tokens: always with cents, and with more digits where the list has them ("$0.014"). */
+export function formatUnitPrice(value: number, locale: string): string {
+  return new Intl.NumberFormat(locale, { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 4 }).format(value);
 }
 
 /** A share in whole percent, one decimal below ten. */
