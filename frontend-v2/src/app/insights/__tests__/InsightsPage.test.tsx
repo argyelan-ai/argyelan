@@ -102,7 +102,7 @@ describe("InsightsPage", () => {
     show(overview());
     await screen.findByTestId("hero-list");
     fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
-    expect(screen.getByTestId("hero-local")).toHaveTextContent("7.0Mtokens$1425% of everything");
+    expect(screen.getByTestId("hero-local")).toHaveTextContent("7.0Manswer tokens$1425% of everything");
     expect(screen.queryByTestId("hero-paid")).toBeNull();
     fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Cloud" }));
     expect(screen.queryByTestId("source-boxes")).toBeNull();
@@ -120,10 +120,10 @@ describe("InsightsPage", () => {
   it("explains the time before counting was complete only on a day before it", async () => {
     show(overview({ complete_since: "2026-12-21" }));
     const day = await screen.findByTestId("heatmap-day");
-    expect(day).not.toHaveTextContent("only Argyelan");
+    expect(day).not.toHaveTextContent("incomplete");
     for (let i = 0; i < 7; i++) fireEvent.click(screen.getByRole("button", { name: "Day before" }));
     expect(day).toHaveTextContent("Dec 20");
-    expect(day).toHaveTextContent("only Argyelan");
+    expect(day).toHaveTextContent("incomplete");
     // Last week was counted differently: no comparison with it.
     expect(screen.queryByTestId("hero-change")).toBeNull();
   });
@@ -157,7 +157,7 @@ describe("InsightsPage", () => {
     show(overview({ paid_week_usd: null, days: days.map((d, i) => ({ ...d, cloud: none, local: i === 13 ? read : none })), sources: [{ id: "boxes", cloud: none, local: read, measured_at: at, stale: false }], services: [], models: [] }));
     expect(await screen.findByTestId("hero-list")).toHaveTextContent("$5.20list price");
     expect(screen.queryByTestId("insights-empty")).toBeNull();
-    expect(screen.getByTestId("heatmap-day")).toHaveTextContent("0 tokens · $5.20");
+    expect(screen.getByTestId("heatmap-day")).toHaveTextContent("0 answer tokens · $5.20");
   });
 
   it("moves through All, Cloud and Local with the arrow keys, one stop for Tab", async () => {
@@ -241,9 +241,9 @@ describe.each(Object.keys(RECORDED) as (keyof typeof RECORDED)[])("recorded answ
     });
     const tokens = lines.reduce((a, l) => a + l.tokens, 0);
     const usd = lines.reduce((a, l) => a + l.usd, 0);
-    if (metric === "local") expect(screen.getByTestId("hero-local")).toHaveTextContent(`${formatTokens(tokens, "en")}tokens${formatMoney(usd, "en")}`);
+    if (metric === "local") expect(screen.getByTestId("hero-local")).toHaveTextContent(`${formatTokens(tokens, "en")}answer tokens${formatMoney(usd, "en")}`);
     else expect(screen.getByTestId("hero-list")).toHaveTextContent(`${formatMoney(usd, "en")}list price`);
-    if (metric === "cloud") expect(screen.getByTestId("hero-cloud")).toHaveTextContent(`${formatTokens(tokens, "en")}tokens`);
+    if (metric === "cloud") expect(screen.getByTestId("hero-cloud")).toHaveTextContent(`${formatTokens(tokens, "en")}answer tokens`);
   });
 });
 

@@ -2322,7 +2322,7 @@
       "same": "same as last week",
       "paid": "paid",
       "local": "on your own boxes",
-      "tokens": "tokens",
+      "tokens": "answer tokens",
       "localPriceAria": "list price {usd}",
       "share": "{share} of everything",
       "weeksAria": "Share of your own boxes, one bar per week",
@@ -2330,6 +2330,7 @@
     },
     "split": {
       "aria": "What the list price is made of",
+      "answerTokens": "Answer tokens",
       "answer": "Answers",
       "fresh": "Read fresh",
       "cache_read": "Read from cache",
@@ -2346,9 +2347,9 @@
       "more": "more",
       "prev": "Day before",
       "next": "Day after",
-      "dayTokens": "{tokens} tokens",
+      "dayTokens": "{tokens} answer tokens",
       "dayEmpty": "nothing counted",
-      "dayPartial": "only Argyelan",
+      "dayPartial": "incomplete",
       "dayStale": "incomplete"
     },
     "sources": {
@@ -2389,7 +2390,7 @@
       "change": "Change",
       "changeAria": "Change what is counted",
       "tokens": "Tokens",
-      "tokensText": "Pieces of words. Where nothing else is said, only the answers count: everything the AI writes, its thinking included.",
+      "tokensText": "Pieces of words. Answer tokens are everything the AI writes, its thinking included.",
       "list": "List price",
       "listText": "Value by the price list, for work on a subscription and on your boxes. Not a bill.",
       "listEstimated": "Estimated for boxes directly.",

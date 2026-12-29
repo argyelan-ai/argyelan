@@ -9,9 +9,9 @@ const COLS = "grid grid-cols-[minmax(0,1fr)_4rem_4.5rem] items-center gap-2";
 export function UsageHead({ id, title }: { id: string; title: string }) {
   const t = useTranslations("insights");
   return (
-    <div className={`${COLS} items-baseline text-xs`} style={{ color: C.textMuted }}>
+    <div className="grid grid-cols-[minmax(0,1fr)_auto_4.5rem] items-baseline gap-2 text-xs" style={{ color: C.textMuted }}>
       <h2 id={id} className="text-base font-semibold" style={{ color: C.textPrimary }}>{title}</h2>
-      <span className="text-right">{t("split.answer")}</span>
+      <span className="text-right">{t("split.answerTokens")}</span>
       <span className="text-right first-letter:uppercase">{t("hero.list")}</span>
     </div>
   );

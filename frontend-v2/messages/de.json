@@ -2322,7 +2322,7 @@
       "same": "wie Vorwoche",
       "paid": "bezahlt",
       "local": "auf eigenen Boxen",
-      "tokens": "Tokens",
+      "tokens": "Antwort-Tokens",
       "localPriceAria": "Listenpreis {usd}",
       "share": "{share} von allem",
       "weeksAria": "Anteil der eigenen Boxen, ein Balken pro Woche",
@@ -2330,6 +2330,7 @@
     },
     "split": {
       "aria": "Woraus der Listenpreis besteht",
+      "answerTokens": "Antwort-Tokens",
       "answer": "Antworten",
       "fresh": "Frisch gelesen",
       "cache_read": "Zwischenspeicher gelesen",
@@ -2346,9 +2347,9 @@
       "more": "mehr",
       "prev": "Tag davor",
       "next": "Tag danach",
-      "dayTokens": "{tokens} Tokens",
+      "dayTokens": "{tokens} Antwort-Tokens",
       "dayEmpty": "nichts gezählt",
-      "dayPartial": "nur Argyelan",
+      "dayPartial": "unvollständig",
       "dayStale": "unvollständig"
     },
     "sources": {
@@ -2389,7 +2390,7 @@
       "change": "Ändern",
       "changeAria": "Ändern, was gezählt wird",
       "tokens": "Tokens",
-      "tokensText": "Wortstücke. Wo nichts dabeisteht, zählen nur die Antworten: alles, was die KI schreibt, auch beim Nachdenken.",
+      "tokensText": "Wortstücke. Antwort-Tokens sind alles, was die KI schreibt, auch beim Nachdenken.",
       "list": "Listenpreis",
       "listText": "Wert laut Preisliste, für Arbeit im Abo und auf deinen Boxen. Keine Rechnung.",
       "listEstimated": "Bei Boxen direkt geschätzt.",
