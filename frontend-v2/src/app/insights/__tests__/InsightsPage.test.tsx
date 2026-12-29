@@ -137,6 +137,13 @@ describe("InsightsPage", () => {
     expect(within(sheet).getByRole("link", { name: "Change what is counted" })).toHaveAttribute("href", "/settings?section=intelligence");
   });
 
+  it("says in the sheet that not every answer was counted before the complete date", async () => {
+    show(overview({ complete_since: "2026-12-14" }));
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("Not every answer was counted.");
+    expect(sheet).not.toHaveTextContent("Only work on Argyelan.");
+  });
+
   it("offers a new chat when nothing was counted", async () => {
     show(overview({ paid_week_usd: null, days: days.map((d) => ({ ...d, cloud: none, local: none })) }));
     expect(await screen.findByTestId("insights-empty")).toBeInTheDocument();

@@ -2408,7 +2408,7 @@
       "boxesPart": "Part of boxes directly",
       "addPrice": "Add a price",
       "since": "Before {date}",
-      "sinceText": "Only work on Argyelan.",
+      "sinceText": "Not every answer was counted.",
       "last": "Last measured",
       "never": "never"
     }
@@ -2915,6 +2915,7 @@
       "headerOutput": "Output $/M",
       "headerCacheR": "Cache-R $/M",
       "headerCacheW": "Cache-W $/M",
+      "headerCacheW1h": "Cache-W 1h $/M",
       "headerPrio": "Prio",
       "headerFrom": "From",
       "headerNote": "Note",
@@ -2930,6 +2931,9 @@
       "notePlaceholder": "e.g. local / flat rate",
       "priority": "Priority",
       "priorityAria": "Priority (higher = more specific)",
+      "cacheWrite1h": "Cache-W 1h $/Mtok",
+      "promptOverTokens": "Prompt Over Tokens",
+      "overTokens": "over {tokens} tokens",
       "validFrom": "Valid From",
       "validFromAria": "Valid from (date)",
       "saveAria": "Save price",

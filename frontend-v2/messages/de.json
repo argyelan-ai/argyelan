@@ -2408,7 +2408,7 @@
       "boxesPart": "Ein Teil von Boxen direkt",
       "addPrice": "Preis eintragen",
       "since": "Vor dem {date}",
-      "sinceText": "Nur Arbeit an Argyelan.",
+      "sinceText": "Nicht alle Antworten wurden gezählt.",
       "last": "Zuletzt gemessen",
       "never": "nie"
     }
@@ -2915,6 +2915,7 @@
       "headerOutput": "Ausgabe $/M",
       "headerCacheR": "Cache-R $/M",
       "headerCacheW": "Cache-W $/M",
+      "headerCacheW1h": "Cache-W 1h $/M",
       "headerPrio": "Vorrang",
       "headerFrom": "Ab",
       "headerNote": "Notiz",
@@ -2930,6 +2931,9 @@
       "notePlaceholder": "z.B. lokal / Flatrate",
       "priority": "Priorität",
       "priorityAria": "Priorität (höher = spezifischer)",
+      "cacheWrite1h": "Cache-W 1h $/Mtok",
+      "promptOverTokens": "Prompt über Tokens",
+      "overTokens": "über {tokens} Tokens",
       "validFrom": "Gültig ab",
       "validFromAria": "Gültig ab (Datum)",
       "saveAria": "Preis speichern",

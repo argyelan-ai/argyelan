@@ -35,9 +35,49 @@ function InputNumber({
   onChange,
   ariaLabel,
   step = "0.01",
+  min,
 }: {
   value: number;
   onChange: (v: number) => void;
+  ariaLabel: string;
+  step?: string;
+  min?: number;
+}) {
+  return (
+    <input
+      type="number"
+      step={step}
+      min={min}
+      value={value}
+      onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
+      aria-label={ariaLabel}
+      className={inputBaseClasses}
+      style={{
+        backgroundColor: C.bgDeep,
+        borderWidth: 1,
+        borderStyle: "solid",
+        borderColor: "var(--color-border)",
+        color: "var(--color-text-primary)",
+        minHeight: 44,
+      }}
+      onFocus={(e) => {
+        e.currentTarget.style.borderColor = C.borderAccent;
+      }}
+      onBlur={(e) => {
+        e.currentTarget.style.borderColor = "var(--color-border)";
+      }}
+    />
+  );
+}
+
+function NullableInputNumber({
+  value,
+  onChange,
+  ariaLabel,
+  step = "0.001",
+}: {
+  value: number | null;
+  onChange: (v: number | null) => void;
   ariaLabel: string;
   step?: string;
 }) {
@@ -45,8 +85,16 @@ function InputNumber({
     <input
       type="number"
       step={step}
-      value={value}
-      onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
+      value={value ?? ""}
+      onChange={(e) => {
+        const raw = e.target.value;
+        if (raw === "") {
+          onChange(null);
+          return;
+        }
+        const parsed = parseFloat(raw);
+        onChange(Number.isNaN(parsed) ? null : parsed);
+      }}
       aria-label={ariaLabel}
       className={inputBaseClasses}
       style={{
@@ -116,6 +164,8 @@ function PriceRow({
   onDelete: () => void;
 }) {
   const t = useTranslations("settings.costs");
+  const locale = useLocale();
+  const threshold = price.prompt_over_tokens ?? 0;
   return (
     <tr
       style={{ borderBottom: `1px solid ${C.borderSubtle}` }}
@@ -123,11 +173,17 @@ function PriceRow({
       onMouseEnter={(e) => (e.currentTarget.style.background = "var(--color-bg-surface)")}
       onMouseLeave={(e) => (e.currentTarget.style.background = "transparent")}
     >
-      <td
-        className="px-3 py-2.5 text-sm font-mono"
-        style={{ color: C.accent, whiteSpace: "nowrap" }}
-      >
-        {price.model_pattern}
+      <td className="px-3 py-2.5" style={{ whiteSpace: "nowrap" }}>
+        <div className="flex items-baseline gap-2">
+          <span className="text-sm font-mono" style={{ color: C.accent }}>
+            {price.model_pattern}
+          </span>
+          {threshold > 0 && (
+            <span className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+              {t("overTokens", { tokens: new Intl.NumberFormat(locale).format(threshold) })}
+            </span>
+          )}
+        </div>
       </td>
       <td
         className="px-3 py-2.5 text-sm tabular-nums"
@@ -152,6 +208,12 @@ function PriceRow({
         style={{ color: "var(--color-text-body)" }}
       >
         ${price.cache_write_per_mtok}
+      </td>
+      <td
+        className="px-3 py-2.5 text-sm tabular-nums"
+        style={{ color: "var(--color-text-body)" }}
+      >
+        {price.cache_write_1h_per_mtok == null ? "—" : `$${price.cache_write_1h_per_mtok}`}
       </td>
       <td
         className="px-3 py-2.5 text-sm tabular-nums text-center"
@@ -204,6 +266,8 @@ const EMPTY_FORM: ModelPriceCreate = {
   output_per_mtok: 0,
   cache_read_per_mtok: 0,
   cache_write_per_mtok: 0,
+  cache_write_1h_per_mtok: null,
+  prompt_over_tokens: 0,
   valid_from: new Date().toISOString().slice(0, 10) + "T00:00:00Z",
   priority: 50,
   note: "",
@@ -291,8 +355,21 @@ function AddPriceForm({
             />
           </div>
         ))}
+        <div>
+          <label
+            className="text-xs font-medium block mb-1"
+            style={{ color: "var(--color-text-secondary)" }}
+          >
+            {t("cacheWrite1h")}
+          </label>
+          <NullableInputNumber
+            value={form.cache_write_1h_per_mtok}
+            onChange={(v) => update({ cache_write_1h_per_mtok: v })}
+            ariaLabel={t("cacheWrite1h")}
+          />
+        </div>
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
         <div>
           <label
             className="text-xs font-medium block mb-1"
@@ -328,6 +405,21 @@ function AddPriceForm({
               color: "var(--color-text-primary)",
               minHeight: 44,
             }}
+          />
+        </div>
+        <div>
+          <label
+            className="text-xs font-medium block mb-1"
+            style={{ color: "var(--color-text-secondary)" }}
+          >
+            {t("promptOverTokens")}
+          </label>
+          <InputNumber
+            value={form.prompt_over_tokens}
+            onChange={(v) => update({ prompt_over_tokens: Math.max(0, Math.round(v)) })}
+            ariaLabel={t("promptOverTokens")}
+            step="1"
+            min={0}
           />
         </div>
       </div>
@@ -504,6 +596,7 @@ export function CostPricesTab() {
                     t("headerOutput"),
                     t("headerCacheR"),
                     t("headerCacheW"),
+                    t("headerCacheW1h"),
                     t("headerPrio"),
                     t("headerFrom"),
                     t("headerNote"),
@@ -529,7 +622,7 @@ export function CostPricesTab() {
                 {prices!.map((price) =>
                   editingId === price.id ? (
                     <tr key={price.id} style={{ borderBottom: `1px solid ${C.borderSubtle}` }}>
-                      <td colSpan={9} className="p-3">
+                      <td colSpan={10} className="p-3">
                         <AddPriceForm
                           initial={price}
                           onSave={(data) => updateMutation.mutate({ id: price.id, data })}
