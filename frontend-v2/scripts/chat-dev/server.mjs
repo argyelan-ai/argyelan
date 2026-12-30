@@ -1186,7 +1186,8 @@ function screenSeen(conn, n) {
 
 /** Giving back, at a server that knows the two ways (`interrupted` in the
  *  state): no message in the person's name, one quiet line. The agent goes on
- *  when the person said so (`resume`) or was cut off in its work. Words the
+ *  when the person said so (`resume`): what they pressed counts, also when the
+ *  agent was cut off in that moment. Words the
  *  person adds are their own message. At a server that does not (`handback`
  *  off, the default): the person's message, whatever else was sent. */
 function giveBack(chatId, h, message) {
@@ -1194,7 +1195,7 @@ function giveBack(chatId, h, message) {
   if (!c) return;
   if (!knowsHandBack) return void take(c, { messageId: randomUUID(), text: h.lang === "de" ? "Ich bin fertig im Browser." : "I'm done in the browser.", attachments: [] }); // lang-de-ok: what the backend says
   const note = typeof message.note === "string" ? message.note.trim().slice(0, 2000) : "";
-  const resumed = message.resume === true || !!h.interrupted || !!note;
+  const resumed = message.resume === true || !!note;
   c.put(`returned:${randomUUID()}`, { kind: "notice", code: "browser_returned", text: "", data: { from: h.since ?? stamp(), to: stamp(), resumed, why: "done" } }, { turn: null });
   Object.assign(h, { interrupted: false, since: null });
   if (note) take(c, { messageId: randomUUID(), text: note, attachments: [] });

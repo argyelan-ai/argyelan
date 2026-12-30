@@ -469,13 +469,13 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     <div className="flex w-full flex-col">
       {state?.page ? <AddressLine url={state.page.url} label={t("addressLocked")} notSecure={t("notSecure")} side={side} dimmed={dimmed} /> : null}
       {pictureBox}
-      <div className={cn("flex flex-wrap items-center gap-2 py-2", side, actions && choosing && "gap-x-1")}>
+      <div className={cn("flex flex-wrap items-center gap-2 py-2", side, actions && inControl && "gap-x-1")}>
         {statusLine}
-        {fullscreen || (actions && choosing) ? null : takeoverButtons()}
+        {fullscreen || (actions && inControl) ? null : takeoverButtons()}
         {ownFullscreenButton}
         {actions}
-        {/* On the phone the two ways back do not fit beside the rest: a row of their own. */}
-        {!fullscreen && actions && choosing ? <div className="flex basis-full items-center gap-2">{takeoverButtons()}</div> : null}
+        {/* In control on the phone the buttons do not fit beside the sentence: a row of their own. */}
+        {!fullscreen && actions && inControl ? <div data-testid="screen-back-row" className="flex basis-full items-center gap-2">{takeoverButtons()}</div> : null}
       </div>
       {below}
       {overlay}

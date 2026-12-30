@@ -224,6 +224,22 @@ describe("ScreenTakeOver layer and keyboard", () => {
     expect(full.queryByRole("button", { name: words.onlyBack })).toBeNull();
   });
 
+  it.each([undefined, false, true])("on the phone the buttons stand under the sentence, not in its row (interrupted: %s)", (interrupted) => {
+    setTouch(true);
+    const words = en.conversation.screen;
+    setScreen({ state: { control: "you", screen: "live", ...(interrupted === undefined ? {} : { interrupted }) } });
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId="chat-1" active actions={<button type="button">Close</button>} />
+      </NextIntlClientProvider>,
+    );
+    const row = screen.getByTestId("screen-back-row");
+    expect(within(row).getByRole("button", { name: interrupted === undefined ? words.done : words.resume })).toBeEnabled();
+    expect(within(row).getByRole("button", { name: words.keyboard })).toBeEnabled();
+    expect(within(row).queryByRole("button", { name: "Close" })).toBeNull();
+    expect(screen.getByTestId("screen-status").parentElement).toBe(row.parentElement);
+  });
+
   it("two ways back: the agent goes on, or stays; cut off in its work it goes on anyway, so there is one", () => {
     const words = en.conversation.screen;
     const hook = setScreen({ state: { control: "you", screen: "live", interrupted: false } });
