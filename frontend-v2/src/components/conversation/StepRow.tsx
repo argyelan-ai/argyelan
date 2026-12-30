@@ -162,7 +162,7 @@ function BrowserReturned({ data }: { data: Record<string, string | number | bool
     <span data-returned className="inline-flex items-start gap-2 text-xs">
       <Icon aria-hidden className="mt-px size-3.5 shrink-0" stroke={1.75} />
       <span>
-        {left ? (to ? t("lostAt", { at: to }) : t("lost")) : from && to ? t("span", { from, to }) : t("had")}
+        {left ? (to ? t("lostAt", { at: to }) : t("lost")) : from && to ? (from === to ? t("at", { at: to }) : t("span", { from, to })) : t("had")}
       </span>
     </span>
   );

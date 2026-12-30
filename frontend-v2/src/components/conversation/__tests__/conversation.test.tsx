@@ -1266,6 +1266,7 @@ it("a browser given back: one quiet line with the time, never a message in the o
   const [from, to] = ["2026-12-27T15:40:00Z", "2026-12-27T15:42:00Z"];
   server.write("r", { kind: "notice", code: "browser_returned", text: "I'm done in the browser.", data: { from, to, resumed: true, why: "done", run: { x: 1 } as never } }, { turn: null });
   server.write("r2", { kind: "notice", code: "browser_returned", text: "", data: { from, to: "nonsense", why: "left" } }, { turn: null });
+  server.write("r4", { kind: "notice", code: "browser_returned", text: "", data: { from: to, to: to.replace("00Z", "40Z"), why: "done" } }, { turn: null });
   server.write("r3", { kind: "notice", code: "browser_returned", text: "", data: { from, to, why: "left" } }, { turn: null });
   await show();
   const lines = [...document.querySelectorAll("[data-returned]")].map((n) => n.textContent);
@@ -1273,6 +1274,8 @@ it("a browser given back: one quiet line with the time, never a message in the o
   expect(lines).toEqual([
     en.conversation.returned.span.replace("{from}", clock(from)).replace("{to}", clock(to)),
     en.conversation.returned.lost,
+    // Within one minute: one time, not the same one twice.
+    en.conversation.returned.at.replace("{at}", clock(to)),
     en.conversation.returned.lostAt.replace("{at}", clock(to)),
   ]);
   // The source's sentence is never shown.

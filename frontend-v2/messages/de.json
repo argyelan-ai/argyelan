@@ -7496,6 +7496,7 @@
     },
     "returned": {
       "span": "Du hattest den Browser · {from} bis {to}",
+      "at": "Du hattest den Browser · {at}",
       "had": "Du hattest den Browser",
       "lostAt": "Verbindung verloren, Browser zurückgegeben · {at}",
       "lost": "Verbindung verloren, Browser zurückgegeben"
