@@ -74,7 +74,13 @@ export function InsightsHero({
         {localUsd === null ? tp("noPrice") : formatMoney(localUsd, locale)}
       </span>
     ) : null;
-  const split = <div className={fade(busy)}><CostSplit models={parts?.models ?? []} metric={metric} hold={period !== null} /></div>;
+  // The days know at once that there is nothing; the lists are not waited for.
+  const zero = period !== null && !hasUsage(slice);
+  const split = (
+    <div className={fade(busy && !zero)}>
+      <CostSplit models={zero && busy ? [] : (parts?.models ?? [])} metric={metric} hold={period !== null} nothing={zero} />
+    </div>
+  );
   // One line, kept free when there is nothing to say while a day is picked: nothing below may move.
   const below = incomplete ? <Below testId="hero-incomplete"><Incomplete why={missing} /></Below> : null;
   const kept = period ? <Below>{"\u00a0"}</Below> : null;

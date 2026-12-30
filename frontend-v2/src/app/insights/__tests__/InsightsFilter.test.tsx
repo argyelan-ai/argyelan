@@ -191,10 +191,33 @@ describe("nothing moves under the finger", () => {
   it("keeps the four lines of the price on a day without any, and on Local the three it has", async () => {
     await show("/insights?day=2026-12-25");
     await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
-    expect(screen.queryByTestId("cost-split")).toBeNull();
     expect(lines()).toBe(4);
+    expect(screen.getByTestId("split-answer")).toHaveTextContent("Answers0$0.00");
     fireEvent.click(screen.getByRole("radio", { name: "Local" }));
     expect(screen.getByTestId("hero-local").querySelectorAll("li")).toHaveLength(3);
+  });
+
+  it("says 0 only where nothing was counted, never for a split nobody knows or that did not load", async () => {
+    answer = async (range) => {
+      if (range?.from === "2026-12-16") throw new Error("boom");
+      const data = mkAnswer(range);
+      return { ...data, models: data.models.map(({ parts: _parts, ...m }) => m) };
+    };
+    await show("/insights?day=2026-12-17");
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    expect(lines()).toBe(4);
+    expect(screen.queryByTestId("cost-split")).toBeNull();
+    fireEvent.click(cell("2026-12-16"));
+    await screen.findByTestId("insights-lists-failed");
+    expect(lines()).toBe(4);
+    expect(screen.queryByTestId("cost-split")).toBeNull();
+  });
+
+  it("does not wait for the lists to say that there was nothing", async () => {
+    answer = (range) => (range ? new Promise(() => {}) : Promise.resolve(mkAnswer()));
+    await show();
+    fireEvent.click(cell("2026-12-25"));
+    expect(screen.getByTestId("split-answer")).toHaveTextContent("Answers0$0.00");
   });
 
   it("keeps the part of the screen the lists fill, so a short day does not scroll the page", async () => {

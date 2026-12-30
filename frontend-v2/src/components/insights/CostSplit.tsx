@@ -27,19 +27,23 @@ const SHADE: Record<SplitKind, string> = {
  * the split is not known. While a day is picked, what lies below must not move
  * under the finger from one day to the next. Own boxes write no cache that
  * costs, so on Local that line is not kept.
+ *
+ * `nothing`: the period is known to hold nothing. Then the kept lines say 0,
+ * which is true, instead of leaving a hole; a split that is not known stays empty.
  */
-export function CostSplit({ models, metric, hold = false }: { models: OverviewModel[]; metric: HeatMetric; hold?: boolean }) {
+export function CostSplit({ models, metric, hold = false, nothing = false }: { models: OverviewModel[]; metric: HeatMetric; hold?: boolean; nothing?: boolean }) {
   const t = useTranslations("insights.split");
   const ts = useTranslations("insights.sources");
   const locale = useLocale();
   const rows = splitRows(models, metric) ?? [];
   if (rows.length === 0 && !hold) return null;
   const missing = hold ? SPLIT_KINDS.filter((kind) => !rows.some((r) => r.kind === kind) && !(metric === "local" && kind === "cache_write")) : [];
+  const zeros = nothing && rows.length === 0;
   const priced = rows.filter((r) => (r.list_usd ?? 0) > 0);
 
   return (
-    <div className="mt-4" data-testid={rows.length > 0 ? "cost-split" : undefined}>
-      {priced.length === 0 && hold && <div className="h-2" aria-hidden />}
+    <div className="mt-4" data-testid={rows.length > 0 || zeros ? "cost-split" : undefined}>
+      {priced.length === 0 && hold && <div className="h-2 rounded-sm" style={zeros ? { background: C.border } : undefined} aria-hidden />}
       {priced.length > 0 && (
         <div className="flex h-2 gap-px overflow-hidden rounded-sm" aria-hidden>
           {priced.map((r) => (
@@ -49,9 +53,9 @@ export function CostSplit({ models, metric, hold = false }: { models: OverviewMo
       )}
       <div className={`${COLS} mt-2 text-xs`} style={{ color: C.textMuted }} aria-hidden>
         <span />
-        <span className={rows.length > 0 ? "text-right" : "invisible"}>{ts("tokens")}</span>
+        <span className={rows.length > 0 || zeros ? "text-right" : "invisible"}>{ts("tokens")}</span>
       </div>
-      <ul aria-label={rows.length > 0 ? t("aria") : undefined}>
+      <ul aria-label={rows.length > 0 || zeros ? t("aria") : undefined}>
         {rows.map((r) => (
           <li key={r.kind} className={`${COLS} py-1 text-sm tabular-nums`} data-testid={`split-${r.kind}`}>
             <span className="flex min-w-0 items-center gap-2" style={{ color: C.textSecondary }}>
@@ -63,8 +67,10 @@ export function CostSplit({ models, metric, hold = false }: { models: OverviewMo
           </li>
         ))}
         {missing.map((kind) => (
-          <li key={kind} className={`${COLS} invisible py-1 text-sm`} aria-hidden>
-            <span className="flex min-w-0 items-center gap-2"><span className="size-2 shrink-0" />{t(kind)}</span>
+          <li key={kind} className={`${COLS} py-1 text-sm tabular-nums ${zeros ? "" : "invisible"}`} style={{ color: C.textMuted }} aria-hidden={!zeros} data-testid={zeros ? `split-${kind}` : undefined}>
+            <span className="flex min-w-0 items-center gap-2"><span aria-hidden className="size-2 shrink-0 rounded-sm" style={{ background: SHADE[kind] }} />{t(kind)}</span>
+            <span className="text-right">{formatTokens(0, locale)}</span>
+            <span className="text-right">{formatMoney(0, locale)}</span>
           </li>
         ))}
       </ul>
