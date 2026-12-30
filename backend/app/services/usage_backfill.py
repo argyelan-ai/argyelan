@@ -17,6 +17,10 @@ import asyncio
 import gzip
 import json
 import logging
+import re
+import shutil
+import subprocess
+import sys
 import uuid
 from collections import deque
 from contextlib import asynccontextmanager
@@ -25,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import or_, text, update
+from sqlalchemy import func, or_, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from sqlmodel import select
@@ -43,6 +47,7 @@ from app.services import token_harvester, usage_scope
 from app.services.token_harvester import (
     _HEAD_TRANSCRIPT_GLOBS,
     _RUN_ID_RE,
+    COST_COLUMNS,
     HOST_CLI_HARNESS,
     OPERATOR_SESSION_HARNESS,
     _build_agent_slug_map,
@@ -132,6 +137,7 @@ class Answer:
     expect_agent: bool
     task_unresolved: bool
     order: int
+    line_count: int = 1
 
 
 @dataclass(slots=True)
@@ -172,7 +178,7 @@ class Bucket:
     too_low_rows: int = 0
     too_low_usd: float = 0.0
     price_filled_rows: int = 0
-    cost_cleared_rows: int = 0
+    kept_old_cost_rows: int = 0
     uncertain_1h_rows: int = 0
     right_rows: int = 0
     right_usd: float = 0.0
@@ -200,8 +206,41 @@ def _parse_since(value: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
-def check_backup(path: str | Path, *, now: datetime | None = None) -> None:
-    """A pg_dump gzip younger than one hour and complete (as backup.sh)."""
+_USAGE_COPY_RE = re.compile(r'^COPY\s+(?:"?public"?\.)?"?model_usage_events"?\b')
+
+
+def _parse_usage_copy(lines: Any) -> tuple[bool, int, str, str]:
+    first: list[str] = []
+    last: deque[str] = deque(maxlen=20)
+    found = False
+    in_block = False
+    count = 0
+    for i, line in enumerate(lines):
+        if i < 20:
+            first.append(line)
+        last.append(line)
+        stripped = line.rstrip("\r\n")
+        if in_block:
+            if stripped == r"\.":
+                in_block = False
+            else:
+                count += 1
+            continue
+        if _USAGE_COPY_RE.match(stripped) and "FROM stdin;" in stripped:
+            found = True
+            in_block = True
+    if in_block:
+        raise BackupError("backup model_usage_events data block is incomplete")
+    return found, count, "".join(first), "".join(last)
+
+
+def check_backup(path: str | Path, *, now: datetime | None = None, min_rows: int = 0) -> None:
+    """A pg_dump younger than one hour, with a complete model_usage_events block.
+
+    Plain SQL must be gzip-compressed (backup.sh writes it that way); a custom
+    format archive is accepted when pg_restore is installed. The dump has to
+    have no fewer model_usage_events rows than were booked before the last hour.
+    """
     p = Path(path)
     if not p.is_file():
         raise BackupError("backup file is missing")
@@ -209,20 +248,50 @@ def check_backup(path: str | Path, *, now: datetime | None = None) -> None:
     age = now_ts - p.stat().st_mtime
     if age > 3600:
         raise BackupError("backup file is older than one hour")
-    first: list[str] = []
-    last: deque[str] = deque(maxlen=20)
-    try:
-        with gzip.open(p, "rt", encoding="utf-8", errors="replace") as fh:
-            for i, line in enumerate(fh):
-                if i < 20:
-                    first.append(line)
-                last.append(line)
-    except (OSError, EOFError, ValueError) as exc:
-        raise BackupError("backup file is damaged or not a gzip pg_dump") from exc
-    if "-- PostgreSQL database dump" not in "".join(first):
-        raise BackupError("backup file has no pg_dump header")
-    if "-- PostgreSQL database dump complete" not in "".join(last):
-        raise BackupError("backup file has no pg_dump completion marker")
+    with open(p, "rb") as fh:
+        magic = fh.read(5)
+    if magic.startswith(b"\x1f\x8b"):
+        try:
+            with gzip.open(p, "rt", encoding="utf-8", errors="replace") as fh:
+                found, count, first, last = _parse_usage_copy(fh)
+        except BackupError:
+            raise
+        except (OSError, EOFError, ValueError) as exc:
+            raise BackupError("backup file is damaged or not a gzip pg_dump") from exc
+        if "-- PostgreSQL database dump" not in first:
+            raise BackupError("backup file has no pg_dump header")
+        if "-- PostgreSQL database dump complete" not in last:
+            raise BackupError("backup file has no pg_dump completion marker")
+        if not found:
+            raise BackupError("backup file has no model_usage_events data block")
+    else:
+        pg_restore = shutil.which("pg_restore")
+        if not pg_restore:
+            raise BackupError(
+                "custom-format dump needs pg_restore; make the right file with: "
+                "pg_dump -U <user> <database> | gzip > backup.sql.gz"
+            )
+        proc = subprocess.run(
+            [pg_restore, "-f", "-", "--data-only", "--table=model_usage_events", str(p)],
+            capture_output=True, text=True, check=False,
+        )
+        if proc.returncode != 0:
+            raise BackupError("backup file is damaged or not a readable pg_dump archive")
+        found, count, _first, _last = _parse_usage_copy(proc.stdout.splitlines(keepends=True))
+        if not found:
+            raise BackupError("backup file has no model_usage_events data block")
+    if count < min_rows:
+        raise BackupError(
+            f"backup has {count} model_usage_events rows, fewer than {min_rows} booked before the last hour"
+        )
+
+
+async def _backup_min_rows(session: AsyncSession, now: datetime | None) -> int:
+    cutoff = (now or datetime.now(UTC)) - timedelta(hours=1)
+    stmt = select(func.count()).select_from(ModelUsageEvent).where(
+        or_(ModelUsageEvent.harvested_at.is_(None), ModelUsageEvent.harvested_at <= cutoff)
+    )
+    return int((await session.exec(stmt)).one() or 0)
 
 
 @asynccontextmanager
@@ -283,14 +352,14 @@ async def _sources(
     places_root: str | None,
     agent_slug_map: dict[str, Any] | None,
     task_workspace_map: dict[str, list[dict[str, Any]]] | None,
+    machine: bool,
 ) -> tuple[list[SourceFile], dict[str, Any], dict[str, list[dict[str, Any]]], dict[uuid.UUID, Any]]:
     from app.services.places import place_root
 
     if agent_base_paths is None:
         agent_base_paths = _expanded_paths(None)
-    outside = outside_source_paths()
-    if boss_base_paths is None:
-        boss_base_paths = outside["claude"]
+    if machine and boss_base_paths is None:
+        boss_base_paths = outside_source_paths()["claude"]
     if heads_root is None:
         from app.config import settings as app_settings
 
@@ -327,19 +396,20 @@ async def _sources(
                     harness=_harness_from_slug(slug), outside=False, expect_agent=True,
                     cwd_translate_slug=slug, program=program,
                 ))
-    boss_agent_id = next(iter(lead_agent_ids(agent_slug_map)), None)
-    for base_str in boss_base_paths:
-        base = Path(base_str)
-        if not base.exists():
-            continue
-        lead_dir = base / lead_project_dir_name()
-        for path in sorted(base.glob("**/*.jsonl")):
-            lead = _is_under(path, lead_dir)
-            found.append(SourceFile(
-                path=path, root=None, agent_id=boss_agent_id if lead else None,
-                harness=HOST_CLI_HARNESS if lead else OPERATOR_SESSION_HARNESS,
-                outside=True, expect_agent=lead,
-            ))
+    if machine:
+        boss_agent_id = next(iter(lead_agent_ids(agent_slug_map)), None)
+        for base_str in boss_base_paths or []:
+            base = Path(base_str)
+            if not base.exists():
+                continue
+            lead_dir = base / lead_project_dir_name()
+            for path in sorted(base.glob("**/*.jsonl")):
+                lead = _is_under(path, lead_dir)
+                found.append(SourceFile(
+                    path=path, root=None, agent_id=boss_agent_id if lead else None,
+                    harness=HOST_CLI_HARNESS if lead else OPERATOR_SESSION_HARNESS,
+                    outside=True, expect_agent=lead,
+                ))
     heads = Path(heads_root)
     if heads.is_dir():
         runs: list[tuple[Path, dict[str, Any]]] = []
@@ -458,20 +528,45 @@ def _plan_existing(
     row: ModelUsageEvent,
     answer: Answer,
     prices: list[ModelPrice],
+    *,
+    legacy_omp_tie: bool = False,
 ) -> dict[str, Any] | None:
     """The fields that change on an existing row, or None when the row is right."""
     row_ts = row.ts.replace(tzinfo=UTC) if row.ts.tzinfo is None else row.ts
-    take_answer = (answer.output_tokens, answer.ts) >= (row.output_tokens, row_ts)
-    if take_answer:
-        new_in, new_out = answer.input_tokens, answer.output_tokens
-        new_cr, new_cw = answer.cache_read_tokens, answer.cache_write_tokens
-        new_1h = answer.cache_write_1h_tokens if answer.cache_write_1h_tokens is not None else row.cache_write_1h_tokens
-        new_ts = answer.ts if (answer.output_tokens, answer.ts) > (row.output_tokens, row_ts) else row_ts
+    if legacy_omp_tie:
+        if (answer.output_tokens == row.output_tokens and answer.ts > row_ts
+                and answer.line_count > 1):
+            return None
+        if answer.line_count == 1:
+            new_in, new_out = answer.input_tokens, row.output_tokens
+            new_cr, new_cw = answer.cache_read_tokens, row.cache_write_tokens
+            new_1h = row.cache_write_1h_tokens
+            new_ts = row_ts
+        elif answer.output_tokens == row.output_tokens and answer.ts > row_ts:
+            return None
+        elif answer.output_tokens >= row.output_tokens:
+            new_in, new_out = answer.input_tokens, answer.output_tokens
+            new_cr, new_cw = answer.cache_read_tokens, answer.cache_write_tokens
+            new_1h = (answer.cache_write_1h_tokens
+                      if answer.cache_write_1h_tokens is not None else row.cache_write_1h_tokens)
+            new_ts = max(row_ts, answer.ts)
+        else:
+            new_in, new_out = row.input_tokens, row.output_tokens
+            new_cr, new_cw = row.cache_read_tokens, row.cache_write_tokens
+            new_1h = row.cache_write_1h_tokens
+            new_ts = row_ts
     else:
-        new_in, new_out = row.input_tokens, row.output_tokens
-        new_cr, new_cw = row.cache_read_tokens, row.cache_write_tokens
-        new_1h = row.cache_write_1h_tokens
-        new_ts = row_ts
+        take_answer = (answer.output_tokens, answer.ts) >= (row.output_tokens, row_ts)
+        if take_answer:
+            new_in, new_out = answer.input_tokens, answer.output_tokens
+            new_cr, new_cw = answer.cache_read_tokens, answer.cache_write_tokens
+            new_1h = answer.cache_write_1h_tokens if answer.cache_write_1h_tokens is not None else row.cache_write_1h_tokens
+            new_ts = answer.ts if (answer.output_tokens, answer.ts) > (row.output_tokens, row_ts) else row_ts
+        else:
+            new_in, new_out = row.input_tokens, row.output_tokens
+            new_cr, new_cw = row.cache_read_tokens, row.cache_write_tokens
+            new_1h = row.cache_write_1h_tokens
+            new_ts = row_ts
     tokens_changed = (
         (new_in, new_out, new_cr, new_cw, new_1h, new_ts)
         != (row.input_tokens, row.output_tokens, row.cache_read_tokens, row.cache_write_tokens,
@@ -486,6 +581,8 @@ def _plan_existing(
     fields: dict[str, Any] = {}
     if row.message_id is None and answer.message_id:
         fields["message_id"] = answer.message_id
+    if row.task_id is None and answer.task_id is not None:
+        fields["task_id"] = answer.task_id
     if tokens_changed:
         fields.update(input_tokens=new_in, output_tokens=new_out, cache_read_tokens=new_cr,
                       cache_write_tokens=new_cw, cache_write_1h_tokens=new_1h, ts=new_ts)
@@ -494,7 +591,9 @@ def _plan_existing(
         if old_cost is None or new_cost_usd > old_cost + _TOL or tokens_changed:
             need_cost = True
     elif tokens_changed:
-        need_cost = True
+        # A booked cost must not silently disappear when no valid price is
+        # left now: keep the old amount, clear only the split.
+        fields.update({name: None for name in COST_COLUMNS[1:]})
     if need_cost:
         fields.update(new_cost)
     return fields or None
@@ -552,12 +651,22 @@ async def _build_answers(
             key = ("msg", message_key) if message_key else ("uuid", raw_uuid)
             existing = answers.get(key)
             if existing is not None:
+                existing.line_count += 1
                 for u in (event_uuid, *legacy):
                     if u not in existing.uuids:
                         existing.uuids.append(u)
                 existing.legacy_uuids.extend(x for x in legacy if x not in existing.legacy_uuids)
                 if (rec["output_tokens"], ts) < (existing.output_tokens, existing.ts):
                     continue
+                # A better line changes only numbers and time; the file the
+                # collector booked first keeps the attribution and uuid.
+                existing.input_tokens = rec["input_tokens"]
+                existing.output_tokens = rec["output_tokens"]
+                existing.cache_read_tokens = rec["cache_read_tokens"]
+                existing.cache_write_tokens = rec["cache_write_tokens"]
+                existing.cache_write_1h_tokens = rec.get("cache_write_1h_tokens")
+                existing.ts = ts
+                continue
             model = rec["model"]
             provider = rec.get("provider") or _provider_from_model(model)
             if source.outside:
@@ -606,6 +715,9 @@ async def _resolve(
     box_map: dict[str, Any],
     *,
     since: datetime,
+    legacy_omp_tie: bool = False,
+    legacy_source_match: bool = False,
+    legacy_no_missing: bool = False,
 ) -> tuple[dict[uuid.UUID, dict[str, Any]], list[NewRow], dict[uuid.UUID, str], dict[str, int]]:
     updates: dict[uuid.UUID, dict[str, Any]] = {}
     missing: list[NewRow] = []
@@ -638,17 +750,14 @@ async def _resolve(
         by_uuid = {r.message_uuid: r for r in rows}
         used_rows: set[uuid.UUID] = set()
         for answer in chunk:
-            if any(u in removed_uuids for u in answer.uuids) or (
-                answer.message_id is not None and answer.message_id in removed_mids
-            ):
-                stats["removed_skipped"] += 1
-                continue
             row = by_mid.get(answer.message_id) if answer.message_id else None
             if row is None:
                 for u in answer.uuids:
                     if u in by_uuid:
                         row = by_uuid[u]
                         break
+            if row is not None and legacy_source_match and row.source_file != answer.source_file:
+                row = None
             if row is not None:
                 if row.id in used_rows:
                     continue
@@ -657,12 +766,18 @@ async def _resolve(
                 matched_program[row.id] = answer.program
                 row_ts = row.ts.replace(tzinfo=UTC) if row.ts.tzinfo is None else row.ts
                 if row_ts >= since:
-                    fields = _plan_existing(row, answer, prices)
+                    fields = _plan_existing(row, answer, prices, legacy_omp_tie=legacy_omp_tie)
                     if fields:
                         updates[row.id] = fields
                 continue
+            # Removed rows explain a missing row, never an existing one.
+            if any(u in removed_uuids for u in answer.uuids) or (
+                answer.message_id is not None and answer.message_id in removed_mids
+            ):
+                stats["removed_skipped"] += 1
+                continue
             # missing answer
-            if answer.ts < since:
+            if legacy_no_missing or answer.ts < since:
                 continue
             model = answer.model
             provider = answer.provider
@@ -808,9 +923,10 @@ async def _aggregate(
                 elif old_cost is None and new_cost is not None:
                     for store, k in ((report.rows, key), (report.models, mkey)):
                         store[k].price_filled_rows += 1
-                elif old_cost is not None and new_cost is None:
+                if (old_cost is not None and "cost_usd" not in update_fields
+                        and all(update_fields.get(name) is None for name in COST_COLUMNS[1:])):
                     for store, k in ((report.rows, key), (report.models, mkey)):
-                        store[k].cost_cleared_rows += 1
+                        store[k].kept_old_cost_rows += 1
             # A row with an unknown 1-hour share cannot be priced exactly when
             # that share has a higher rate than the 5-minute write.
             projected_1h = (update_fields.get("cache_write_1h_tokens", row.cache_write_1h_tokens)
@@ -873,8 +989,14 @@ async def _apply_batch(
     missing: list[NewRow],
     prices: list[ModelPrice],
     batch: int,
+    *,
+    done: dict[str, int] | None = None,
+    legacy_omp_tie: bool = False,
 ) -> dict[str, int]:
-    done = {"updated": 0, "inserted": 0}
+    done = done if done is not None else {"updated": 0, "inserted": 0, "skipped": 0}
+    done.setdefault("updated", 0)
+    done.setdefault("inserted", 0)
+    done.setdefault("skipped", 0)
     answer_by_uuid: dict[str, Answer] = {}
     answer_by_mid: dict[str, Answer] = {}
     for a in answers.values():
@@ -896,20 +1018,27 @@ async def _apply_batch(
         ids = [row_id for row_id, _ in chunk]
         rows = {
             r.id: r for r in (await session.exec(
-                select(ModelUsageEvent).where(ModelUsageEvent.id.in_(ids)).with_for_update()
+                select(ModelUsageEvent).where(ModelUsageEvent.id.in_(ids))
+                .with_for_update().order_by(ModelUsageEvent.id)
             )).all()
         }
         for row_id, _fields in chunk:
             row = rows.get(row_id)
             if row is None:
+                done["skipped"] += 1
                 continue
             a = _answer_for(row)
             if a is None:
+                done["skipped"] += 1
                 continue
-            fields = _plan_existing(row, a, prices)
+            fields = _plan_existing(row, a, prices, legacy_omp_tie=legacy_omp_tie)
             if not fields:
+                done["skipped"] += 1
                 continue
-            await session.exec(update(ModelUsageEvent).where(ModelUsageEvent.id == row_id).values(**fields))
+            await session.exec(
+                update(ModelUsageEvent).where(ModelUsageEvent.id == row_id).values(**fields)
+                .execution_options(synchronize_session=False)
+            )
             done["updated"] += 1
         await session.commit()
 
@@ -922,6 +1051,8 @@ async def _apply_batch(
             )
             if a is not None:
                 pairs.append((nr, a))
+            else:
+                done["skipped"] += 1
         if not pairs:
             continue
         all_uuids = sorted({u for _, a in pairs for u in a.uuids})
@@ -942,16 +1073,12 @@ async def _apply_batch(
         if all_mids:
             conds.append(ModelUsageEvent.message_id.in_(all_mids))
         rows = list((await session.exec(
-            select(ModelUsageEvent).where(or_(*conds)).with_for_update()
+            select(ModelUsageEvent).where(or_(*conds))
+            .with_for_update().order_by(ModelUsageEvent.id)
         )).all()) if conds else []
         by_mid = {r.message_id: r for r in rows if r.message_id}
         by_uuid = {r.message_uuid: r for r in rows}
         for nr, a in pairs:
-            # Admin removal may have happened meanwhile: never bring it back.
-            if any(u in removed_uuids for u in a.uuids) or (
-                a.message_id is not None and a.message_id in removed_mids
-            ):
-                continue
             row = by_mid.get(a.message_id) if a.message_id else None
             if row is None:
                 for u in a.uuids:
@@ -959,10 +1086,21 @@ async def _apply_batch(
                         row = by_uuid[u]
                         break
             if row is not None:
-                fields = _plan_existing(row, a, prices)
+                fields = _plan_existing(row, a, prices, legacy_omp_tie=legacy_omp_tie)
                 if fields:
-                    await session.exec(update(ModelUsageEvent).where(ModelUsageEvent.id == row.id).values(**fields))
+                    await session.exec(
+                        update(ModelUsageEvent).where(ModelUsageEvent.id == row.id).values(**fields)
+                        .execution_options(synchronize_session=False)
+                    )
                     done["updated"] += 1
+                else:
+                    done["skipped"] += 1
+                continue
+            # Admin removal may have happened meanwhile: never bring it back.
+            if any(u in removed_uuids for u in a.uuids) or (
+                a.message_id is not None and a.message_id in removed_mids
+            ):
+                done["skipped"] += 1
                 continue
             try:
                 async with session.begin_nested():
@@ -975,13 +1113,21 @@ async def _apply_batch(
                 if a.message_id:
                     conditions.append(ModelUsageEvent.message_id == a.message_id)
                 row = (await session.exec(
-                    select(ModelUsageEvent).where(or_(*conditions)).with_for_update()
+                    select(ModelUsageEvent).where(or_(*conditions))
+                    .with_for_update().order_by(ModelUsageEvent.id)
                 )).first()
                 if row is not None:
-                    fields = _plan_existing(row, a, prices)
+                    fields = _plan_existing(row, a, prices, legacy_omp_tie=legacy_omp_tie)
                     if fields:
-                        await session.exec(update(ModelUsageEvent).where(ModelUsageEvent.id == row.id).values(**fields))
+                        await session.exec(
+                            update(ModelUsageEvent).where(ModelUsageEvent.id == row.id).values(**fields)
+                            .execution_options(synchronize_session=False)
+                        )
                         done["updated"] += 1
+                    else:
+                        done["skipped"] += 1
+                else:
+                    done["skipped"] += 1
         await session.commit()
     return done
 
@@ -1003,17 +1149,25 @@ async def run_backfill(
     batch: int = BATCH,
     require_backup: bool = True,
     programs: set[str] | None = None,
+    machine: bool | None = None,
+    legacy_omp_tie: bool = False,
+    legacy_source_match: bool = False,
+    legacy_no_missing: bool = False,
 ) -> BackfillRun:
     tzinfo = zone(tz)
     if apply and require_backup and backup is None:
         raise BackupError("--apply needs --backup <file>")
     if apply and backup is not None:
-        check_backup(backup, now=now)
+        min_rows = await _backup_min_rows(session, now)
+        await session.commit()
+        check_backup(backup, now=now, min_rows=min_rows)
+    machine_on = await usage_scope.machine_enabled(session) if machine is None else bool(machine)
     async with _exclusive(session):
         sources, slug_map, workspace_map, _places = await _sources(
             session, agent_base_paths=agent_base_paths, boss_base_paths=boss_base_paths,
             heads_root=heads_root, places_root=places_root,
             agent_slug_map=agent_slug_map, task_workspace_map=task_workspace_map,
+            machine=machine_on,
         )
         if programs is not None:
             sources = [s for s in sources if s.program in programs]
@@ -1023,17 +1177,36 @@ async def run_backfill(
             session, sources, since=since, agent_slug_map=slug_map, task_workspace_map=workspace_map,
             programs=programs,
         )
+        plan_stats["machine_off"] = int(not machine_on)
         updates, missing, matched_program, resolve_stats = await _resolve(
-            session, answers, prices, box_map, since=since,
+            session, answers, prices, box_map, since=since, legacy_omp_tie=legacy_omp_tie,
+            legacy_source_match=legacy_source_match, legacy_no_missing=legacy_no_missing,
         )
         before = await _aggregate(
             session, since=since, tzinfo=tzinfo, updates=updates, missing=missing,
             matched_program=matched_program, prices=prices,
         )
-        before.stats = {**plan_stats, **resolve_stats}
+        before.stats = {**plan_stats, **resolve_stats, "skipped": 0}
         if not apply:
-            return BackfillRun(before=before, after=None, applied={"updated": 0, "inserted": 0}, stats=before.stats)
-        applied = await _apply_batch(session, answers, updates, missing, prices, batch)
+            return BackfillRun(
+                before=before, after=None,
+                applied={"updated": 0, "inserted": 0, "skipped": 0}, stats=before.stats,
+            )
+        applied = {"updated": 0, "inserted": 0, "skipped": 0}
+        try:
+            await _apply_batch(
+                session, answers, updates, missing, prices, batch,
+                done=applied, legacy_omp_tie=legacy_omp_tie,
+            )
+        except BaseException as exc:
+            print(
+                f"backfill stopped: updated={applied['updated']} inserted={applied['inserted']} "
+                f"skipped={applied['skipped']} ({type(exc).__name__})",
+                file=sys.stderr,
+            )
+            raise
+        before.stats["skipped"] = applied["skipped"]
+        session.expire_all()
         final_program = await _matched_programs(session, answers)
         after = await _aggregate(
             session, since=since, tzinfo=tzinfo, updates={}, missing=[],
@@ -1069,6 +1242,8 @@ def render_report(report: Report, *, model_table: bool = False) -> str:
             week, scope, program, b = key
             model = None
         notes = []
+        if b.kept_old_cost_rows:
+            notes.append(f"{b.kept_old_cost_rows} rows kept old cost, split null (no price)")
         if b.uncertain_1h_rows:
             notes.append(f"{b.uncertain_1h_rows} rows priced too low; 1h share unknown")
         if b.unpriced:
@@ -1095,13 +1270,15 @@ def render_report(report: Report, *, model_table: bool = False) -> str:
     stats = report.stats
     if stats:
         lines.append("")
+        machine_note = " machine=off (host folders left out)" if stats.get("machine_off") else " machine=on"
         lines.append(
             f"files={stats.get('files', 0)} unreadable={stats.get('unreadable_files', 0)} "
             f"broken={stats.get('broken_files', 0)} removed_skipped={stats.get('removed_skipped', 0)} "
+            f"skipped={stats.get('skipped', 0)} "
             f"missing_without_agent={stats.get('missing_no_agent', 0)} "
             f"missing_without_task={stats.get('missing_no_task', 0)} "
             f"missing_without_box={stats.get('missing_no_box', 0)} "
-            f"missing_without_session={stats.get('missing_no_session', 0)}"
+            f"missing_without_session={stats.get('missing_no_session', 0)}{machine_note}"
         )
     return "\n".join(lines)
 

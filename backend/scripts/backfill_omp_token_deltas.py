@@ -1,8 +1,9 @@
 """Thin wrapper: omp correction through the shared transcript backfill.
 
 Old CLI kept: ``--dry-run`` computes but does not write; without it the
-correction is applied. The shared service books missing omp answers too and
-repairs cache-read splits; Claude and other programs are skipped here.
+correction is applied and now needs ``--backup <file>`` like the new script.
+The shared service books missing omp answers too and repairs cache-read
+splits; Claude and other programs are skipped here.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ async def _run(args: argparse.Namespace) -> None:
             agent_base_paths=args.agent_base_path,
             places_root=args.places_root,
             heads_root=args.heads_root,
-            require_backup=False,
+            require_backup=True,
             programs={"omp"},
         )
     if args.dry_run:
@@ -59,13 +60,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dry-run", action="store_true",
                         help="Compute corrections but do not commit.")
-    parser.add_argument("--backup", default=None, help="Optional database dump to check before writing.")
+    parser.add_argument("--backup", metavar="FILE",
+                        help="A pg_dump younger than one hour; needed without --dry-run.")
     parser.add_argument("--since", type=_parse_since, default=DEFAULT_SINCE)
     parser.add_argument("--tz", default="UTC")
     parser.add_argument("--agent-base-path", action="append", default=None)
     parser.add_argument("--heads-root", default=None)
     parser.add_argument("--places-root", default=None)
     args = parser.parse_args()
+    if not args.dry_run and not args.backup:
+        parser.error("apply needs --backup <file> (a pg_dump check younger than one hour)")
     try:
         asyncio.run(_run(args))
     except (BackupError, BackfillBusy) as exc:

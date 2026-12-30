@@ -13,11 +13,16 @@ import gzip
 import json
 import os
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from app.models.model_usage import ModelPrice, ModelUsageEvent, ModelUsageRemoved
+from app.models.model_usage import (
+    ModelPrice,
+    ModelUsageEvent,
+    ModelUsageHarvestState,
+    ModelUsageRemoved,
+)
 from app.services import usage_backfill
 from app.services.token_harvester import (
     COST_COLUMNS,
@@ -25,7 +30,9 @@ from app.services.token_harvester import (
     match_price,
     message_key,
     request_tokens,
+    run_harvest,
 )
+from sqlalchemy import delete
 from sqlmodel import select
 
 from tests.test_harvest_answer_once import line
@@ -49,11 +56,24 @@ def cline(uuid_: str, mid: str, *, out: int, ts: str, inp: int = 10, cr: int = 1
     return json.dumps(d)
 
 
+def dump_sql(*, usage_rows: int | None = 0) -> str:
+    block = ""
+    if usage_rows is not None:
+        block = (
+            "COPY public.model_usage_events (id) FROM stdin;\n"
+            + "".join(f"{i}\t\n" for i in range(usage_rows))
+            + "\\.\n"
+        )
+    return (
+        "-- PostgreSQL database dump\n"
+        + block
+        + "-- PostgreSQL database dump complete\n"
+    )
+
+
 def make_backup(tmp_path: Path, *, age: float = 0, content: str | None = None) -> Path:
     p = tmp_path / "dump.sql.gz"
-    data = content if content is not None else (
-        "-- PostgreSQL database dump\n-- PostgreSQL database dump complete\n"
-    )
+    data = content if content is not None else dump_sql()
     with gzip.open(p, "wt") as fh:
         fh.write(data)
     now = datetime.now(UTC).timestamp()
@@ -225,6 +245,7 @@ async def test_dry_run_apply_and_second_run_are_the_same_and_idempotent(
         "since": datetime(2026, 10, 12, tzinfo=UTC), "tz": "America/New_York",
         "agent_base_paths": [str(agents)], "boss_base_paths": [str(boss_base)],
         "heads_root": str(tmp_path / "no-heads"), "places_root": str(tmp_path / "no-places"),
+        "machine": True,
     }
     dry = await usage_backfill.run_backfill(session, apply=False, **kwargs)
     session.expire_all()
@@ -252,7 +273,8 @@ async def test_dry_run_apply_and_second_run_are_the_same_and_idempotent(
     session.expire_all()
     prices = list((await session.exec(select(ModelPrice))).all())
     rows = {r.message_uuid: r for r in (await session.exec(select(ModelUsageEvent))).all()}
-    assert rows["u-dupb"].output_tokens == 80
+    assert rows["u-dupa"].output_tokens == 80
+    assert "u-dupb" not in rows
     assert rows["u-revb"].output_tokens == 90
     assert "u-removed" not in rows
     assert "u-one" in rows and rows["u-one"].cache_write_1h_tokens == 4_000
@@ -297,8 +319,8 @@ async def test_dry_run_apply_and_second_run_are_the_same_and_idempotent(
     # Broken file valid answer still booked.
     assert "u-broken" in rows
     # Metadata/attribution: task/cwd-attributed missing answer has agent and task.
-    assert rows["u-dupb"].agent_id == agent.id
-    assert rows["u-dupb"].task_id == task.id
+    assert rows["u-dupa"].agent_id == agent.id
+    assert rows["u-dupa"].task_id == task.id
 
     # Output: no paths; outside/inside and unknown-model line; second apply changes 0.
     text = usage_backfill.format_report(applied, "America/New_York")
@@ -308,7 +330,7 @@ async def test_dry_run_apply_and_second_run_are_the_same_and_idempotent(
     second = await usage_backfill.run_backfill(
         session, apply=True, backup=backup, **kwargs,
     )
-    assert second.applied == {"updated": 0, "inserted": 0}
+    assert second.applied == {"updated": 0, "inserted": 0, "skipped": 0}
     assert second.after is not None
     assert all(b.missing_rows == 0 and b.too_low_rows == 0 for b in second.after.rows.values())
     for b in second.after.rows.values():
@@ -446,6 +468,367 @@ async def test_backup_validation_lock_unknown_model_and_uncertain_note(session, 
     assert "?" in text
 
 
+@pytest.mark.asyncio
+async def test_better_line_keeps_uuids_and_keeps_row_when_another_uuid_was_removed(
+    session, tmp_path, make_agent, make_board, make_task,
+):
+    agent = await make_agent(name="Rex")
+    board = await make_board()
+    task = await make_task(board.id, workspace_path=CWD)
+    p = price("claude-sonnet-4-*", 3.0, 15.0, 0.3, 3.75, 10.0)
+    session.add(p)
+    agents = tmp_path / "agents"
+    d = agents / "rex" / "claude-config" / "projects" / "proj"
+    d.mkdir(parents=True)
+    key1 = message_key("m1", "r1")
+    key2 = message_key("m2", "r2")
+    # First file carries the low line under u-first; second file the better line.
+    f1 = d / "a.jsonl"
+    f2 = d / "b.jsonl"
+    f1.write_text(cline("u-first", "m1", out=5, ts="2026-12-22T10:00:00Z", rid="r1") + "\n")
+    f2.write_text(
+        cline("u-better", "m1", out=80, ts="2026-12-22T10:00:01Z", rid="r1") + "\n"
+        + cline("u-keep", "m2", out=5, ts="2026-12-22T10:00:02Z", rid="r2") + "\n"
+        + cline("u-removed-line", "m2", out=90, ts="2026-12-22T10:00:03Z", rid="r2") + "\n"
+    )
+    old1 = ModelUsageEvent(
+        id=uuid.uuid4(), agent_id=agent.id, task_id=task.id, harness="cli-bridge",
+        model=OPUS, provider="anthropic", session_id="s1", message_uuid="u-first",
+        message_id=None, input_tokens=10, output_tokens=5, cache_read_tokens=100,
+        cache_write_tokens=5_000, cache_write_1h_tokens=0,
+        **row_cost([p], OPUS, datetime(2026, 12, 22, 10, tzinfo=UTC), 10, 5, 100, 5000, 0),
+        ts=datetime(2026, 12, 22, 10, tzinfo=UTC), source_file=str(f1), origin="chat",
+    )
+    old2 = ModelUsageEvent(
+        id=uuid.uuid4(), agent_id=agent.id, task_id=task.id, harness="cli-bridge",
+        model=OPUS, provider="anthropic", session_id="s2", message_uuid="u-keep",
+        message_id=None, input_tokens=10, output_tokens=5, cache_read_tokens=100,
+        cache_write_tokens=5_000, cache_write_1h_tokens=0,
+        **row_cost([p], OPUS, datetime(2026, 12, 22, 10, 0, 2, tzinfo=UTC), 10, 5, 100, 5000, 0),
+        ts=datetime(2026, 12, 22, 10, 0, 2, tzinfo=UTC), source_file=str(f2), origin="chat",
+    )
+    removed = ModelUsageRemoved(
+        id=uuid.uuid4(), harness="cli-bridge", model=OPUS, session_id="s2",
+        message_uuid="u-removed-line", message_id=key2,
+        input_tokens=10, output_tokens=90, cache_read_tokens=100, cache_write_tokens=5000,
+        ts=datetime(2026, 12, 22, 10, 0, 3, tzinfo=UTC), source_file=str(f2),
+        removed_at=datetime.now(UTC), reason="transcript", kept_id=old2.id,
+    )
+    session.add_all([old1, old2, removed])
+    await session.commit()
+    run = await usage_backfill.run_backfill(
+        session, apply=True, backup=make_backup(tmp_path),
+        since=datetime(2026, 10, 12, tzinfo=UTC),
+        agent_base_paths=[str(agents)], boss_base_paths=[], heads_root=str(tmp_path / "h"),
+        places_root=str(tmp_path / "p"), agent_slug_map={"rex": agent.id},
+        task_workspace_map={}, machine=True,
+    )
+    session.expire_all()
+    rows = {r.message_uuid: r for r in (await session.exec(select(ModelUsageEvent))).all()}
+    assert set(rows) == {"u-first", "u-keep"}
+    assert rows["u-first"].output_tokens == 80
+    assert rows["u-first"].message_id == key1
+    assert rows["u-keep"].output_tokens == 90
+    assert rows["u-keep"].message_id == key2
+    assert run.applied == {"updated": 2, "inserted": 0, "skipped": 0}
+
+
+@pytest.mark.asyncio
+async def test_machine_off_does_not_open_host_folders_and_says_so(
+    session, tmp_path, monkeypatch,
+):
+    host = tmp_path / "host-projects"
+    (host / "other").mkdir(parents=True)
+    (host / "other" / "op.jsonl").write_text(
+        cline("u-host", "m-host", out=10, ts="2026-12-22T10:00:00Z", rid="req_host") + "\n")
+    real_glob = Path.glob
+
+    def guarded(self, pattern, *args, **kwargs):
+        if "host-projects" in str(self):
+            raise AssertionError("host folder opened while machine is off")
+        return real_glob(self, pattern, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "glob", guarded)
+    run = await usage_backfill.run_backfill(
+        session, agent_base_paths=[], boss_base_paths=[str(host)],
+        heads_root=str(tmp_path / "h"), places_root=str(tmp_path / "p"), machine=False,
+    )
+    text = usage_backfill.format_report(run, "UTC")
+    assert "left out" in text
+    assert run.stats["machine_off"] == 1
+    assert (await session.exec(select(ModelUsageEvent))).all() == []
+
+
+@pytest.mark.asyncio
+async def test_no_price_now_keeps_booked_cost_and_prints_count(
+    session, tmp_path,
+):
+    p = price("claude-sonnet-4-*", 3.0, 15.0, 0.3, 3.75, 10.0)
+    session.add(p)
+    f = tmp_path / "a.jsonl"
+    f.write_text(cline("u1", "m1", out=40, ts="2026-12-22T10:00:00Z", rid="req") + "\n")
+    row = ModelUsageEvent(
+        id=uuid.uuid4(), harness="cli-bridge", model="gone-model", provider="anthropic",
+        session_id="s", message_uuid="u1", message_id=message_key("m1", "req"),
+        input_tokens=1, output_tokens=1, cache_read_tokens=0, cache_write_tokens=0,
+        cost_usd=12.34, cost_fresh_usd=1.0, cost_cache_read_usd=0.0,
+        cost_cache_write_5m_usd=0.0, cost_cache_write_1h_usd=0.0,
+        ts=datetime(2026, 12, 22, 9, tzinfo=UTC), source_file=str(f), origin="chat",
+    )
+    session.add(row)
+    await session.commit()
+    # Place the transcript under an agent base so the backfill reads it.
+    agent_dir = tmp_path / "agents" / "rex" / "claude-config" / "projects" / "proj"
+    agent_dir.mkdir(parents=True)
+    row.source_file = str(agent_dir / "a.jsonl")
+    (agent_dir / "a.jsonl").write_text(f.read_text())
+    row.ts = datetime(2026, 12, 22, 10, tzinfo=UTC)
+    row.message_id = message_key("m1", "req")
+    await session.commit()
+    run = await usage_backfill.run_backfill(
+        session, apply=True, backup=make_backup(tmp_path),
+        agent_base_paths=[str(tmp_path / "agents")], boss_base_paths=[],
+        heads_root=str(tmp_path / "h"), places_root=str(tmp_path / "p"),
+        agent_slug_map={}, task_workspace_map={}, machine=True,
+    )
+    session.expire_all()
+    got = (await session.exec(select(ModelUsageEvent))).one()
+    assert got.cost_usd == pytest.approx(12.34)
+    assert got.cost_fresh_usd is None and got.cost_cache_read_usd is None
+    assert got.input_tokens == 10 and got.output_tokens == 40
+    text = usage_backfill.format_report(run, "UTC")
+    assert "kept old cost" in text and "1" in text
+
+
+def test_backup_data_block_count_and_old_copy(tmp_path):
+    # check_backup requires the model_usage_events data block and enough rows.
+    with pytest.raises(usage_backfill.BackupError):
+        usage_backfill.check_backup(make_backup(tmp_path, content=dump_sql(usage_rows=None)), min_rows=1)
+    with pytest.raises(usage_backfill.BackupError):
+        usage_backfill.check_backup(make_backup(tmp_path, content=dump_sql(usage_rows=1)), min_rows=2)
+    usage_backfill.check_backup(make_backup(tmp_path, content=dump_sql(usage_rows=2)), min_rows=2)
+    # Raw custom format without pg_restore says which command makes the right file.
+    custom = tmp_path / "custom.dump"
+    custom.write_bytes(b"PGDMP\x00not-a-plain-gzip")
+    try:
+        usage_backfill.check_backup(custom, min_rows=0)
+    except usage_backfill.BackupError as exc:
+        assert "pg_dump" in str(exc) or "pg_restore" in str(exc)
+
+
+@pytest.mark.asyncio
+async def test_collector_and_script_agree_field_by_field_and_are_idempotent_both_ways(
+    session, tmp_path, make_agent, make_board, make_task,
+):
+    await make_agent(name="Rex")
+    board = await make_board()
+    task = await make_task(board.id, workspace_path=CWD)
+    base_opus = price("claude-sonnet-4-*", 3.0, 15.0, 0.3, 3.75, 10.0)
+    step_opus = ModelPrice(
+        id=uuid.uuid4(), model_pattern="claude-sonnet-4-*", input_per_mtok=10.0,
+        output_per_mtok=50.0, cache_read_per_mtok=1.0, cache_write_per_mtok=5.0,
+        cache_write_1h_per_mtok=20.0, prompt_over_tokens=1_000, priority=80,
+        valid_from=datetime(2020, 1, 1, tzinfo=UTC), currency="USD",
+    )
+    omp_p = price(OMP_MODEL, 0.6, 2.2, 0.06, 0.12)
+    session.add_all([base_opus, step_opus, omp_p])
+
+    agents = tmp_path / "agents"
+    claude_dir = agents / "rex" / "claude-config" / "projects" / "proj"
+    omp_dir = agents / "rex" / "omp-sessions" / "w"
+    claude_dir.mkdir(parents=True)
+    omp_dir.mkdir(parents=True)
+    boss = tmp_path / "boss-projects"
+    (boss / "other").mkdir(parents=True)
+    places = tmp_path / "places"
+    place_id = uuid.uuid4()
+    place_dir = places / str(place_id) / "omp" / "w"
+    place_dir.mkdir(parents=True)
+    heads = tmp_path / "heads"
+    run_id = str(uuid.uuid4())
+    head_dir = heads / run_id
+    (head_dir / "claude-config" / "projects" / "proj").mkdir(parents=True)
+    (head_dir / "spec.json").write_text(json.dumps({
+        "run_id": run_id, "harness": "claude", "task_id": str(task.id), "locality": "local",
+    }))
+
+    def with_session(text_line: str, session_id: str) -> str:
+        d = json.loads(text_line)
+        d["sessionId"] = session_id
+        return json.dumps(d)
+
+    f_dup1 = claude_dir / "a1_dup_low.jsonl"
+    f_dup2 = claude_dir / "a2_dup_high.jsonl"
+    f_dup1.write_text(with_session(cline("dup_first", "m_dup", out=5, ts="2026-12-22T10:00:00Z",
+                                         cw=10, rid="r_dup"), "s-first") + "\n")
+    f_dup2.write_text(with_session(cline("dup_second", "m_dup", out=90, ts="2026-12-22T10:00:01Z",
+                                         cw=10, rid="r_dup"), "s-second") + "\n")
+    (claude_dir / "c_multi.jsonl").write_text(
+        cline("multi1", "m_multi", out=5, ts="2026-12-22T10:00:02Z", cw=10, rid="r_multi") + "\n"
+        + cline("multi2", "m_multi", out=80, ts="2026-12-22T10:00:03Z", cw=10, rid="r_multi") + "\n"
+    )
+    f_old = claude_dir / "d_old.jsonl"
+    f_old.write_text(cline("u_old", "m_old", out=40, ts="2026-12-22T10:00:04Z", cw=10, rid="r_old") + "\n")
+    (claude_dir / "e_removed.jsonl").write_text(
+        cline("u_removed", "m_removed", out=30, ts="2026-12-22T10:00:05Z", cw=10, rid="r_removed") + "\n"
+    )
+    (claude_dir / "f_prompt.jsonl").write_text(
+        cline("u_prompt", "m_prompt", out=20, ts="2026-12-22T10:00:06Z", inp=50_000, cw=10,
+              rid="r_prompt") + "\n"
+    )
+    omp_file = omp_dir / "sess.jsonl"
+    omp_file.write_text(
+        _make_omp_line(short_id="o1", response_id="rdup", input_tokens=50_000, output_tokens=10,
+                       cache_read=0, cache_write=0, timestamp="2026-12-22T10:00:07Z") + "\n"
+        + _make_omp_line(short_id="o2", response_id="rdup", input_tokens=50_000, output_tokens=10,
+                         cache_read=0, cache_write=0, timestamp="2026-12-22T10:00:08Z") + "\n"
+    )
+    place_file = place_dir / "place.jsonl"
+    place_file.write_text(
+        _make_omp_line(short_id="p1", response_id="rp", input_tokens=100, output_tokens=7,
+                       cache_read=50, cache_write=0, timestamp="2026-12-22T10:00:09Z") + "\n"
+    )
+    (head_dir / "claude-config" / "projects" / "proj" / "head.jsonl").write_text(
+        cline("u_head", "m_head", out=15, ts="2026-12-22T10:00:10Z", cw=10, rid="r_head") + "\n"
+    )
+    outside_file = boss / "other" / "op.jsonl"
+    outside_file.write_text(with_session(
+        cline("u_op", "m_op", out=11, ts="2026-12-22T10:00:11Z", cw=10, rid="r_op"),
+        "outside-session",
+    ) + "\n")
+
+    old_cost = row_cost([base_opus], OPUS, datetime(2026, 12, 22, 10, tzinfo=UTC), 1, 10, 1, 0, 0)
+    expected_prompt_cost = cost_columns(
+        match_price(OPUS, datetime(2026, 12, 22, 10, 0, 6, tzinfo=UTC),
+                    [base_opus, step_opus], 50_000 + 100 + 10),
+        50_000, 20, 100, 10, 0,
+    )["cost_usd"]
+
+    async def seed_legacy():
+        session.add(ModelUsageEvent(
+            id=uuid.uuid4(), harness="cli-bridge", model=OPUS, provider="anthropic",
+            session_id="s1", message_uuid="u_old", message_id=None,
+            input_tokens=1, output_tokens=10, cache_read_tokens=1, cache_write_tokens=0,
+            cost_usd=old_cost["cost_usd"], ts=datetime(2026, 12, 22, 10, tzinfo=UTC),
+            source_file=str(f_old), origin="chat",
+        ))
+        session.add(ModelUsageRemoved(
+            id=uuid.uuid4(), harness="cli-bridge", model=OPUS, session_id="s1",
+            message_uuid="u_removed", message_id=None, input_tokens=10, output_tokens=30,
+            cache_read_tokens=100, cache_write_tokens=0,
+            ts=datetime(2026, 12, 22, 10, tzinfo=UTC), source_file=str(claude_dir / "e_removed.jsonl"),
+            removed_at=datetime.now(UTC), reason="transcript", kept_id=uuid.uuid4(),
+        ))
+        await session.commit()
+
+    async def clear_usage():
+        await session.execute(delete(ModelUsageEvent))
+        await session.execute(delete(ModelUsageHarvestState))
+        await session.execute(delete(ModelUsageRemoved))
+        await session.commit()
+
+    async def all_rows():
+        session.expire_all()
+        return list((await session.exec(select(ModelUsageEvent))).all())
+
+    def norm(value):
+        if isinstance(value, datetime):
+            v = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+            return v.isoformat()
+        if isinstance(value, float):
+            return round(value, 10)
+        if isinstance(value, uuid.UUID):
+            return str(value)
+        return value
+
+    fields = (
+        "agent_id", "task_id", "harness", "head_run_id", "locality", "model", "provider",
+        "session_id", "message_uuid", "message_id", "input_tokens", "output_tokens",
+        "cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens", *COST_COLUMNS,
+        "ts", "source_file", "origin", "box_host_id",
+    )
+
+    def snapshot(rows):
+        return [
+            {name: norm(getattr(row, name)) for name in fields}
+            for row in sorted(rows, key=lambda r: (str(r.message_uuid), str(r.message_id), str(r.source_file)))
+        ]
+
+    harvest_kwargs = {
+        "machine": True,
+        "agent_base_paths": [str(agents)],
+        "boss_base_paths": [str(boss)],
+        "grok_log_path": str(tmp_path / "none-grok.jsonl"),
+        "grok_sessions_path": str(tmp_path / "none-grok-sessions"),
+        "hermes_state_db_path": str(tmp_path / "none-hermes.db"),
+        "heads_root": str(heads),
+        "places_root": str(places),
+    }
+    script_kwargs = {
+        "since": datetime(2026, 10, 12, tzinfo=UTC),
+        "tz": "UTC",
+        "machine": True,
+        "agent_base_paths": [str(agents)],
+        "boss_base_paths": [str(boss)],
+        "heads_root": str(heads),
+        "places_root": str(places),
+    }
+
+    # Collector first, script second: script changes nothing.
+    await seed_legacy()
+    await run_harvest(session, **harvest_kwargs)
+    collector_rows = await all_rows()
+    collector_snap = snapshot(collector_rows)
+    by_uuid = {r.message_uuid: r for r in collector_rows}
+    assert by_uuid["dup_first"].output_tokens == 90
+    assert by_uuid["dup_first"].session_id == "s-first"
+    assert by_uuid["dup_first"].source_file == str(f_dup1)
+    assert by_uuid["u_head"].head_run_id == run_id
+    assert by_uuid["u_op"].origin == "terminal"
+    assert by_uuid["u_op"].session_id != "outside-session"
+    assert by_uuid["u_old"].message_id == message_key("m_old", "r_old")
+    assert "u_removed" not in by_uuid
+    prompt_row = by_uuid["u_prompt"]
+    assert prompt_row.cost_usd == pytest.approx(expected_prompt_cost)
+
+    second = await usage_backfill.run_backfill(
+        session, apply=True, backup=make_backup(tmp_path), **script_kwargs,
+    )
+    assert (second.applied["updated"], second.applied["inserted"]) == (0, 0)
+    assert snapshot(await all_rows()) == collector_snap
+
+    # Script first, collector second: collector changes nothing.
+    await clear_usage()
+    await seed_legacy()
+    scripted = await usage_backfill.run_backfill(
+        session, apply=True, backup=make_backup(tmp_path), **script_kwargs,
+    )
+    script_rows = await all_rows()
+    script_snap = snapshot(script_rows)
+    collector2 = await run_harvest(session, **harvest_kwargs)
+    assert collector2.get("new_events", 0) == 0
+    assert collector2.get("raised_events", 0) == 0
+    assert snapshot(await all_rows()) == script_snap
+    assert scripted.applied["inserted"] > 0
+
+
+def test_omp_duplicate_uuid_is_not_its_own_predecessor(tmp_path):
+    from app.services.token_harvester import harvest_file
+
+    f = tmp_path / "sess.jsonl"
+    l1 = _make_omp_line(short_id="a1", response_id="r1", input_tokens=50_000,
+                        output_tokens=10, cache_read=0, cache_write=0,
+                        timestamp="2026-12-22T10:00:00Z")
+    l2 = _make_omp_line(short_id="a2", response_id="r1", input_tokens=50_000,
+                        output_tokens=10, cache_read=0, cache_write=0,
+                        timestamp="2026-12-22T10:00:01Z")
+    f.write_text(l1 + "\n" + l2 + "\n")
+    records = harvest_file(str(f))
+    assert [(r["input_tokens"], r["cache_read_tokens"]) for r in records] == [
+        (50_000, 0), (50_000, 0),
+    ]
+
+
 def test_new_script_cli_requires_backup_for_apply(monkeypatch, capsys):
     from scripts import backfill_usage_from_transcripts
 
@@ -453,3 +836,55 @@ def test_new_script_cli_requires_backup_for_apply(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         backfill_usage_from_transcripts.main()
     assert "--backup" in capsys.readouterr().err
+
+
+def test_old_omp_cli_requires_backup_when_applying(monkeypatch, capsys):
+    from scripts import backfill_omp_token_deltas
+
+    monkeypatch.setattr("sys.argv", ["backfill_omp_token_deltas"])
+    with pytest.raises(SystemExit):
+        backfill_omp_token_deltas.main()
+    assert "--backup" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_old_dump_copied_anew_is_rejected_by_row_count(session, tmp_path):
+    session.add(price("claude-sonnet-4-*", 3.0, 15.0, 0.3, 3.75, 10.0))
+    for i in range(3):
+        session.add(ModelUsageEvent(
+            id=uuid.uuid4(), harness="cli-bridge", model=OPUS, provider="anthropic",
+            session_id="s", message_uuid=f"old-{i}", input_tokens=1, output_tokens=1,
+            ts=datetime(2026, 12, 22, tzinfo=UTC),
+            harvested_at=datetime.now(UTC) - timedelta(hours=2), source_file="f",
+        ))
+    await session.commit()
+    kwargs = {
+        "apply": True, "agent_base_paths": [], "boss_base_paths": [],
+        "heads_root": str(tmp_path / "h"), "places_root": str(tmp_path / "p"),
+        "machine": False,
+    }
+    with pytest.raises(usage_backfill.BackupError):
+        await usage_backfill.run_backfill(
+            session, backup=make_backup(tmp_path, content=dump_sql(usage_rows=2)), **kwargs,
+        )
+    run = await usage_backfill.run_backfill(
+        session, backup=make_backup(tmp_path, content=dump_sql(usage_rows=3)), **kwargs,
+    )
+    assert run.applied["updated"] == 0
+
+
+@pytest.mark.asyncio
+async def test_broken_off_apply_prints_state(session, tmp_path, monkeypatch, capsys):
+    async def fail(*args, **kwargs):
+        kwargs["done"]["updated"] = 1
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(usage_backfill, "_apply_batch", fail)
+    with pytest.raises(RuntimeError):
+        await usage_backfill.run_backfill(
+            session, apply=True, backup=make_backup(tmp_path),
+            agent_base_paths=[], boss_base_paths=[],
+            heads_root=str(tmp_path / "h"), places_root=str(tmp_path / "p"),
+            machine=False,
+        )
+    assert "backfill stopped: updated=1" in capsys.readouterr().err

@@ -47,7 +47,8 @@ def _run(args: argparse.Namespace):
             )
             print(format_report(run, args.tz))
             if args.apply:
-                print(f"applied: updated={run.applied['updated']} inserted={run.applied['inserted']}")
+                print(f"applied: updated={run.applied['updated']} inserted={run.applied['inserted']} "
+                      f"skipped={run.applied.get('skipped', 0)}")
             else:
                 print(f"dry run: planned updates={run.stats.get('planned_updates', 0)} "
                       f"missing={run.stats.get('missing_rows', 0)}")
