@@ -100,3 +100,78 @@ export function mkOverview(models: OverviewModel[] = MODELS): UsageOverview {
     models,
   };
 }
+
+const DAY = 86_400_000;
+const NOTHING: UsageSlice = { tokens: 0, list_usd: null };
+
+/** What one made-up day held: its own mix of models, so every period has other numbers. */
+function dayModels(date: string): OverviewModel[] {
+  const n = Math.round(Date.parse(`${date}T00:00:00Z`) / DAY);
+  if (date === "2026-12-25" || n % 17 === 0) return [];
+  const wave = (step: number) => 0.15 + ((n * step) % 11) / 10;
+  const recent = Math.max(0.05, 1 - (Date.UTC(2026, 11, 30) / DAY - n) / 380);
+  return MODELS.map((m, i) => ({ m, by: (m.where === "local" ? recent ** 2 : 1) * recent * wave(i * 2 + 3) * 0.2 }))
+    .filter(({ m }, i) => i < 3 || (n + i) % 3 === 0 || m.where === "local")
+    .map(({ m, by }) => ({
+      ...m,
+      ...scale(m, by),
+      parts: m.parts?.map((p) => ({ ...p, ...scale(p, by) })),
+    }));
+}
+
+function addModels(all: OverviewModel[]): OverviewModel[] {
+  const add = (a: UsageSlice, b: UsageSlice): UsageSlice => ({ tokens: a.tokens + b.tokens, list_usd: a.list_usd === null && b.list_usd === null ? null : (a.list_usd ?? 0) + (b.list_usd ?? 0) });
+  const out = new Map<string, OverviewModel>();
+  for (const m of all) {
+    const seen = out.get(m.model);
+    out.set(m.model, seen ? { ...seen, ...add(seen, m), parts: seen.parts?.map((p, i) => ({ ...p, ...add(p, m.parts![i]) })) } : m);
+  }
+  return [...out.values()];
+}
+
+const pairOf = (models: OverviewModel[]): UsagePair => ({ cloud: total(models, "cloud"), local: total(models, "local") });
+
+/**
+ * The server's answer for a picked period, or for the running week without one.
+ * Today is Wednesday, 2026-12-30, unless said otherwise. In every answer the sum of the days is the
+ * sum of the sources and of the models. 2026-12-25 held nothing.
+ */
+export function mkAnswer(period?: { from: string; to: string }, now = "2026-12-30"): UsageOverview {
+  const today = Date.parse(`${now}T00:00:00Z`);
+  const monday = today - ((new Date(today).getUTCDay() + 6) % 7) * DAY;
+  const date = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const at = "2026-12-30T17:00:00Z";
+  const span = (from: number, to: number) => Array.from({ length: Math.max(0, (to - from) / DAY + 1) }, (_, i) => date(from + i * DAY));
+  const held = (dates: string[]) => addModels(dates.flatMap(dayModels));
+  const { from, to } = period ?? { from: date(monday), to: date(today) };
+  const models = held(span(Date.parse(from), Date.parse(to))).sort((a, b) => b.tokens - a.tokens);
+  const { cloud, local } = pairOf(models);
+  const part = (s: UsageSlice, by: number) => (s.tokens > 0 ? scale(s, by) : NOTHING);
+  const rest = (s: UsageSlice, taken: UsageSlice): UsageSlice => ({ tokens: s.tokens - taken.tokens, list_usd: s.list_usd === null ? null : s.list_usd - (taken.list_usd ?? 0) });
+  const chats = { cloud: part(cloud, 0.15), local: part(local, 0.4) };
+  const paid = models.length ? 0.07 * span(Date.parse(from), Date.parse(to)).length : 0;
+  return {
+    generated_at: at,
+    tz: "Europe/Berlin",
+    scope: "machine",
+    complete_since: "2026-10-12",
+    box_models_known_since: null,
+    period: period ?? null,
+    paid_week_usd: paid,
+    days: span(today - 370 * DAY, today).map((d) => ({ date: d, ...pairOf(dayModels(d)) })),
+    weeks: Array.from({ length: 12 }, (_, i) => {
+      const start = monday - (11 - i) * 7 * DAY;
+      return { week: `2026-W${42 + i}`, week_start: date(start), ...pairOf(held(span(start, Math.min(today, start + 6 * DAY)))) };
+    }),
+    sources: [
+      { id: "terminal", cloud: rest(cloud, chats.cloud), local: NOTHING, measured_at: at, stale: false },
+      { id: "chats", ...chats, measured_at: at, stale: false },
+      { id: "boxes", cloud: NOTHING, local: rest(local, chats.local), measured_at: at, stale: false },
+    ],
+    services: [
+      { id: "voice", name: "Live voice", measured: true, measured_at: at, tokens: null, list_usd: null, paid_usd: paid },
+      { id: "dictation", name: "Dictation", measured: false, measured_at: null, tokens: null, list_usd: null, paid_usd: null },
+    ],
+    models,
+  };
+}

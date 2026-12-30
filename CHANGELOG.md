@@ -6,6 +6,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Insights' server answer (`GET /api/v1/intelligence/overview`) takes an
+  optional `from`/`to` calendar pair in the asked zone: sources, models,
+  services and paid money then speak of those days, `period` names them (null
+  without the pair), the days/weeks grid and freshness fields stay of now; a
+  bad range is 422; the sums and the box day rules hold for every period.
 - The interface starts in English for everyone; before, a first visit followed
   the browser language. The sign-in page now has a switch for English and German.
 - New sign-in page: the name, two fields, one button. A refused sign-in now

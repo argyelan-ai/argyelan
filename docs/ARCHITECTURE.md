@@ -152,7 +152,7 @@ shows has one definition: the SQL function `update_running_work()`
 | `/sessions` | Projects→Sessions sidebar + chat view (default view for agents with a Claude Code transcript, ADR-073) with composer, approval cards, terminal/diff/browser as toggle panels; PTY terminal + lifecycle buttons (Start/Stop/Restart) remain one panel toggle away |
 | `/chat` | Gateway chat, direct agent communication |
 | `/memory` | 3-Layer Memory (Episodic/Semantic/Agent Tabs), Qdrant search, scope dropdown |
-| `/insights` | What the AI work is worth at list price and how much the own boxes did: this week, activity per day, where from, models (ADR-126) |
+| `/insights` | What the AI work is worth at list price and how much the own boxes did: this week, activity per day, where from, models; a click on a day or a week's bar filters the whole page to it (`?day=`, `?week=`) (ADR-126) |
 | `/runtimes` | Fleet tab "The Stage" (v2, ADR-079, default since 2026-09-06): one running model = one card (`FleetStage`/`Stage`), boxes as members instead of one tile per box; free boxes as `FreeBox`, sleeping ones as `AsleepBox` (whether a box is asleep is told only by its own check `GET /hosts/{id}/metrics` — a dark model port alone means "checking", never "asleep"; the Models tab uses the same rule via `services/host_liveness.py`: awake + port dark = `no_model`), box details in the gear cockpit (`BoxCockpit`). Tabs Cloud/Models/Infrastructure unchanged |
 | `/schedule` | Cron Jobs + Runs |
 | `/settings` | Profile, Autonomy, Intelligence, Secrets, Admin Users, CLI Plugins (7 Tabs) |

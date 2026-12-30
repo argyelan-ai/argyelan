@@ -2325,8 +2325,21 @@
       "tokens": "answer tokens",
       "localPriceAria": "list price {usd}",
       "share": "{share} of everything",
-      "weeksAria": "Share of your own boxes, one bar per week",
-      "weekNo": "Week {week}"
+      "weeksAria": "Share of your own boxes, one bar per week. Pick a week to see its numbers.",
+      "weekNo": "Week {week}",
+      "downDay": "−{pct} on the day before",
+      "upDay": "+{pct} on the day before",
+      "timesDay": "{times}× the day before",
+      "sameDay": "same as the day before",
+      "downBefore": "−{pct} on the week before",
+      "upBefore": "+{pct} on the week before",
+      "timesBefore": "{times}× the week before",
+      "sameBefore": "same as the week before",
+      "weekDates": "Week {week} · {dates}",
+      "today": "Today",
+      "none": "Nothing counted",
+      "incomplete": "incomplete",
+      "incompleteBefore": "Before {date} not every answer was counted."
     },
     "split": {
       "aria": "What the list price is made of",
@@ -2342,7 +2355,7 @@
     },
     "heatmap": {
       "title": "Activity",
-      "gridAria": "Written tokens per day over the last {weeks} weeks. Pick a day with the arrows below.",
+      "gridAria": "Written tokens per day over the last {weeks} weeks. Pick a day to see its numbers.",
       "less": "less",
       "more": "more",
       "prev": "Day before",
@@ -2350,7 +2363,9 @@
       "dayTokens": "{tokens} answer tokens",
       "dayEmpty": "nothing counted",
       "dayPartial": "incomplete",
-      "dayStale": "incomplete"
+      "dayStale": "incomplete",
+      "prevWeek": "Week before",
+      "nextWeek": "Week after"
     },
     "sources": {
       "title": "Where from",

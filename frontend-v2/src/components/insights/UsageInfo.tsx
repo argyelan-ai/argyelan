@@ -14,13 +14,13 @@ import { IconInfoCircle } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { Dialog } from "@/components/foundation/Overlay";
 import { sectionHref } from "@/components/settings/sections";
-import { UNKNOWN_MODEL, modelRows, type UsageOverview } from "@/lib/insights";
+import { UNKNOWN_MODEL, modelRows, type Period, type UsageOverview } from "@/lib/insights";
 import { timeAgo } from "@/lib/utils";
 import { useModelName, useServiceName } from "./words";
 
 const LINK = "inline-block -my-3 py-3 text-ui-foreground underline underline-offset-2";
 
-export function UsageInfo({ data, isAdmin }: { data: UsageOverview; isAdmin: boolean }) {
+export function UsageInfo({ data, isAdmin, period = null }: { data: UsageOverview; isAdmin: boolean; period?: Period | null }) {
   const t = useTranslations("insights.info");
   const ts = useTranslations("insights.sources");
   const locale = useLocale();
@@ -62,7 +62,8 @@ export function UsageInfo({ data, isAdmin }: { data: UsageOverview; isAdmin: boo
           <Item term={t("list")}>{t("listText")}{estimate && ` ${estimate}`}</Item>
           {data.models.some((m) => m.parts) && <Item term={t("cache")}>{t("cacheText")}</Item>}
           {data.paid_week_usd !== null && <Item term={t("paid")}>{t("paidText")}</Item>}
-          <Item term={t("before")}>{t("beforeText")}</Item>
+          {/* A day is compared with the day before: nothing to explain. */}
+          {period?.kind !== "day" && <Item term={t("before")}>{t("beforeText")}</Item>}
           <Item term={t("missing")}>{missing ? t("outsideWith", { names: missing }) : t("outside")}</Item>
           {names && (
             <Item term={t("unpriced")}>

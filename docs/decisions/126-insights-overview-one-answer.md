@@ -1,6 +1,6 @@
 # ADR-126 — The Insights page reads one answer with one measure
 
-**Status:** Accepted (page draft 2026-12-27; backend and page 2026-12-28)
+**Status:** Accepted (page draft 2026-12-27; backend and page 2026-12-28; extended by ADR-128 for an asked period)
 **Date:** 2026-12-28
 **Scope:** Backend/Services · Backend/DB · Backend/API · Costs · Security
 

@@ -1384,7 +1384,8 @@ async def test_the_endpoint_answers_the_whole_shape(auth_client):
     assert resp.status_code == 200
     ov = resp.json()
     assert set(ov) == {"generated_at", "tz", "scope", "complete_since", "paid_week_usd", "box_models_known_since", "days",
-                       "weeks", "sources", "services", "models"}
+                       "weeks", "sources", "services", "models", "period"}
+    assert ov["period"] is None
     assert len(ov["days"]) == 371 and len(ov["weeks"]) == 12
     assert set(ov["days"][0]) == {"date", "cloud", "local"}
     assert set(ov["weeks"][0]) == {"week", "week_start", "cloud", "local"}

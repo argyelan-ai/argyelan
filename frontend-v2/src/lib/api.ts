@@ -646,9 +646,11 @@ export const api = {
       request<IntelligenceConfig>("/api/v1/intelligence/config", { method: "PUT", body: JSON.stringify(data) }),
     trigger: () => request<{ analyzed_at: string }>("/api/v1/intelligence/trigger", { method: "POST" }),
     // tz: the browser's IANA zone, so days and weeks end at the operator's midnight.
-    overview: (days: number, weeks: number, tz?: string) =>
+    // from, to: the days the lists are about; without them the running week.
+    overview: (days: number, weeks: number, tz?: string, period?: { from: string; to: string }, signal?: AbortSignal) =>
       request<import("./insights").UsageOverview>(
-        `/api/v1/intelligence/overview?days=${days}&weeks=${weeks}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`,
+        `/api/v1/intelligence/overview?days=${days}&weeks=${weeks}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}${period ? `&from=${period.from}&to=${period.to}` : ""}`,
+        signal && { signal },
       ),
     usageScope: () => request<import("./insights").UsageScopeSetting>("/api/v1/intelligence/usage-scope"),
     setUsageScope: (machine: boolean) =>

@@ -17,18 +17,22 @@ import { Unfold } from "@/components/ui/Unfold";
 import { measuredDate, useServiceName } from "./words";
 import { UsageHead, UsageRow, rowLine } from "./UsageRow";
 
-export function UsageSources({ data, metric }: { data: UsageOverview; metric: HeatMetric }) {
+export function UsageSources({ data, metric, past = false }: { data: UsageOverview; metric: HeatMetric; /** Picked days: nothing counted then stays nothing. */ past?: boolean }) {
   const t = useTranslations("insights.sources");
   const tp = useTranslations("insights");
   const locale = useLocale();
   const rows = sourceRows(data, metric);
   const services = serviceRows(data, metric);
 
+  // Picked days without anything: the head has said so, and the money paid.
+  if (past && rows.length === 0 && !services.slice && !data.paid_week_usd) return null;
+  const columns = !past || rows.length > 0 || services.slice !== null;
+
   return (
     <section data-region="sources" aria-labelledby="sources-heading" className="min-w-0">
-      <UsageHead id="sources-heading" title={t("title")} />
+      <UsageHead id="sources-heading" title={t("title")} columns={columns} />
       {rows.length + services.services.length === 0 && !services.slice ? (
-        <p className="mt-3 text-sm" style={{ color: C.textSecondary }}>{t("empty")}</p>
+        <p className="mt-3 text-sm" style={{ color: C.textSecondary }}>{past ? tp("hero.none") : t("empty")}</p>
       ) : (
         <ul className="mt-1">
           {rows.map(({ id, slice, source }) => (
