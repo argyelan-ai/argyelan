@@ -124,14 +124,16 @@ class VaultGit:
             return
 
         rel = file_path.relative_to(self.vault_path) if file_path.is_absolute() else file_path
-        result = _run_git_retry(
-            ["git", "-C", str(self.vault_path), "add", str(rel)],
-        )
-        if result.returncode != 0:
-            logger.error("git add failed for %s: %s", rel, result.stderr)
-            raise subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr)
-
+        # Hold the lock across git add and the list update so a concurrent
+        # commit_batched neither snapshots the index mid-add nor clears the
+        # list after this append.
         with self._lock:
+            result = _run_git_retry(
+                ["git", "-C", str(self.vault_path), "add", str(rel)],
+            )
+            if result.returncode != 0:
+                logger.error("git add failed for %s: %s", rel, result.stderr)
+                raise subprocess.CalledProcessError(result.returncode, result.args, stderr=result.stderr)
             self._staged.append(file_path)
         logger.debug("Staged: %s", rel)
 
@@ -158,6 +160,22 @@ class VaultGit:
                 logger.debug("commit_batched: nothing staged, skipping")
                 return False
 
+            staged_check = _run_git_retry(
+                ["git", "-C", str(self.vault_path), "diff", "--cached", "--quiet"],
+            )
+            if staged_check.returncode == 0:
+                logger.debug("commit_batched: nothing staged in index, clearing")
+                self._staged.clear()
+                return False
+            if staged_check.returncode != 1:
+                logger.error(
+                    "git diff --cached --quiet failed (exit %s): stdout=%s stderr=%s",
+                    staged_check.returncode,
+                    staged_check.stdout,
+                    staged_check.stderr,
+                )
+                return False
+
             count = len(self._staged)
             message = f"vault: {message_hint} by {author_slug} ({count} file{'s' if count != 1 else ''})"
 
@@ -170,11 +188,12 @@ class VaultGit:
                 ],
             )
             if result.returncode != 0:
-                if "nothing to commit" in (result.stdout + result.stderr):
-                    logger.debug("commit_batched: nothing to commit (already committed)")
-                    self._staged.clear()
-                    return False
-                logger.error("git commit failed: %s", result.stderr)
+                logger.error(
+                    "git commit failed (exit %s): stdout=%s stderr=%s",
+                    result.returncode,
+                    result.stdout,
+                    result.stderr,
+                )
                 return False
 
             self._staged.clear()

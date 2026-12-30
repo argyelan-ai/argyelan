@@ -1,5 +1,6 @@
 """Tests for VaultGit — real git operations with 30s batching."""
 import asyncio
+import logging
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -94,6 +95,63 @@ class TestVaultGitCommitBatched:
         committed = vg.commit_batched("system", "nothing to commit")
 
         assert committed is False
+
+    def test_commit_batched_clears_list_when_index_is_empty(self, git_vault, caplog):
+        vg = VaultGit(git_vault, stub_mode=False)
+        old = git_vault / "old.md"
+        old.write_text("old\n")
+        subprocess.run(
+            ["git", "-C", str(git_vault), "add", "old.md"],
+            check=True, capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(git_vault), "commit", "-m", "old"],
+            check=True, capture_output=True,
+        )
+        old.unlink()  # unstaged deletion stays in the working tree
+
+        note = git_vault / "note.md"
+        note.write_text("note\n")
+        vg.stage(note)
+        assert vg.commit_batched("tester", "first") is True
+
+        # Same content staged again: index has nothing new, while old.md is
+        # still deleted in the working tree.
+        vg.stage(note)
+        with caplog.at_level(logging.DEBUG, logger="mc.vault_git"):
+            assert vg.commit_batched("tester", "again") is False
+
+        assert vg._staged == []
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        status = subprocess.run(
+            ["git", "-C", str(git_vault), "status", "--porcelain"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        assert " D old.md" in status
+        assert not old.exists()
+        cached = subprocess.run(
+            ["git", "-C", str(git_vault), "diff", "--cached", "--name-only"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        assert cached == ""
+
+    def test_commit_batched_real_failure_keeps_list_and_logs_reason(
+        self, git_vault, caplog, monkeypatch,
+    ):
+        vg = VaultGit(git_vault, stub_mode=False)
+        note = git_vault / "fail.md"
+        note.write_text("content\n")
+        vg.stage(note)
+        monkeypatch.setenv("GIT_COMMITTER_DATE", "not a date")
+        with caplog.at_level(logging.ERROR, logger="mc.vault_git"):
+            assert vg.commit_batched("tester", "will fail") is False
+
+        assert len(vg._staged) == 1
+        assert "git commit failed" in caplog.text
+        assert "128" in caplog.text
+        assert "stdout=" in caplog.text
+        assert "stderr=" in caplog.text
+        assert "invalid date" in caplog.text.lower()
 
     def test_commit_batched_uses_vault_author(self, git_vault):
         vg = VaultGit(git_vault, stub_mode=False)
