@@ -362,18 +362,15 @@ describe("leaveAccount", () => {
   });
 
   it("late person-key writers stay stopped once leaving starts", () => {
-    const outbox = createOutbox("c1", localStorage, "u-admin");
     leaveAccount("/login", { keepUnsent: true });
     rememberChat({ kind: "agent", id: "a1" });
     saveCached("models", []);
     saveRememberedPair("pair");
     useAppStore.getState().setActiveBoardId("board-1");
-    outbox.saveDraft({ text: "late", files: [] });
     expect(localStorage.getItem(RECENT_CHATS_KEY)).toBeNull();
     expect(localStorage.getItem("mc-runtimes-cache:models")).toBeNull();
     expect(localStorage.getItem("mc.heads.lastPair")).toBeNull();
     expect(localStorage.getItem("mc-app-state")).toBeNull();
-    expect(localStorage.getItem("chat.draft.u-admin.c1")).toBeNull();
   });
 
   it("signing in still writes the new auth pair while leaving", () => {
@@ -388,11 +385,51 @@ describe("leaveAccount", () => {
     expect(document.cookie).not.toContain("mc_last_page=");
   });
 
-  it("an expired session goes to login with the current page as its return address", () => {
+  const drafts = () => Array.from({ length: localStorage.length }, (_, k) => localStorage.key(k)!)
+    .filter((k) => k.startsWith("chat.draft.")).map((k) => localStorage.getItem(k)).join();
+
+  it("what is typed while an expired session leaves is kept, after a sign-out it is not", () => {
+    const expired = createOutbox("c1", localStorage, "u-admin");
+    clearToken();
+    expired.saveDraft({ text: "typed late", files: [] });
+    expect(drafts()).toContain("typed late");
+
+    const open = createOutbox("c1", localStorage, "u-admin");
+    signOut();
+    open.saveDraft({ text: "after sign-out", files: [] });
+    expect(drafts()).toBe("");
+  });
+
+  it("an expired session does not hand its page to whoever signs in next", () => {
     fakeLocation.pathname = "/chat";
     fakeLocation.search = "?id=c1";
     clearToken();
-    expect(replace).toHaveBeenCalledWith(`/login?next=${encodeURIComponent("/chat?id=c1")}`);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith("/login");
+  });
+
+  it("several 401s at once leave once and all say that the session ran out", async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => "{}" } as unknown as Response);
+    const all = await Promise.allSettled([1, 2, 3].map(() => request("/api/v1/private")));
+    expect(all.map((r) => r.status === "rejected" && r.reason instanceof SessionExpiredError)).toEqual([true, true, true]);
+    expect(replace).toHaveBeenCalledTimes(1);
+  });
+
+  it("a 401 without a token during a sign-out does not navigate a second time", async () => {
+    signOut();
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => "{}" } as unknown as Response);
+    await expect(request("/api/v1/private")).rejects.toBeInstanceOf(SessionExpiredError);
+    expect(replace).toHaveBeenCalledTimes(1);
+  });
+
+  it("Back onto a page that was left loads it anew, any other page stays", () => {
+    stopWatch = startSessionWatch();
+    const back = () => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    back();
+    expect(reload).not.toHaveBeenCalled();
+    signOut();
+    back();
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("does not loop on /login and survives blocked storage", async () => {

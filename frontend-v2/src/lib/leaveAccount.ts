@@ -2,7 +2,6 @@
 
 import { AUTH_TOKEN_KEY, getToken } from "./authToken";
 import { forgetPage } from "./appStart";
-import { loginHref } from "./loginReturn";
 
 export const USER_INFO_KEY = "mc_user";
 
@@ -193,20 +192,17 @@ function reloadPage(): void {
   }
 }
 
-function expiredLoginWhere(): string {
-  if (typeof window === "undefined") return "/login";
-  const path = window.location.pathname.replace(/\/+$/, "") || "/";
-  return path === "/" || path === "/login" ? "/login" : loginHref();
-}
-
-/** An expired session returns to its page through the login return address. */
+/** An expired session: unsent words stay for the same person. The address of
+ *  the page is not handed on, somebody else may sign in next. */
 export function leaveExpiredAccount(): void {
-  leaveAccount(expiredLoginWhere(), { keepUnsent: true });
+  leaveAccount("/login", { keepUnsent: true });
 }
 
 /** A 401 ends the session only when the request's token is still current. */
 export function handleUnauthorized(token: string, path: string): boolean {
-  if (typeof window === "undefined" || path.includes("/auth/") || getToken() !== token) return false;
+  if (typeof window === "undefined" || path.includes("/auth/")) return false;
+  if (leaving) return true; // the page is going already: the same end, not a second one
+  if (getToken() !== token) return false;
   leaveExpiredAccount();
   return true;
 }
@@ -354,6 +350,14 @@ export function startSessionWatch(): () => void {
     clearSessionTabStorage();
     reloadPage();
   };
+  // Back can bring the old page from memory, with everything it showed.
+  const onShow = (e: PageTransitionEvent) => {
+    if (e.persisted && leaving) reloadPage();
+  };
   window.addEventListener("storage", onStorage);
-  return () => window.removeEventListener("storage", onStorage);
+  window.addEventListener("pageshow", onShow);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("pageshow", onShow);
+  };
 }
