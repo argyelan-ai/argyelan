@@ -954,6 +954,14 @@ async def test_a_prefixed_model_name_finds_its_price(session):
     assert _source(await _overview(session, "machine"), "boxes")["local"]["list_usd"] == pytest.approx(1.0)
 
 
+async def test_a_windows_path_model_name_finds_its_price(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, out=1.0)
+    _box_hour(session, host, NOW - timedelta(hours=2), model="C:\\models\\" + LOCAL_MODEL, generated=1_000_000)
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["local"]["list_usd"] == pytest.approx(1.0)
+
+
 # Around midnight and a week change in Berlin, on the autumn clock change
 # (Sunday 2026-10-25, 03:00 CEST -> 02:00 CET) and the spring one (2026-03-29).
 _NOWS = [

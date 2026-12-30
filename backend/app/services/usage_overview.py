@@ -341,7 +341,9 @@ def _list_price(model: str | None, at: datetime, prices) -> dict | None:
 
     if not model:
         return None
-    price = match_price(model, at, prices) or ("/" in model and match_price(model.rsplit("/", 1)[-1], at, prices))
+    price = match_price(model, at, prices) or match_price(shown_model(model), at, prices)
+    if not price and "/" in model:
+        price = match_price(model.rsplit("/", 1)[-1], at, prices)
     if not price or not (price["input_per_mtok"] or price["output_per_mtok"] or price["cache_read_per_mtok"]):
         return None
     return price
