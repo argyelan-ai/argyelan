@@ -604,7 +604,8 @@ class ChatSession:
         #: over, and the message it began to come in: not the chat's either.
         self._owes_count: Any = None
         self._owed_id: Any = None
-        #: The total is from before a switch: the next count brings its own.
+        #: The total is from before a switch, another model or a compaction:
+        #: the next count brings its own.
         self._total_is_old = False
         self._turn = 0
         self._config_options: list[dict] = []
@@ -1910,11 +1911,16 @@ class ChatSession:
         runs it, it is an explicit pin: the selector no longer moves this
         chat (`_follow_runtime_model`), and a fresh child is launched on it.
         A refused pick changes nothing — the chat keeps following."""
+        before = self._config_value("model")
         answer = self.config("model", value)
         if answer.get("ok") and isinstance(value, str) and value.strip():
             with self._lock:
                 self._model, self._model_resolver = value.strip(), None
+                other = self._config_value("model") != before
+                self._total_is_old = self._total_is_old or other
             self._remember_pick()
+            if other:  # its window is another, and omp does not say so
+                threading.Thread(target=self._count_after_load, name="acp-chat-count", daemon=True).start()
         return answer
 
     # -- what the operator chose ------------------------------------------------
@@ -3602,8 +3608,9 @@ class ChatSession:
                 self._pass_on(self._end_quiet_locked())
 
     def _count_after_load(self) -> None:
-        """Once, as soon as the agent has named its commands. A message that
-        comes first makes it needless: its turn ends with the same question."""
+        """Once after a load or with another model, as soon as the agent has
+        named its commands. A message that comes first makes it needless: its
+        turn ends with the same question."""
         with self._lock:
             turn = self._turn
         deadline = time.monotonic() + self.COUNT_OFFER_S
@@ -5078,6 +5085,7 @@ class ChatSession:
             with self._lock:
                 if report.get("session") == self._session_id:
                     self._context = acp_context.without_parts(self._context)
+                    self._total_is_old = True  # omp says no new one (measured, 18.14.2)
             self._journal_do("report", report)
         else:
             self._journal_do("report", report)

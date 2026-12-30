@@ -595,6 +595,45 @@ def test_a_switch_that_fails_leaves_no_total_of_the_other_conversation(tmp_path)
         p.close()
 
 
+def test_after_a_compaction_the_count_brings_the_new_total(tmp_path):
+    """omp reports the compaction, and says no new total (measured, 18.14.2)."""
+    client = Counting()
+    client.messages = 9000
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    ask = client.prompt
+
+    def compacts(sid, text, timeout=600.0):
+        result = ask(sid, text, timeout)
+        if text == "/compact":
+            client.messages = 300
+            client.reports({"type": "compaction", "session": "sid-1", "id": "k1", "at": int(time.time() * 1000)})
+        return result
+    client.prompt = compacts
+    send(sess, "/compact", B)
+    assert wait_for(lambda: context(sess)["used"] == BASE + 300) and quiet(sess)
+    assert parts(sess)["messages"] == 300 and context(sess)["pct"] == round((BASE + 300) / SIZE * 100, 1)
+    assert [x["context"]["used"] for x in lines(tmp_path, "state") if "context" in x][-1] == BASE + 300
+    sess.close()
+
+
+def test_another_model_is_counted_at_once(tmp_path):
+    """omp says nothing of the other window when the model is changed
+    (measured, 18.14.2)."""
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    answers = client.answers
+    client.answers = lambda text, message_id="ctx": answers(report_of(client.messages, SIZE // 2), message_id)
+    assert sess.pick_model("model-a")["ok"]
+    time.sleep(0.1)
+    assert len(client.asked) == 1, "it is the one that runs"
+    assert sess.pick_model("model-b")["ok"]
+    assert wait_for(lambda: context(sess)["size"] == SIZE // 2) and quiet(sess)
+    assert sum(parts(sess).values()) == context(sess)["used"] and len(client.asked) == 2
+    sess.close()
+
+
 # ── an answer that comes too late ─────────────────────────────────────────
 
 
