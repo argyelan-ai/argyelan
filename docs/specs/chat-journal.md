@@ -146,7 +146,8 @@ in `accepted` and `turn_started`, and `msg:<id>` comes a second time. It is the 
 - Every turn that Stop ends is followed by the line `stopped` (below).
 - `context` may also carry `breakdown`: `{"at": "<ISO time or null>", "parts": [{"id": "system"|"tools"|"skills"|"memory"|"messages"|
   "other"|<own>, "label": "…", "tokens": <int >= 0>}], "reserve": <int or null>}`. An unknown `id` is kept with its `label`; a malformed
-  breakdown is ignored while `used` and `size` stand.
+  breakdown is ignored while `used` and `size` stand. **`"breakdown": null`** says that the parts said before are not true any more
+  (the context got smaller, or was summarised); a **missing** field says nothing about them, they stay with their own `at`.
 - `code` / `detail` say more; `stop_reason` is the harness's own
   word. **`cancelled` is written only after it was confirmed that nothing the turn
   started works on**; when that failed: `error` with code `stop_incomplete`.

@@ -244,6 +244,11 @@ def test_every_field_of_a_turn(which, at):
         assert fine(told(*lines)), (at, wrong)
 
 
+def test_a_breakdown_of_null_is_no_field_of_a_turn():
+    payload = told({**TURN[1], "context": {"used": 3, "size": 10, "breakdown": None}})
+    assert payload["context"] == {"used": 3, "size": 10}
+
+
 def test_the_turn_context_keeps_a_valid_breakdown():
     breakdown = {"at": AT, "parts": [{"id": "system", "label": "System", "tokens": 2},
                                      {"id": "own", "label": "Mine", "tokens": 1}], "reserve": 0}

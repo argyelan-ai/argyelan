@@ -164,7 +164,9 @@ def _read_context(f: dict[str, Any], line: dict[str, Any]) -> None:
                 "at": values.when(line.get("ts")) or values.when(line.get("at"))}
         fresh = values.breakdown(context.get("breakdown"))
         old = f["context"].get("breakdown") if isinstance(f["context"], dict) else None
-        part = fresh if fresh is not None else old if isinstance(old, dict) else None
+        # ``null`` in so many words: what the bridge said before is not true any more.
+        gone = "breakdown" in context and context["breakdown"] is None
+        part = fresh if fresh is not None else old if isinstance(old, dict) and not gone else None
         if part is not None:
             held["breakdown"] = part
         f["context"] = held

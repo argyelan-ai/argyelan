@@ -176,7 +176,7 @@ it says so: `working`, `canStop` and `turn.status` are `unknown`, `background` i
 | `model`, `effort` | `confirmed`: what the harness reported, the only one to show as the state. `requested`: what MC knows was asked for, `null` where MC keeps nothing (effort, today). In a chat that has not begun: the model it will run |
 | `mode`, `options` | the harness's settings with their choices, as it named them. What is not there is not offered |
 | `settingsFrom` | who says `model`, `effort`, `mode` and `options`. `chat`: this chat's program · `agent`: it starts with the first message; this is what the agent's last new chat began with. When that ran another model than this chat will, `confirmed` and the `value`s are `null` and only the choices are there: show `model.requested` then · `null`: nobody has said anything |
-| `context` | the reading after the last `turn_ended` or `state` line that had one, and when that was; `breakdown`, when the program reported what fills the window, cleared by a compaction |
+| `context` | the reading after the last `turn_ended` or `state` line that had one, and when that was; `breakdown`, when the program reported what fills the window, cleared by a compaction and by a reading that says `null` |
 | `adapter` | is the program that writes the journal there? `no`: it said that it ended |
 | `record.complete` | `false`: something of this chat is missing, see the `gap` entries |
 | `canSend` | whether **this reader** may write here: an admin, the chat is not archived, and its agent exists. `false`: no field and no send button. The server decides on its own with every command |

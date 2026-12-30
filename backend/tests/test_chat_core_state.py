@@ -304,6 +304,23 @@ async def test_a_newer_reading_without_breakdown_keeps_the_last_parts_and_their_
     assert ctx["at"] != ctx["breakdown"]["at"]
 
 
+@pytest.mark.parametrize("line", ["turn_ended", "state"])
+async def test_a_breakdown_of_null_clears_the_last_parts_and_a_missing_one_brings_none_back(told, line):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    gone = {"used": 20, "size": 200, "breakdown": None}
+    if line == "state":
+        told.say("state", context=gone)
+    else:
+        told.turn("t2").say("turn_ended", turn="t2", reason="completed", context=gone)
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (20, 200) and "breakdown" not in ctx
+    told.say("state", context={"used": 60, "size": 200})
+    assert "breakdown" not in told.doc()["context"]
+    told.say("state", context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    assert told.doc()["context"]["breakdown"] == BREAKDOWN
+
+
 async def test_compaction_clears_the_old_parts_and_keeps_used_as_today(told):
     told.turn("t1").say("turn_ended", turn="t1", reason="completed",
                         context={"used": 50, "size": 200, "breakdown": BREAKDOWN})
