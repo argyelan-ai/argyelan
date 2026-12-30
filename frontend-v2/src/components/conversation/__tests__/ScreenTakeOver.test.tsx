@@ -557,7 +557,23 @@ describe("ScreenTakeOver layer and keyboard", () => {
       expect(picture()).toHaveFocus();
       // Also when the browser only starts for it.
       now(STARTING);
-      fireEvent.click(screen.getByRole("button", { name: words.take }));
+      const take = screen.getByRole("button", { name: words.take });
+      take.focus();
+      fireEvent.click(take);
+      now({ state: HELD });
+      expect(picture()).toHaveFocus();
+    });
+
+    it("a browser that reports the picture's layer as left when it is taken away does not lose the place", async () => {
+      setScreen({ state: HELD });
+      const page = render(view("focus-taken-away"));
+      const now = (more: Parameters<typeof setScreen>[0]) => {
+        setScreen(more);
+        page.rerender(view("focus-taken-away"));
+      };
+      fireEvent.focusOut(picture());
+      now({ connection: "lost", state: HELD });
+      await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
       now({ state: HELD });
       expect(picture()).toHaveFocus();
     });

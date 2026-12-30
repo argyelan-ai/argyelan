@@ -312,8 +312,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   useEffect(() => {
     // Pressed open, or back after a break the person was typing here in. Never
     // from the picture: what was meant for the page would go into the chat.
-    const nowhere = !document.activeElement || document.activeElement === document.body;
-    if (noteShown && (openedNote.current || (place.current === "note" && nowhere))) noteField.current?.focus();
+    if (noteShown && (openedNote.current || place.current === "note")) noteField.current?.focus();
     openedNote.current = false;
   }, [noteShown, asking, connection, refused]);
   // Before the picture asks for the focus itself: that one counts, too.
