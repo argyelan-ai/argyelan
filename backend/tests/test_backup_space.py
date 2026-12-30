@@ -527,7 +527,8 @@ def test_ctrl_c_in_terminal_records_and_cleans_partials(env):
     assert after["data_kb"] == before["data_kb"]
     assert after["last_success"] == before["last_success"]
     assert after["outcome"] == "failed"
-    assert after["reason"] == "unknown"
+    # bash 3.2 (macOS) goes on after the interrupted dump and names it; newer ones end at once.
+    assert after["reason"] in ("unknown", "db_dump")
     assert not list(env.backups.glob("*.partial*"))
 
 
