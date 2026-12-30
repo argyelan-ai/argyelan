@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenState } from "@/lib/chatCore/screen";
@@ -561,6 +561,30 @@ describe("ScreenTakeOver layer and keyboard", () => {
       take.focus();
       fireEvent.click(take);
       now({ state: HELD });
+      expect(picture()).toHaveFocus();
+    });
+
+    it("full screen that closes because the picture went away: the keys go on into the picture", () => {
+      const Panel = () => {
+        const [open, setOpen] = useState(true);
+        const trigger = useRef<HTMLButtonElement>(null);
+        return (
+          <NextIntlClientProvider locale="en" messages={en}>
+            <button ref={trigger} type="button">Full</button>
+            <ScreenView chatId="focus-full" active layout="panel" fullscreen={{ open, onOpenChange: setOpen, trigger }} />
+          </NextIntlClientProvider>
+        );
+      };
+      setScreen({ state: HELD });
+      const page = render(<Panel />);
+      const now = (more: Parameters<typeof setScreen>[0]) => {
+        setScreen(more);
+        page.rerender(<Panel />);
+      };
+      expect(picture()).toHaveFocus();
+      now(STARTING);
+      now({ state: HELD });
+      expect(screen.queryByTestId("screen-fullscreen")).toBeNull();
       expect(picture()).toHaveFocus();
     });
 
