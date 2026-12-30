@@ -494,8 +494,8 @@ export function buildTimeline(s: ChatStore, before?: Timeline): Timeline {
   }
 
   const unheard = s.state?.turn?.status === "unknown";
-  // A chat nothing was ever sent to, or whose only messages were lost before
-  // they went: nobody was heard, and nobody should be.
+  // A chat nothing was ever sent to, or whose messages are all lost:
+  // nobody was heard, and there is nothing to stop.
   const untouched = unheard && !stored.length && !s.state?.queue?.some((q) => q.state !== "lost");
   const working: Known = !s.state ? (running.length ? "yes" : "no") : untouched ? "no" : unheard && s.state.working === "no" ? "unknown" : s.state.working;
   const canStop = untouched ? false : s.state ? (s.state.canStop ?? s.state.working) !== "no" : running.length > 0;

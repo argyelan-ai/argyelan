@@ -272,6 +272,48 @@ describe("the copy", () => {
     expect(region("project-note")).toHaveTextContent("The free disk space cannot be read, so the copy waits.");
   });
 
+  it.each([6, 1000])("further into a chat the reason stands by the message field, where it is read (page of %i)", async (pageSize) => {
+    server.pageSize = pageSize;
+    for (let i = 0; i < 20; i++) {
+      server.write(`m${i}`, said(`Question ${i}`, `m${i}`), { turn: `t${i}` });
+      server.write(`turn${i}`, turn("ended"), { turn: `t${i}` });
+      server.write(`a${i}`, answer(`Answer ${i}`), { turn: `t${i}` });
+    }
+    server.state = state(1, { place: placeOf({ state: "off", waiting: 1, disk: "low" }), project: own({ copy: "fetching", at: null, waits: "disk" }), queue: [waiting] });
+    await show();
+    expect(region("place")).toHaveTextContent(en.conversation.place.disk);
+  });
+
+  it("the reason goes when there is room again: fetching, then ready", async () => {
+    server.state = state(1, { project: own({ copy: "fetching", at: null, waits: "disk" }), queue: [waiting] });
+    await show();
+    expect(region("project-note")).toHaveTextContent(w.waitsDisk);
+    act(() => server.say(state(2, { project: own({ copy: "fetching", at: null }), queue: [waiting] })));
+    await settle();
+    expect(region("project-note")).toHaveTextContent("Getting a copy of website …");
+    expect(region("project-note")).not.toHaveTextContent(w.waitsDisk);
+    act(() => server.say(state(3, { project: own(), queue: [waiting] })));
+    await settle();
+    expect(region("project-note")).toHaveAttribute("data-copy", "ready");
+    expect(region("project-note")).not.toHaveTextContent(w.waitsDisk);
+  });
+
+  it("what else the computer has to say is said, also while the project waits", async () => {
+    server.state = state(1, { place: placeOf({ state: "failed", waiting: 1 }), project: own({ copy: "fetching", at: null, waits: "disk" }) });
+    await show();
+    expect(region("place")).toHaveTextContent(en.conversation.place.failedKept);
+  });
+
+  it("one message lost and another still waiting: it can still be stopped", async () => {
+    server.state = state(1, {
+      working: "unknown", canStop: "unknown", turn: { status: "unknown" },
+      project: own({ copy: "fetching", at: null, waits: "disk" }),
+      queue: [{ ...waiting, state: "lost", reason: "cancelled" }, { ...waiting, messageId: "22222222-2222-4222-8222-222222222222", text: "And this" }],
+    });
+    await show();
+    expect(screen.getByRole("button", { name: en.conversation.composer.stop })).toBeInTheDocument();
+  });
+
   it("after stopping the only waiting message, nothing claims it was heard and nothing keeps stopping", async () => {
     const cancel = vi.fn(async () => ({ withdrawn: [], kept: [] }));
     transport = server.transport({ cancel });
