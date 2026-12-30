@@ -265,7 +265,7 @@ function Grid({
                 strokeWidth={GAP}
                 pointerEvents="all"
                 {...(cell.date === stop
-                  ? { role: "button", tabIndex: 0, "aria-label": cellName(cell.date, cell.value), "aria-pressed": isPicked(cell.date) }
+                  ? { role: "button", tabIndex: 0, "aria-label": cellName(cell.date, cell.value), "aria-pressed": period?.kind === "day" && isPicked(cell.date) }
                   : { "aria-hidden": true })}
                 opacity={period && !isPicked(cell.date) ? STEPPED_BACK : 1}
                 data-date={cell.date}

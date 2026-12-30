@@ -1,11 +1,11 @@
 /** Insights: a click on a day or a week filters the whole page (made-up numbers, today is Wed 2026-12-30). */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { api } from "@/lib/api";
+import { USER_INFO_KEY, api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
-import { formatMoney, formatPercent, isoWeek, knownPeriod, localShare, periodTotals, pick, sourceRows, modelRows, sum, type Period, type UsageOverview } from "@/lib/insights";
+import { browserTimeZone, formatMoney, formatPercent, isoWeek, knownPeriod, localShare, periodTotals, pick, sourceRows, modelRows, sum, type Period, type UsageOverview } from "@/lib/insights";
 import { mkAnswer } from "@/lib/__tests__/usageFixtures";
 import recorded from "@/lib/__tests__/recorded/insights.json";
 
@@ -19,10 +19,9 @@ let answer: (range: Range) => Promise<UsageOverview>;
 /** The periods asked for so far, in order; undefined: this week. */
 const asked = () => vi.mocked(api.intelligence.overview).mock.calls.map((c) => c[3]);
 
-async function show(url = "/insights", queries: object = { retry: false }) {
+async function show(url = "/insights", queries: object = { retry: false }, client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1, ...queries } } })) {
   window.history.replaceState(null, "", url);
   vi.spyOn(api.intelligence, "overview").mockImplementation((_d, _w, _tz, range) => answer(range));
-  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1, ...queries } } });
   render(<QueryClientProvider client={client}><InsightsPage /></QueryClientProvider>);
   await screen.findByTestId("period-head");
 }
@@ -185,6 +184,139 @@ describe("what is said about a pick", () => {
   });
 });
 
+describe("the numbers belong to the pick, whoever looks and whatever happens meanwhile", () => {
+  const signIn = (id: string) => localStorage.setItem(USER_INFO_KEY, JSON.stringify({ id, email: `${id}@b.c`, name: id, role: id }));
+
+  it("asks anew for the next account in the same tab, for this week and for a kept day", async () => {
+    signIn("admin");
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1, staleTime: 60_000 } } });
+    await show("/insights?day=2026-12-17", {}, client);
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    expect(screen.getByTestId("hero-paid")).toBeInTheDocument();
+    cleanup();
+    signIn("member");
+    let let_go = () => {};
+    const gate = new Promise<void>((done) => { let_go = done; });
+    answer = async (range) => { await gate; return { ...mkAnswer(range), paid_week_usd: null, services: [], sources: mkAnswer(range).sources.slice(1) }; };
+    vi.mocked(api.intelligence.overview).mockClear();
+    render(<QueryClientProvider client={client}><InsightsPage /></QueryClientProvider>);
+    // Not for a moment the numbers of the account before.
+    expect(screen.getByTestId("insights-skeleton")).toBeInTheDocument();
+    let_go();
+    await screen.findByTestId("period-head");
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    expect(asked()).toEqual([undefined, DAY]);
+    expect(document.body.textContent).not.toMatch(/paid|Terminal/i);
+    localStorage.removeItem(USER_INFO_KEY);
+  });
+
+  const grown = (range: Range, at: string) => {
+    const data = mkAnswer(range);
+    return { ...data, generated_at: at, days: data.days.map((d) => (d.date === DAY.from ? { ...d, cloud: { tokens: d.cloud.tokens + 1_000_000, list_usd: d.cloud.list_usd! + 1_000 } } : d)) };
+  };
+  const more = () => `${formatMoney(pick(grown(undefined, "").days.find((d) => d.date === DAY.from)!, "all").list_usd!, "en")}list price`;
+
+  it("follows a past day that grew: the head at once, the lists asked again, once", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
+    await show("/insights?day=2026-12-17", {}, client);
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    const forDay = () => asked().filter(Boolean).length;
+    expect(forDay()).toBe(1);
+    let let_go = () => {};
+    const gate = new Promise<void>((done) => { let_go = done; });
+    answer = async (range) => { if (range) await gate; return grown(range, range ? "2026-12-30T17:10:01Z" : "2026-12-30T17:10:00Z"); };
+    await act(() => client.refetchQueries({ predicate: (q) => q.queryKey.at(-1) === browserTimeZone() }));
+    await waitFor(() => expect(price()).toBe(more())); // the gate is still shut: from the map's own answer
+    await waitFor(() => expect(forDay()).toBe(2));
+    let_go();
+    await act(async () => {});
+    expect(price()).toBe(more());
+    expect(forDay()).toBe(2);
+  });
+
+  it("does not ask again for a past day that stayed the same, and says so when the new numbers do not come", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
+    await show("/insights?day=2026-12-17", {}, client);
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    const week = () => act(() => client.refetchQueries({ predicate: (q) => q.queryKey.at(-1) === browserTimeZone() }));
+    answer = async () => ({ ...mkAnswer(), generated_at: "2026-12-30T17:10:00Z" });
+    await week();
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(asked().filter(Boolean)).toHaveLength(1);
+    answer = async (range) => { if (range) throw new Error("boom"); return grown(undefined, "2026-12-30T17:20:00Z"); };
+    await week();
+    expect(await screen.findByTestId("insights-lists-failed")).toBeInTheDocument();
+    expect(price()).toBe(more());
+  });
+
+  it("the sheet behind the i speaks of the picked days, and of none while their lists are missing", async () => {
+    const unpriced = (range: Range) => ({
+      ...mkAnswer(range),
+      models: [{ model: range ? "day-model" : "week-model", name: range ? "Day Model" : "Week Model", where: "cloud" as const, tokens: 5, list_usd: null }],
+      sources: mkAnswer(range).sources.map((s) => (s.id === "boxes" ? { ...s, estimate: range ? null : { inferred_usd: 1, cache_guessed_usd: 0, unpriced_tokens: 9 } } : s)),
+    });
+    let let_go = () => {};
+    answer = (range) => (range?.from === DAY.from ? new Promise((done) => { let_go = () => done(unpriced(range)); }) : range ? Promise.reject(new Error("boom")) : Promise.resolve(unpriced(range)));
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "About the numbers" }));
+    const sheet = () => screen.getByTestId("insights-info-sheet");
+    expect(sheet()).toHaveTextContent("Week Model");
+    expect(sheet()).toHaveTextContent("Estimated for boxes directly");
+    fireEvent.click(cell(DAY.from));
+    expect(sheet()).not.toHaveTextContent(/Week Model|Estimated/);
+    await waitFor(() => expect(asked()).toHaveLength(2));
+    await act(async () => let_go());
+    await waitFor(() => expect(sheet()).toHaveTextContent("Day Model"));
+    fireEvent.click(cell("2026-12-16"));
+    await screen.findByTestId("insights-lists-failed");
+    expect(sheet()).not.toHaveTextContent(/Week Model|Day Model|Estimated/);
+  });
+
+  it("steps the paid money back too while it is still that of the week", async () => {
+    answer = (range) => (range ? new Promise(() => {}) : Promise.resolve(mkAnswer()));
+    await show();
+    expect(screen.getByTestId("hero-paid").className).not.toContain("opacity-40");
+    fireEvent.click(cell(DAY.from));
+    expect(screen.getByTestId("hero-paid").className).toContain("opacity-40");
+  });
+
+  it("takes no answer whose last day is another one", async () => {
+    answer = async (range) => (range ? { ...mkAnswer(range), period: { from: range.from, to: "2026-12-19" } } : mkAnswer());
+    await show("/insights?day=2026-12-17");
+    expect(await screen.findByTestId("insights-lists-failed")).toBeInTheDocument();
+  });
+
+  it("carries the period's number in the line at the top once the big one is out of sight", async () => {
+    let seen: IntersectionObserverCallback = () => {};
+    vi.stubGlobal("IntersectionObserver", class { constructor(cb: IntersectionObserverCallback) { seen = cb; } observe() {} disconnect() {} });
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    try {
+      await show("/insights?day=2026-12-17");
+      const head = screen.getByTestId("period-head");
+      expect(head).not.toHaveTextContent(money(DAY));
+      act(() => seen([{ isIntersecting: false, boundingClientRect: { top: -50 } } as IntersectionObserverEntry], {} as IntersectionObserver));
+      expect(money(DAY)).not.toBe(money(undefined));
+      expect(head).toHaveTextContent(money(DAY));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("compares cloud with cloud and own boxes with own boxes", async () => {
+    await show("/insights?day=2026-12-17");
+    const change = (now: number, before: number) => {
+      const by = now / before - 1;
+      return by >= 1 ? `${Math.round(by + 1)}×` : `${by < 0 ? "−" : "+"}${Math.round(Math.abs(by) * 100)}%`;
+    };
+    const day = (date: string) => mkAnswer().days.find((d) => d.date === date)!;
+    const [now, before] = [day("2026-12-17"), day("2026-12-16")];
+    const cloud = change(now.cloud.list_usd!, before.cloud.list_usd!);
+    expect(cloud).not.toBe(change(now.cloud.list_usd!, pick(before, "all").list_usd!));
+    fireEvent.click(screen.getByRole("radio", { name: "Cloud" }));
+    expect(screen.getByTestId("hero-change").textContent).toBe(`${cloud} on the day before`);
+  });
+});
+
 describe("nothing moves under the finger", () => {
   const lines = () => screen.getByTestId("hero-list").querySelectorAll("li").length;
 
@@ -317,6 +449,26 @@ describe("asking for a period", () => {
 });
 
 describe("for the keyboard and a screen reader", () => {
+  it("says the pick and its number, also when it is taken back, and nothing on arriving", async () => {
+    await show();
+    const said = () => screen.getByTestId("period-head").querySelector("[aria-live]")!.textContent;
+    expect(said()).toBe("");
+    fireEvent.click(cell(DAY.from));
+    expect(said()).toBe(`Thu, Dec 17: ${money(DAY)}`);
+    await userEvent.keyboard("{Escape}");
+    expect(said()).toBe(`This week: ${money(undefined)}`);
+  });
+
+  it("with a week picked no single day says that it is pressed, and Enter picks the day", async () => {
+    await show("/insights?week=2026-12-14");
+    const day = within(screen.getByTestId("heatmap-grid-52")).getByRole("button");
+    expect(day).toHaveAccessibleName(/^Sun, Dec 20/);
+    expect(day).toHaveAttribute("aria-pressed", "false");
+    act(() => day.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(heading()).toBe("Sun, Dec 20");
+  });
+
   it("names every bar and the day in focus, with their state", async () => {
     await show("/insights?day=2026-12-17");
     expect(bar(51)).toHaveAttribute("aria-pressed", "false"); // the day is picked, not its week
@@ -438,6 +590,8 @@ describe("the numbers of a period", () => {
   it("compare only what can be compared", () => {
     expect(periodTotals(days, day("2026-12-17"), null, null).before).not.toBeNull();
     expect(periodTotals(days, day("2026-12-30"), null, null).before).toBeNull(); // today still runs
+    expect(periodTotals(days, day(days[0].date), null, null).before).toBeNull(); // nobody sent the day before it
+    expect(periodTotals(days, day(days[1].date), null, null).before).not.toBeNull();
     expect(periodTotals(days, day("2026-12-17"), "2026-12-17", null)).toMatchObject({ before: null, incomplete: false });
     expect(periodTotals(days, day("2026-12-16"), "2026-12-17", null)).toMatchObject({ before: null, incomplete: true });
     expect(periodTotals(days, day("2026-12-17"), null, "2026-12-17")).toMatchObject({ before: null, incomplete: true });

@@ -32,6 +32,7 @@ export function PeriodHead({
 }) {
   const t = useTranslations("insights.hero");
   const heading = useRef<HTMLHeadingElement>(null);
+  const said = useSaid(name ?? t("week"), value);
   const passed = usePassed(number, name !== null);
 
   return (
@@ -58,9 +59,16 @@ export function PeriodHead({
           {t("week")}
         </button>
       )}
-      <span className="sr-only" aria-live="polite">{name ? `${name}: ${value}` : ""}</span>
+      <span className="sr-only" aria-live="polite">{said}</span>
     </div>
   );
+}
+
+/** The line for a screen reader: said when the period changes, also back to this week, not on arriving and not when a number grows. */
+function useSaid(name: string, value: string): string {
+  const [said, setSaid] = useState({ name, text: "" });
+  if (said.name !== name) setSaid({ name, text: `${name}: ${value}` });
+  return said.text;
 }
 
 /** Whether the element has left the screen at the top. */

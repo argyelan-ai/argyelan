@@ -21,7 +21,7 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import AppShell from "@/components/layout/AppShell";
 import { PAGE_WIDE } from "@/components/layout/AppShellWidth";
-import { api } from "@/lib/api";
+import { api, getStoredUser } from "@/lib/api";
 import { NEW_CHAT_HREF } from "@/lib/chatLinks";
 import { C, STATUS_TEXT } from "@/lib/colors";
 import { answeredEarly, browserTimeZone, formatMoney, formatTokens, hasUsage, knownPeriod, periodEnd, periodTotals, pick as side, type HeatMetric, type Period, type UsageOverview } from "@/lib/insights";
@@ -43,6 +43,14 @@ const REFRESH = 5 * 60_000;
 /** A period that is over hardly changes (a late booking can), so going back to it asks nobody for a while. */
 const PAST_KEPT = 30 * 60_000;
 
+/**
+ * What an account may see differs (paid money, the terminal), and signing out
+ * and in keeps the cache of the tab: the account is part of the key. It is read
+ * where the sign-in writes it, because the store still holds the account before
+ * until the shell has drawn once.
+ */
+const overviewKey = () => ["intelligence", "overview", getStoredUser()?.id ?? null, DAYS, WEEKS];
+
 /** The server is older than the page: it answered, but about this week. Asking again changes nothing. */
 class PeriodNotKnown extends Error {}
 
@@ -52,7 +60,7 @@ export default function InsightsPage() {
   const isAdmin = useAppStore((s) => s.currentUser?.role === "admin");
   const [metric, setMetric] = useState<HeatMetric>("all");
   const overview = useQuery({
-    queryKey: ["intelligence", "overview", DAYS, WEEKS, tz],
+    queryKey: [...overviewKey(), tz],
     queryFn: () => api.intelligence.overview(DAYS, WEEKS, tz),
     refetchInterval: REFRESH,
   });
@@ -138,7 +146,7 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
   const number = useRef<HTMLParagraphElement>(null);
 
   const picked = useQuery({
-    queryKey: ["intelligence", "overview", DAYS, WEEKS, tz, range?.from, range?.to],
+    queryKey: [...overviewKey(), tz, range?.from, range?.to],
     // The signal ends the request of a pick that was left again: tapping along the map leaves one running, not ten.
     queryFn: async ({ signal }) => {
       const answer = await api.intelligence.overview(DAYS, WEEKS, tz, range!, signal);
@@ -160,8 +168,17 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
   useEffect(() => {
     if (settled) setLast(settled);
   }, [settled]);
-  const failed = period !== null && !picked.data && picked.isError && !picked.isFetching;
-  const lists = settled ?? (failed ? null : last);
+  // A day that is over can still grow (a late booking). The map hears of it with
+  // the next refresh, so the head follows the newer answer at once, and the
+  // lists are asked for again.
+  const outdated = period !== null && !!picked.data && Date.parse(data.generated_at) > Date.parse(picked.data.generated_at)
+    && JSON.stringify(periodTotals(data.days, period, null, null).now) !== JSON.stringify(periodTotals(picked.data.days, period, null, null).now);
+  const { refetch } = picked;
+  useEffect(() => {
+    if (outdated) void refetch({ cancelRefetch: false });
+  }, [outdated, data.generated_at, refetch]);
+  const failed = period !== null && (!picked.data || outdated) && picked.isError && !picked.isFetching;
+  const lists = failed ? null : (settled ?? last);
   const busy = !settled && !failed;
 
   useEscapeKey((e) => {
@@ -177,7 +194,7 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
       ? [t("stale", { source: t(`sources.short.${s.id as "chats"}`), date: measuredDate(s.measured_at, locale, false) })]
       : [])),
   ] : [];
-  const totals = periodTotals((settled ?? data).days, period, data.complete_since, staleDay(data));
+  const totals = periodTotals((outdated || !settled ? data : settled).days, period, data.complete_since, staleDay(data));
   const shown = side(totals.now, metric);
   const value = !hasUsage(shown)
     ? t("hero.none")
@@ -185,7 +202,7 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
 
   return (
     <>
-      <PeriodHead name={period && name(period)} value={value} number={number} info={<UsageInfo data={{ ...data, ...(lists && !busy ? { sources: lists.sources, services: lists.services, models: lists.models } : {}) }} period={period} isAdmin={isAdmin} />} onBack={() => pick(null)} />
+      <PeriodHead name={period && name(period)} value={value} number={number} info={<UsageInfo data={{ ...data, ...(lists && !busy ? { sources: lists.sources, services: lists.services, models: lists.models } : notKnown(data)) }} period={period} isAdmin={isAdmin} />} onBack={() => pick(null)} />
       <InsightsHero
         totals={totals}
         missing={missing}
@@ -229,6 +246,9 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
     </>
   );
 }
+
+/** Until the lists are here the sheet says nothing about their days: no model without a price, no estimate. */
+const notKnown = (data: UsageOverview) => ({ models: [], sources: data.sources.map((s) => ({ ...s, estimate: null })) });
 
 /**
  * A day with little to list makes the page shorter, and a page scrolled down
