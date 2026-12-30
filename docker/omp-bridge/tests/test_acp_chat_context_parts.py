@@ -523,21 +523,174 @@ def test_a_mirror_with_nonsense_does_not_stop_the_start(tmp_path, stored):
     again.close()
 
 
-@pytest.mark.parametrize("session, keeps", [("sid-old", True), ("sid-other", False)])
-def test_a_switch_takes_the_parts_only_within_the_same_session(tmp_path, session, keeps):
+@pytest.mark.parametrize("session", ["sid-old", "sid-other"])
+@pytest.mark.parametrize("says_total", [False, True])
+def test_after_a_switch_the_count_brings_its_own_total(tmp_path, session, says_total):
+    """The total from before is another model's or another conversation's: the
+    count is checked against itself, and never shown beside the old one."""
     from test_acp_chat_switch import A as CHAT, EV1, FakeMc, Pool, _client, _open
 
-    mc = FakeMc()
-    p = Pool(tmp_path, mc, [_client(), _client(sid=session)])
+    mc, new = FakeMc(), Counting(turns=[{"chunks": ["ok"]}])
+    new._session_result = {**new._session_result, "sessionId": session}
+    new.can_resume = not says_total
+    p = Pool(tmp_path, mc, [_client(), new])
     try:
         chat = _open(p)
         assert chat.wait_idle(5)
         split = {"at": None, "parts": [{"id": "other", "label": "x", "tokens": 5}], "reserve": 1}
         chat._context = {"used": 5, "size": 10, "pct": 50.0, "breakdown": split}
+        chat._journal = chat._journal or Mute()
+        new.gate = threading.Event()
+        if says_total:
+            load = new.load_session
+            new.load_session = lambda *a, **k: (new.says_used(777, 1000), load(*a, **k))[1]
         p.send({"op": "switch", "chatId": CHAT, "switchEventId": EV1, "action": "resume",
                 "nativeSessionId": session, "tryNativeLoad": True})
-        assert wait_for(lambda: mc.reports) and chat.wait_idle(5)
-        assert mc.reports[0][2]["nativeSessionId"] == session and mc.reports[0][2]["nativeResume"] is True
-        assert ("breakdown" in chat.state()["context"]) is keeps
+        assert new.asking.wait(5) and mc.reports[0][2]["nativeResume"] is True
+        now = context(chat)
+        if session == "sid-other":
+            assert now == ({"used": 777, "size": 1000, "pct": 77.7} if says_total else {})
+        elif not says_total:
+            assert now["used"] == 5 and now["breakdown"] == split
+        new.gate.set()
+        assert wait_for(lambda: context(chat).get("used") == BASE + 1000)
+        assert context(chat)["size"] == SIZE and sum(parts(chat).values()) == BASE + 1000
+    finally:
+        new.gate.set()
+        p.close()
+
+
+class Mute:
+    """A journal that is on, and knows of nothing that runs."""
+
+    def do(self, *_a, **_k):
+        return None
+
+    def __getattr__(self, _name):
+        return lambda *_a, **_k: None
+
+    def status(self):
+        return {"ok": True, "session": None}
+
+
+def test_a_switch_that_fails_leaves_no_total_of_the_other_conversation(tmp_path):
+    from test_acp_chat_switch import FakeMc, Pool, _client, _open
+
+    p = Pool(tmp_path, FakeMc(), [_client(), _client(), _client()])
+    try:
+        chat = _open(p)
+        assert chat.wait_idle(5)
+        restore = dict(previous="sid-old", transcript=chat.transcript_path)
+        mine = chat._context = {"used": 5, "size": 10, "pct": 50.0}
+        chat._reconnect_old(restore)
+        assert chat.state()["context"] == mine, "it never left"
+        chat._session_id = "sid-other"
+        chat._reconnect_old(restore)
+        assert chat.state()["sessionId"] == "sid-old" and chat.state()["context"] is None
     finally:
         p.close()
+
+
+# ── an answer that comes too late ─────────────────────────────────────────
+
+
+def unanswered(tmp_path, **kw):
+    client = Counting(**kw)
+    client.silent = True
+    sess = start(tmp_path, client)
+    send(sess, "hi", A)
+    assert client.asking.wait(5) and quiet(sess)
+    client.asking.clear()
+    return sess, client
+
+
+def test_a_refused_question_owes_nothing(tmp_path):
+    client = Counting()
+
+    def refuses():
+        raise acp_client.ACPRefused("session/prompt failed: Agent is already processing")
+    client.on_ask = refuses
+    sess = start(tmp_path, client)
+    send(sess, "hi", A)
+    assert client.asking.wait(5) and quiet(sess)
+    client.turns.append({"chunks": ["Context window: 1000 tokens, I think."]})
+    send(sess, "how big is it?", B)
+    assert quiet(sess)
+    assert "I think." in shown(sess) and "I think." in json.dumps(lines(tmp_path))
+    sess.close()
+
+
+def test_after_the_next_turn_nothing_is_owed_any_more(tmp_path):
+    sess, client = unanswered(tmp_path)
+    client.on_ask = lambda: (_ for _ in ()).throw(acp_client.ACPRefused("no"))
+    send(sess, "one", B)
+    assert quiet(sess)
+    client.turns.append({"chunks": ["Context window: 1000 tokens, I think."]})
+    send(sess, "how big is it?", C)
+    assert quiet(sess) and "I think." in shown(sess)
+    sess.close()
+
+
+def in_pieces(client, message_id="late") -> None:
+    first, _, rest = report_of(client.messages).partition("\n")
+    client.answers(first, message_id)
+    client.answers("\n" + rest, message_id)
+
+
+def test_a_late_answer_in_pieces_stays_out_whole(tmp_path):
+    sess, client = unanswered(tmp_path)
+    in_pieces(client)
+    client.answers("The job is done.", "own")
+    sess._journal.do("flush_loose")
+    everything = shown(sess) + json.dumps(lines(tmp_path))
+    assert "The job is done." in everything
+    assert "Context window" not in everything and "System prompt" not in everything
+    sess.close()
+
+
+def test_a_late_answer_is_none_to_the_command_of_a_stop(tmp_path):
+    sess, client = unanswered(tmp_path)
+    ask = client.prompt
+
+    def jobs(sid, text, timeout=600.0):
+        if not text.startswith("/jobs"):
+            return ask(sid, text, timeout)
+        if not text.endswith("kill all"):
+            in_pieces(client)
+        client.answers("No running background jobs." if text.endswith("kill all") else "No background jobs running.", "jobs")
+        return acp_client.PromptResult(stopReason="end_turn")
+    client.prompt = jobs
+    sess._jobs_command = "jobs"
+    sess._commands.append({"name": "jobs"})
+    client.silent = False
+    sess.cancel()
+    assert quiet(sess)
+    assert sess.state()["lastStop"]["via"] == "jobs" and sess.state()["lastStop"]["outcome"] == "stopped"
+    sess.close()
+
+
+def test_a_late_answer_is_none_to_the_next_question(tmp_path):
+    sess, client = unanswered(tmp_path)
+    client.silent = False
+    client.on_ask = lambda: client.answers(report_of(5), "late")
+    sess._count_context()
+    assert parts(sess)["messages"] == client.messages
+    sess._journal.do("flush_loose")
+    assert "Context window" not in shown(sess) + json.dumps(lines(tmp_path))
+    sess.close()
+
+
+def test_a_question_that_hung_does_not_end_the_wait_for_the_next_one(tmp_path, monkeypatch):
+    sess, client = in_question(tmp_path)
+    monkeypatch.setattr(sess, "COUNT_OVER_S", 0.1)
+    old, held = client.gate, threading.Event()
+    client.gate = held  # the first one waits for `old` already
+    send(sess, "second", B)
+    assert wait_for(lambda: len(client.asked) == 2)  # the first one still hangs
+    now = sess._counting
+    old.set()
+    time.sleep(0.2)
+    assert now and sess._counting is now
+    held.set()
+    assert quiet(sess)
+    sess.close()

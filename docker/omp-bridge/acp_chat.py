@@ -598,9 +598,14 @@ class ChatSession:
         self._quiet_early: list[dict] = []
         #: The agent is asked what fills its context: no job, but the next one
         #: waits for it (`_count_context`).
-        self._counting = False
-        #: The client that still owes that answer: it is not the chat's either.
+        #: Which question, or None: one that hung can come back beside the next.
+        self._counting: Optional[object] = None
+        #: The client that still owes that answer, until its next prompt is
+        #: over, and the message it began to come in: not the chat's either.
         self._owes_count: Any = None
+        self._owed_id: Any = None
+        #: The total is from before a switch: the next count brings its own.
+        self._total_is_old = False
         self._turn = 0
         self._config_options: list[dict] = []
         # Counts every option list the agent hands over on its own (session
@@ -3456,10 +3461,13 @@ class ChatSession:
                     early = self._end_quiet_locked()
                     if not answered:  # then it was not the reply
                         self._pass_on(early)
-                        # In the same step: it can come right now.
-                        self._owes_count = client if is_reply is not None else self._owes_count
                     elif early:
                         logger.warning("the reply to %s is not one we can read", command)
+                    if is_reply is not None:
+                        # In the same step: it can come right now. Refused, it
+                        # never comes; answered, nothing before it does either.
+                        late = not answered and isinstance(sys.exc_info()[1], acp_client.ACPTimeout)
+                        self._owes_locked(client if late else None)
         return "".join(mine)
 
     def _end_quiet_locked(self) -> list[dict]:
@@ -3467,15 +3475,28 @@ class ChatSession:
         self._quiet_reply = self._quiet_is = None
         return early
 
+    def _owes_locked(self, client: Any) -> None:
+        self._owes_count, self._owed_id = client, None
+
+    def _is_late_locked(self, words: Optional[str], message_id: Any, begins: bool = True) -> bool:
+        """The answer nobody waits for any more, or a further piece of it."""
+        if not words or self._owes_count is None or self._owes_count is not self._client:
+            return False
+        if self._owed_id is not None and message_id == self._owed_id:
+            return True
+        if not begins or not acp_context.is_report(words):
+            return False
+        self._owed_id = message_id
+        return True
+
     def _is_quiet_locked(self, params: dict, update: dict, su: Any) -> bool:
         """Is this the answer to a command of the daemon's own? Caller holds
         `_lock`."""
         words = (update.get("content") or {}).get("text") or "" if su == "agent_message_chunk" else None
+        # While it is asked anew, a report that begins may be the answer to that.
+        if self._is_late_locked(words, update.get("messageId"), begins=self._quiet_is is None):
+            return True
         if self._quiet_reply is None:
-            if words and self._owes_count is not None and self._owes_count is self._client \
-                    and acp_context.is_report(words):
-                self._owes_count = None  # it comes after all, and nobody waits any more
-                return True
             return False
         if self._quiet_is is None:
             # With it come the last updates of the jobs it ended.
@@ -3494,7 +3515,10 @@ class ChatSession:
             self._pass_on(early)
             return True
         if update.get("messageId") != self._quiet_id:
-            return False
+            if not self._quiet_is(words):
+                return False
+            self._quiet_reply.clear()  # that was the late one, this is the reply
+            self._quiet_id = update.get("messageId")
         self._quiet_reply.append(words)
         return True
 
@@ -3515,7 +3539,7 @@ class ChatSession:
         """Nothing runs, nothing waits, and the agent can be asked. Only with
         the journal: without it nobody knows whether the agent works by
         itself, and the question could end that work. Caller holds `_lock`."""
-        return self._driver == "omp" and self._journal is not None and self._context is not None \
+        return self._driver == "omp" and self._journal is not None and (self._context is not None or self._total_is_old) \
             and not (self._closed or self._held or self._busy or self._queue or self._counting) \
             and self._early is None and self._opening is None and self._moving is None and self._unloaded is None \
             and self._client is not None and bool(self._session_id) and not self._elicitations \
@@ -3531,7 +3555,7 @@ class ChatSession:
         with self._lock:
             if not self._may_count_locked():
                 return
-            self._counting = True
+            self._counting = mine = object()
             client, sid = self._client, self._session_id
         text = ""
         try:
@@ -3545,14 +3569,20 @@ class ChatSession:
             logger.exception("what fills the context could not be kept")
         finally:
             with self._lock:
-                self._counting = False
+                if self._counting is mine:
+                    self._counting = None
                 self._steer_moved.notify_all()
 
     def _take_count_locked(self, text: str, client: Any, sid: str) -> None:
-        now = self._context
-        if self._closed or now is None or self._client is not client or self._session_id != sid:
+        now, old = self._context, self._total_is_old
+        if self._closed or now is None and not old or self._client is not client or self._session_id != sid:
             return
-        count = acp_context.read_context_parts(text, now["used"])
+        count = acp_context.read_context_parts(text, None if old else now["used"])
+        if old:
+            # Checked against itself: parts, reserve and what is free make the window.
+            if count is None or count["free"] is None or count["size"] <= 0:
+                return
+            now, self._total_is_old = _reading(count["used"], count["size"]), False
         if count is None or count["size"] != now["size"]:
             return  # not of the same moment: the total alone is true
         known = now.get("breakdown") or {}
@@ -3567,7 +3597,8 @@ class ChatSession:
         with self._lock:
             if not self._steer_moved.wait_for(lambda: not self._counting, self.COUNT_OVER_S):
                 logger.warning("the question what fills the context hangs: the chat goes on")
-                self._counting, self._owes_count = False, self._client
+                self._counting = None
+                self._owes_locked(self._client)
                 self._pass_on(self._end_quiet_locked())
 
     def _count_after_load(self) -> None:
@@ -4744,7 +4775,7 @@ class ChatSession:
                 self._deliveries.handed_over(message_id)
             self._prompt_out, self._prompted = True, client
             if text.lstrip().startswith(f"/{acp_context.COMMAND}"):
-                self._owes_count = None  # that answer is for the person
+                self._owes_locked(None)  # that answer is for the person
             self._begin_steering_locked()
         try:
             result = self._prompt_when_free(client, sid, _model_text(_model_text(text, context), stopped))
@@ -4755,6 +4786,7 @@ class ChatSession:
         finally:
             with self._lock:
                 self._prompt_out = False
+                self._owes_locked(None)  # it answers in order: that one does not come any more
                 self._steer_moved.notify_all()
                 # A held one comes back or goes in with the end of the step.
                 self._steer_moved.wait_for(lambda: not any(
@@ -5074,8 +5106,8 @@ class ChatSession:
                 and isinstance(used, int) and 0 <= used <= size):
             return
         with self._lock:
-            self._context = acp_context.with_parts(
-                {"used": used, "size": size, "pct": round(used / size * 100.0, 1)}, self._context)
+            self._context = acp_context.with_parts(_reading(used, size), self._context)
+            self._total_is_old = False
 
     def _apply_state_update(self, update: dict, su: str) -> None:
         """One of `_STATE_UPDATES` -> in-memory state + the state mirror.
@@ -5724,6 +5756,10 @@ def _job(kind: str, text: str, origin: Optional[str] = None,
     if message_id is not None:
         job["messageId"] = message_id
     return job
+
+
+def _reading(used: int, size: int) -> dict:
+    return {"used": used, "size": size, "pct": round(used / size * 100.0, 1)}
 
 
 def _is_reading(fill: dict) -> bool:

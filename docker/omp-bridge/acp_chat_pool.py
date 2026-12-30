@@ -542,7 +542,7 @@ class PinnedChatSession(acp_chat.ChatSession):
             self._switch_failed(event_id, "process_start_failed", exc, None, **restore)
             return
         native = req.get("nativeSessionId")
-        loaded = False
+        loaded, total = False, self._context
         if req["action"] == "resume" and native:
             try:
                 client = self._load_session(client, native)
@@ -571,7 +571,9 @@ class PinnedChatSession(acp_chat.ChatSession):
             if not loaded:
                 self._context = None
             elif session_id != previous:
-                self._context = acp_context.without_parts(self._context)  # of the one it leaves
+                # Nothing of the conversation it leaves. The load may have said the new total.
+                self._context = None if self._context is total else acp_context.without_parts(self._context)
+            self._total_is_old = loaded  # another model may count, and hold, otherwise
             self._mapper.set_session_id(session_id)
             self._sink = sink
             self._preview = acp_chat_events.PreviewEventSink.beside(sink.path, session_id)
@@ -674,6 +676,8 @@ class PinnedChatSession(acp_chat.ChatSession):
         previous, transcript = restore["previous"], restore["transcript"]
         try:
             if previous:
+                if self._session_id not in (None, previous):
+                    self._context, self._total_is_old = None, True  # the other conversation's
                 self._pinned = previous
                 self._session_id = None
                 self._connect({"sessionId": previous,
