@@ -261,9 +261,146 @@ describe("context", () => {
     await tick();
     const sheet = screen.getByRole("dialog");
     expect(sheet).toHaveTextContent(en.conversation.context.unknown);
-    expect(sheet).not.toHaveTextContent(en.conversation.context.free);
+    expect(sheet).not.toHaveTextContent(en.conversation.context.unused);
     expect(sheet).not.toHaveTextContent(en.conversation.context.reported);
     expect(within(sheet).queryByRole("meter")).toBeNull();
+  });
+
+  const split = { at: stamp(4), parts: [{ id: "system", tokens: 2_000 }, { id: "tools", tokens: 3_000 }, { id: "messages", tokens: 7_400 }], reserve: 30_000 };
+  const open = async () => {
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(en.conversation.context.aria) }));
+    await tick();
+    return screen.getByRole("dialog");
+  };
+  const row = (sheet: HTMLElement, name: string) => within(sheet).getByText(name).closest("dt")!.parentElement!;
+
+  it("shows what fills it, part by part, and the parts add up to what is used", async () => {
+    server.state = doc(1, { context: { ...known, breakdown: split } });
+    const sheet = await open();
+    const p = en.conversation.context.part;
+    expect(row(sheet, p.system)).toHaveTextContent("2,000");
+    expect(row(sheet, p.tools)).toHaveTextContent("3,000");
+    expect(row(sheet, p.messages)).toHaveTextContent("7,400");
+    expect(row(sheet, en.conversation.context.used)).toHaveTextContent("12,400");
+    // The reserve is not free: free is what is left after both.
+    expect(row(sheet, en.conversation.context.reserve)).toHaveTextContent("30,000");
+    expect(row(sheet, en.conversation.context.free)).toHaveTextContent("157,600");
+    expect(sheet).not.toHaveTextContent(en.conversation.context.part.skills);
+  });
+
+  it("while the agent works it keeps the last split and says what came since", async () => {
+    server.state = doc(1, { working: "yes", context: { ...known, used: 15_000, usedPct: 7.5, breakdown: split } });
+    const sheet = await open();
+    expect(sheet).toHaveTextContent(en.conversation.context.noteSince);
+    // The time and that it works stand there once each.
+    const time = new Intl.DateTimeFormat("en", { timeStyle: "short" }).format(Date.parse(split.at)).replace(/\s/g, " ");
+    expect(sheet.textContent!.replace(/\s/g, " ").split(time)).toHaveLength(2);
+    expect(sheet.textContent!.match(/working/g)).toHaveLength(1);
+    expect(sheet).toHaveTextContent(en.conversation.context.since.replace("{time}", ""));
+    expect(within(sheet).getByText((t) => t.startsWith(en.conversation.context.since.split("{time}")[0])).closest("dt")!.parentElement!).toHaveTextContent("2,600");
+    expect(row(sheet, en.conversation.context.used)).toHaveTextContent("15,000");
+  });
+
+  it.each(["no", "unknown"] as const)("a split older than the total, and nothing known to run (%s): it does not say that the agent works", async (working) => {
+    server.state = doc(1, { working, context: { ...known, used: 15_000, usedPct: 7.5, breakdown: split } });
+    const sheet = await open();
+    expect(sheet).toHaveTextContent(en.conversation.context.since.split("{time}")[0].trim());
+    expect(sheet).toHaveTextContent(en.conversation.context.noteCounted);
+    expect(sheet).not.toHaveTextContent("working");
+    expect(row(sheet, en.conversation.context.used)).toHaveTextContent("15,000");
+  });
+
+  it("two parts the page has no words for stand each under its own", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    server.state = doc(1, { context: { ...known, breakdown: { ...split, parts: [...split.parts.slice(0, 1), { id: "other", label: "Plugins", tokens: 400 }, { id: "other", label: "Hooks", tokens: 10_000 }] } } });
+    const sheet = await open();
+    expect(row(sheet, "Plugins")).toHaveTextContent("400");
+    expect(row(sheet, "Hooks")).toHaveTextContent("10,000");
+    expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
+    error.mockRestore();
+  });
+
+  const used = (sheet: HTMLElement) => sheet.querySelector<HTMLElement>('[data-part="used"]')!;
+  /** How long the parts are drawn, in % of the window, and the tone of each. */
+  const drawn = (sheet: HTMLElement) => {
+    const bars = [...used(sheet).children] as HTMLElement[];
+    const sum = bars.reduce((n, b) => n + Number(b.style.flexGrow), 0);
+    return bars.map((b) => ({ share: (Number(b.style.flexGrow) / sum) * parseFloat(used(sheet).style.width), tone: b.className.match(/bg-ui-foreground\S*/)![0], held: b.className.match(/min-w-\S+|shrink-0|hairline/g) }));
+  };
+
+  it.each([[1, 25], [10.2, 5], [99, 25], [0.05, 3]])("the bar ends at the number: %s % in %s parts", async (pct, count) => {
+    const size = 1_000_000;
+    const total = pct * 10_000;
+    const small = Math.floor(total / 100);
+    const tokens = [...Array.from({ length: count - 1 }, () => small), total - small * (count - 1)];
+    server.state = doc(1, { context: { used: total, size, usedPct: pct, at: stamp(5), breakdown: { at: stamp(4), reserve: 150_000, parts: tokens.map((n, i) => ({ id: `p${i}`, label: `Part ${i}`, tokens: n })) } } });
+    const sheet = await open();
+    expect(used(sheet).style.width).toBe(`${pct}%`);
+    expect(within(sheet).getByRole("meter")).toHaveAttribute("aria-valuenow", String(pct));
+    // Nothing may make the used part longer: no gap, no least width, no part outside of it.
+    expect(used(sheet)).toHaveClass("shrink-0", "overflow-hidden");
+    expect(used(sheet).className + within(sheet).getByRole("meter").className).not.toMatch(/gap-|min-w-[1-9]/);
+    drawn(sheet).forEach((bar, i) => {
+      expect(bar.share).toBeCloseTo((tokens[i] / size) * 100, 6);
+      expect(bar.held).toEqual(["min-w-0"]);
+    });
+    // The reserve takes what is left at most, and is striped, not toned.
+    const reserve = sheet.querySelector<HTMLElement>('[data-part="reserve"]')!;
+    expect(parseFloat(reserve.style.width)).toBeCloseTo(Math.min(15, 100 - pct), 6);
+    expect(reserve.style.backgroundImage).toContain("repeating-linear-gradient");
+    expect(reserve.className).not.toContain("bg-ui-foreground");
+  });
+
+  it("the largest part has the strongest tone, neighbours differ, and each row carries the tone of its part", async () => {
+    const parts = [900, 800, 700, 600, 500, 400, 300, 200].map((tokens, i) => ({ id: `p${i}`, label: `Part ${i}`, tokens }));
+    parts.push({ id: "messages", label: "", tokens: 50_000 });
+    const total = parts.reduce((n, p) => n + p.tokens, 0);
+    server.state = doc(1, { context: { used: total, size: 200_000, usedPct: total / 2_000, breakdown: { at: stamp(4), parts, reserve: 100 } } });
+    const sheet = await open();
+    const tones = drawn(sheet).map((b) => b.tone);
+    expect(tones.at(-1)).toBe("bg-ui-foreground");
+    expect(tones.filter((t) => t === "bg-ui-foreground")).toHaveLength(1);
+    tones.forEach((t, i) => i && expect(t).not.toBe(tones[i - 1]));
+    parts.slice(0, 8).forEach((p, i) => expect(row(sheet, p.label).querySelector("[aria-hidden]")).toHaveClass(tones[i]));
+    expect(row(sheet, en.conversation.context.part.messages).querySelector("[aria-hidden]")).toHaveClass("bg-ui-foreground");
+    for (const name of [en.conversation.context.reserve, en.conversation.context.free]) expect(row(sheet, name).querySelector("[aria-hidden]")).toHaveClass("hairline", "border-ui-foreground/60");
+  });
+
+  it("what came since is a part of what is used, not a length beside it", async () => {
+    server.state = doc(1, { working: "yes", context: { ...known, used: 15_000, usedPct: 7.5, breakdown: split } });
+    const sheet = await open();
+    expect(used(sheet).style.width).toBe("7.5%");
+    expect(drawn(sheet).map((b) => Math.round(b.share * 2_000))).toEqual([2_000, 3_000, 7_400, 2_600]);
+  });
+
+  it("says free only where the reserve is taken off", async () => {
+    const c = en.conversation.context;
+    server.state = doc(1, { context: { ...known, breakdown: { ...split, reserve: null } } });
+    const sheet = await open();
+    expect(row(sheet, c.unused)).toHaveTextContent("187,600");
+    expect(within(sheet).queryByText(c.free)).toBeNull();
+  });
+
+  it("without a split the same rest has the same word", async () => {
+    const c = en.conversation.context;
+    server.state = doc(1, { context: known });
+    const sheet = await open();
+    expect(row(sheet, c.unused)).toHaveTextContent("187,600 tokens");
+    expect(within(sheet).queryByText(c.free)).toBeNull();
+  });
+
+  it("a split without a time says no empty one", async () => {
+    server.state = doc(1, { context: { ...known, used: 15_000, usedPct: 7.5, breakdown: { ...split, at: null } } });
+    const sheet = await open();
+    expect(row(sheet, en.conversation.context.sinceThen)).toHaveTextContent("2,600");
+  });
+
+  it("a split that no longer fits is not shown", async () => {
+    server.state = doc(1, { context: { ...known, used: 9_000, usedPct: 4.5, breakdown: split } });
+    const sheet = await open();
+    expect(sheet).not.toHaveTextContent(en.conversation.context.part.tools);
+    expect(sheet).toHaveTextContent(en.conversation.context.note);
   });
 
   it("nothing is shown when nothing was said", async () => {

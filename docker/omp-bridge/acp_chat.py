@@ -72,6 +72,7 @@ import acp_chat_events  # noqa: E402
 import acp_chat_journal  # noqa: E402
 import acp_chat_title  # noqa: E402
 import acp_client  # noqa: E402
+import acp_context  # noqa: E402
 import acp_journal_mapper  # noqa: E402
 import acp_model  # noqa: E402
 import chat_journal  # noqa: E402
@@ -174,6 +175,9 @@ _JOBS_NOT_RUNNING = "No running background jobs"  # the answer to `kill all`
 #: above zero, before the agent's process is ended instead.
 STOP_COMMAND_TIMEOUT_SECONDS = 5.0
 STOP_SETTLE_SECONDS = 5.0
+#: How long the agent may take to say what fills its context (`_count_context`;
+#: measured, omp 18.14.2: at once). A message that comes meanwhile waits for it.
+COUNT_ANSWER_S = 2.0
 #: How long the agent may take to answer Stop itself. Measured, omp 18.14.2:
 #: milliseconds in a command that ignores every signal, one that floods, an
 #: endless loop, helpers, a compaction, a long chat and with a model that says
@@ -587,6 +591,22 @@ class ChatSession:
         # Collects the reply of a command the DAEMON sent (`_ask_quietly`);
         # while it is a list, nothing of the wire reaches the chat.
         self._quiet_reply: Optional[list[str]] = None
+        # Beside this one the agent may speak of other things: which text is
+        # the reply, its message, and what came before it is known.
+        self._quiet_is: Optional[Callable[[Any], bool]] = None
+        self._quiet_id: Any = None
+        self._quiet_early: list[dict] = []
+        #: The agent is asked what fills its context: no job, but the next one
+        #: waits for it (`_count_context`).
+        #: Which question, or None: one that hung can come back beside the next.
+        self._counting: Optional[object] = None
+        #: The client that still owes that answer, until its next prompt is
+        #: over, and the message it began to come in: not the chat's either.
+        self._owes_count: Any = None
+        self._owed_id: Any = None
+        #: The total is from before a load, a switch, another model or a compaction:
+        #: the next count brings its own.
+        self._total_is_old = False
         self._turn = 0
         self._config_options: list[dict] = []
         # Counts every option list the agent hands over on its own (session
@@ -815,8 +835,14 @@ class ChatSession:
             self._open_later(persisted, exc)
         self._settle_left_steers()
         with self._lock:
-            if self._context is None and self._session_id == persisted.get("sessionId"):
-                self._context = fill  # a resume without replay does not say it
+            same = self._session_id is not None and self._session_id == persisted.get("sessionId")
+            if same and fill is not None:
+                # A resume without replay does not say the total, a replay not the parts.
+                now = self._context or {k: v for k, v in fill.items() if k != "breakdown"}
+                self._context = acp_context.with_parts(now, fill) if _is_reading(now) else now
+                if "breakdown" in self._context:
+                    self._journal_do("context_counted", self._context,
+                                     said_before=self._context["breakdown"] == fill["breakdown"])
         self._write_state()
         if migration_problem:
             # Visible, not only a log line (F7): old copies still sit where
@@ -852,6 +878,8 @@ class ChatSession:
             self._emit_transcript(
                 self._mapper.map_elicitation_result(elicitation_id, "expired")
             )
+        if same:
+            threading.Thread(target=self._count_after_load, name="acp-chat-count", daemon=True).start()
 
     # -- the journal --------------------------------------------------------
 
@@ -1531,6 +1559,10 @@ class ChatSession:
         # The pointer comes before the model pin below, which writes the
         # mirror too.
         with self._lock:
+            if session_id != stored_id:
+                self._context = None  # that was the other conversation's
+            # Its files, its skills and the model may have changed since.
+            self._total_is_old = session_id == stored_id
             self._session_id = session_id
             self._mapper.set_session_id(session_id)
             self._sink = sink
@@ -1882,11 +1914,16 @@ class ChatSession:
         runs it, it is an explicit pin: the selector no longer moves this
         chat (`_follow_runtime_model`), and a fresh child is launched on it.
         A refused pick changes nothing — the chat keeps following."""
+        before = self._config_value("model")
         answer = self.config("model", value)
         if answer.get("ok") and isinstance(value, str) and value.strip():
             with self._lock:
                 self._model, self._model_resolver = value.strip(), None
+                other = self._config_value("model") != before
+                self._total_is_old = self._total_is_old or other
             self._remember_pick()
+            if other:  # its window is another, and omp does not say so
+                threading.Thread(target=self._count_after_load, name="acp-chat-count", daemon=True).start()
         return answer
 
     # -- what the operator chose ------------------------------------------------
@@ -3414,18 +3451,183 @@ class ChatSession:
         finally:
             hung["done"].set()
 
-    def _ask_quietly(self, client: Any, sid: str, command: str) -> str:
+    def _ask_quietly(self, client: Any, sid: str, command: str, timeout: Optional[float] = None,
+                     is_reply: Optional[Callable[[Any], bool]] = None) -> str:
         """Run one of the agent's own commands between two turns; its reply
         stays out of the chat. Worker thread only, never while a turn runs:
-        a second prompt would cancel it."""
+        a second prompt would cancel it. `is_reply` knows the reply by its
+        beginning: everything else the agent says meanwhile is the chat's."""
         with self._lock:
-            self._quiet_reply = []
+            self._quiet_reply = mine = []
+            self._quiet_is, self._quiet_id, self._quiet_early = is_reply, None, []
+        answered = False
         try:
-            client.prompt(sid, command, timeout=STOP_COMMAND_TIMEOUT_SECONDS)
+            said = client.prompt(sid, command, timeout=STOP_COMMAND_TIMEOUT_SECONDS if timeout is None else timeout)
+            answered = said.stopReason != "cancelled"
         finally:
             with self._lock:
-                reply, self._quiet_reply = "".join(self._quiet_reply or []), None
-        return reply
+                if self._quiet_reply is mine:  # else nobody waits for it any more
+                    early = self._end_quiet_locked()
+                    if not answered:  # then it was not the reply
+                        self._pass_on(early)
+                    elif early:
+                        logger.warning("the reply to %s is not one we can read", command)
+                    if is_reply is not None:
+                        # In the same step: it can come right now. Refused, it
+                        # never comes; answered, nothing before it does either.
+                        late = not answered and isinstance(sys.exc_info()[1], acp_client.ACPTimeout)
+                        self._owes_locked(client if late else None)
+        return "".join(mine)
+
+    def _end_quiet_locked(self) -> list[dict]:
+        early, self._quiet_early = self._quiet_early, []
+        self._quiet_reply = self._quiet_is = None
+        return early
+
+    def _owes_locked(self, client: Any) -> None:
+        self._owes_count, self._owed_id = client, None
+
+    def _is_late_locked(self, words: Optional[str], message_id: Any, begins: bool = True) -> bool:
+        """The answer nobody waits for any more, or a further piece of it."""
+        if not words or self._owes_count is None or self._owes_count is not self._client:
+            return False
+        if self._owed_id is not None and message_id == self._owed_id:
+            return True
+        if not begins or not acp_context.is_report(words):
+            return False
+        self._owed_id = message_id
+        return True
+
+    def _is_quiet_locked(self, params: dict, update: dict, su: Any) -> bool:
+        """Is this the answer to a command of the daemon's own? Caller holds
+        `_lock`."""
+        words = (update.get("content") or {}).get("text") or "" if su == "agent_message_chunk" else None
+        # While it is asked anew, a report that begins may be the answer to that.
+        if self._is_late_locked(words, update.get("messageId"), begins=self._quiet_is is None):
+            return True
+        if self._quiet_reply is None:
+            return False
+        if self._quiet_is is None:
+            # With it come the last updates of the jobs it ended.
+            if words is not None:
+                self._quiet_reply.append(words)
+            return True
+        if words is None:
+            return False
+        if not self._quiet_reply:
+            if not self._quiet_is(words):
+                self._quiet_early.append(params)
+                return True
+            self._quiet_id = update.get("messageId")
+            early, self._quiet_early = self._quiet_early, []
+            self._quiet_reply.append(words)
+            self._pass_on(early)
+            return True
+        if update.get("messageId") != self._quiet_id:
+            if not self._quiet_is(words):
+                return False
+            self._quiet_reply.clear()  # that was the late one, this is the reply
+            self._quiet_id = update.get("messageId")
+        self._quiet_reply.append(words)
+        return True
+
+    def _pass_on(self, updates: list[dict]) -> None:
+        """Words that waited until it was known whose they are."""
+        for params in updates:
+            self._handle_words(params, params.get("update") or {}, "agent_message_chunk")
+
+    # -- what fills the context ----------------------------------------------
+
+    #: A question that hangs beyond its own limit (a process that does not
+    #: read) holds up a message no longer than this.
+    COUNT_OVER_S = COUNT_ANSWER_S + 1.0
+    #: So long after a load the agent has to name its commands.
+    COUNT_OFFER_S = 2.0
+
+    def _may_count_locked(self) -> bool:
+        """Nothing runs, nothing waits, and the agent can be asked. Only with
+        the journal: without it nobody knows whether the agent works by
+        itself. A helper may: the question harms neither it nor the turn that
+        follows it (measured, omp 18.14.2). Caller holds `_lock`."""
+        return self._driver == "omp" and self._journal is not None and (self._context is not None or self._total_is_old) \
+            and not (self._closed or self._held or self._busy or self._queue or self._counting) \
+            and self._early is None and self._opening is None and self._moving is None and self._unloaded is None \
+            and self._client is not None and bool(self._session_id) and not self._elicitations \
+            and any(c.get("name") == acp_context.COMMAND for c in self._commands) \
+            and not self._hold_queue_locked() and self._client_alive() \
+            and not self._journal_do("open_turns")
+
+    def _count_context(self) -> None:
+        """Ask the agent what fills its context. The chat rests meanwhile, for
+        everybody: this is no job. A message (or a Stop) that comes begins at
+        once and waits in its own worker until the answer is there
+        (`_after_the_count`), so it never meets the question. Never raises."""
+        with self._lock:
+            if not self._may_count_locked():
+                return
+            self._counting = mine = object()
+            client, sid = self._client, self._session_id
+        text = ""
+        try:
+            text = self._ask_quietly(client, sid, f"/{acp_context.COMMAND}", COUNT_ANSWER_S, acp_context.is_report)
+        except Exception as exc:  # noqa: BLE001 — the total is there without it
+            logger.info("what fills the context is not known: %s", exc)
+        try:
+            with self._lock:
+                self._take_count_locked(text, client, sid)
+        except Exception:  # noqa: BLE001 — same rule
+            logger.exception("what fills the context could not be kept")
+        finally:
+            with self._lock:
+                if self._counting is mine:
+                    self._counting = None
+                self._steer_moved.notify_all()
+
+    def _take_count_locked(self, text: str, client: Any, sid: str) -> None:
+        now, old = self._context, self._total_is_old
+        if self._closed or now is None and not old or self._client is not client or self._session_id != sid:
+            return
+        count = acp_context.read_context_parts(text, None if old else now["used"])
+        if old:
+            # Checked against itself: parts, reserve and what is free make the window.
+            if count is None or count["free"] is None or count["size"] <= 0:
+                return
+            now, self._total_is_old = _reading(count["used"], count["size"]), False
+        if count is None or count["size"] != now["size"]:
+            return  # not of the same moment: the total alone is true
+        before = self._context or {}
+        known = before.get("breakdown") or {}
+        if (before.get("size"), known.get("parts"), known.get("reserve")) == (count["size"], count["parts"], count["reserve"]) \
+                and before["used"] == count["used"]:
+            return  # nothing has changed, and a quiet chat writes nothing
+        self._context = {**now, "breakdown": {
+            "at": _now_iso(), "parts": count["parts"], "reserve": count["reserve"]}}
+        self._journal_do("context_counted", self._context)
+        self._write_state()
+
+    def _after_the_count(self) -> None:
+        with self._lock:
+            if not self._steer_moved.wait_for(lambda: not self._counting, self.COUNT_OVER_S):
+                logger.warning("the question what fills the context hangs: the chat goes on")
+                self._counting = None
+                self._owes_locked(self._client)
+                self._pass_on(self._end_quiet_locked())
+
+    def _count_after_load(self) -> None:
+        """Once after a load or with another model, as soon as the agent has
+        named its commands. A message that comes first makes it needless: its
+        turn ends with the same question."""
+        with self._lock:
+            turn = self._turn
+        deadline = time.monotonic() + self.COUNT_OFFER_S
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self._closed or self._context is None or self._turn != turn or self._busy:
+                    return
+                ready = self._may_count_locked()
+            if ready:
+                return self._count_context()
+            time.sleep(0.02)
 
     def _end_background_jobs(self) -> Optional[str]:
         """End the session's background jobs and see that none is left.
@@ -3947,6 +4149,7 @@ class ChatSession:
         """Run `job`, then each queued job in order, then go idle. `_busy`
         stays set from the first job to the last, so a prompt arriving in
         between queues behind them instead of racing the next turn."""
+        self._after_the_count()
         while job is not None:
             outcome: Optional[dict] = None
             try:
@@ -4034,6 +4237,7 @@ class ChatSession:
             self._write_state()
         self._offer_title()
         self._idle.set()
+        self._count_context()
 
     # ------------------------------------------------------------------
     # the chat's title, asked of omp once (acp_chat_title)
@@ -4583,6 +4787,8 @@ class ChatSession:
                 # the message stays undelivered.
                 self._deliveries.handed_over(message_id)
             self._prompt_out, self._prompted = True, client
+            if text.lstrip().startswith(f"/{acp_context.COMMAND}"):
+                self._owes_locked(None)  # that answer is for the person
             self._begin_steering_locked()
         try:
             result = self._prompt_when_free(client, sid, _model_text(_model_text(text, context), stopped))
@@ -4593,6 +4799,7 @@ class ChatSession:
         finally:
             with self._lock:
                 self._prompt_out = False
+                self._owes_locked(None)  # it answers in order: that one does not come any more
                 self._steer_moved.notify_all()
                 # A held one comes back or goes in with the end of the step.
                 self._steer_moved.wait_for(lambda: not any(
@@ -4811,12 +5018,15 @@ class ChatSession:
                 # mapper, no transcript, no preview, no turn text.
                 return
             with self._lock:
-                if self._quiet_reply is not None:
-                    # The answer to a command of the daemon's own, and the
-                    # last updates of the jobs it ended: not the chat's.
-                    if su == "agent_message_chunk":
-                        self._quiet_reply.append((update.get("content") or {}).get("text") or "")
+                if self._is_quiet_locked(params, update, su):
                     return
+            self._handle_words(params, update, su)
+        except Exception:  # noqa: BLE001 — a broken update must not kill the turn
+            logger.exception("event handling failed")
+
+    def _handle_words(self, params: dict, update: dict, su: Any) -> None:
+        """What the agent says and does, into the chat."""
+        try:
             if su == "agent_message_chunk":
                 content = update.get("content") or {}
                 if content.get("type") == "text":
@@ -4877,6 +5087,12 @@ class ChatSession:
             self._on_hold(report)
         elif report.get("type") == "holds":
             pass  # the client keeps it (`acp_client.holds`)
+        elif report.get("type") == "compaction":
+            with self._lock:
+                if report.get("session") == self._session_id:
+                    self._context = acp_context.without_parts(self._context)
+                    self._total_is_old = True  # omp says no new one (measured, 18.14.2)
+            self._journal_do("report", report)
         else:
             self._journal_do("report", report)
 
@@ -4904,8 +5120,8 @@ class ChatSession:
                 and isinstance(used, int) and 0 <= used <= size):
             return
         with self._lock:
-            self._context = {"used": used, "size": size,
-                             "pct": round(used / size * 100.0, 1)}
+            self._context = acp_context.with_parts(_reading(used, size), self._context)
+            self._total_is_old = False
 
     def _apply_state_update(self, update: dict, su: str) -> None:
         """One of `_STATE_UPDATES` -> in-memory state + the state mirror.
@@ -5554,6 +5770,14 @@ def _job(kind: str, text: str, origin: Optional[str] = None,
     if message_id is not None:
         job["messageId"] = message_id
     return job
+
+
+def _reading(used: int, size: int) -> dict:
+    return {"used": used, "size": size, "pct": round(used / size * 100.0, 1)}
+
+
+def _is_reading(fill: dict) -> bool:
+    return type(fill.get("used")) is int and type(fill.get("size")) is int
 
 
 def _context_of(value: Any) -> Optional[str]:
