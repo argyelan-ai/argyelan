@@ -74,6 +74,7 @@ import acp_chat
 import acp_chat_delivery
 import acp_chat_events
 import acp_client
+import acp_context
 import chat_session_lock
 
 logger = logging.getLogger("acp_chat_pool")
@@ -569,6 +570,8 @@ class PinnedChatSession(acp_chat.ChatSession):
             self._session_id = session_id
             if not loaded:
                 self._context = None
+            elif session_id != previous:
+                self._context = acp_context.without_parts(self._context)  # of the one it leaves
             self._mapper.set_session_id(session_id)
             self._sink = sink
             self._preview = acp_chat_events.PreviewEventSink.beside(sink.path, session_id)

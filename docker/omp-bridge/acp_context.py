@@ -1,4 +1,5 @@
-"""Parse omp context reports into exact token parts or nothing."""
+"""What fills the context window: omp's own answer to `/context` as exact
+token parts or nothing, and how long parts that were read stay true."""
 from __future__ import annotations
 
 import re
@@ -19,6 +20,42 @@ _IDS = {
 }
 _RESERVE_LABEL = "Auto-compact buf"
 _FREE_LABEL = "Free"
+
+
+#: omp's command. It is run by omp itself: no model call, nothing in the
+#: conversation (measured, 18.14.2). It ENDS a prompt that runs.
+COMMAND = "context"
+
+
+def is_report(text: object) -> bool:
+    """The first line of the answer, whatever its rows look like."""
+    return isinstance(text, str) and _SIZE_RE.match(_ANSI_RE.sub("", text[:400]).lstrip()) is not None
+
+
+def _counted(split: object) -> int | None:
+    """The sum of the parts; None for anything that is no list of parts."""
+    parts = split.get("parts") if isinstance(split, dict) else None
+    if not isinstance(parts, list) or not parts:
+        return None
+    tokens = [p.get("tokens") if isinstance(p, dict) else None for p in parts]
+    return sum(tokens) if all(type(n) is int and n >= 0 for n in tokens) else None
+
+
+def with_parts(reading: dict, before: object) -> dict:
+    """A new total, with the parts of the reading before it: they keep the
+    time they were counted at. Not when the total is below them: a context
+    gets smaller only when its history was rewritten, and then they are gone."""
+    split = before.get("breakdown") if isinstance(before, dict) else None
+    counted = _counted(split)
+    if counted is None or counted > reading["used"]:
+        return reading
+    if before.get("size") != reading["size"]:
+        split = {**split, "reserve": None}  # it was a share of the other window
+    return {**reading, "breakdown": split}
+
+
+def without_parts(reading: dict | None) -> dict | None:
+    return {k: v for k, v in reading.items() if k != "breakdown"} if reading else reading
 
 
 def _parse_int(value: str) -> int | None:

@@ -186,6 +186,7 @@ COPY acp_chat_title.py    /opt/omp-bridge/acp_chat_title.py
 # omp extension that reports omp's own entry ids; loaded with the journal only.
 COPY acp_chat_journal.py  /opt/omp-bridge/acp_chat_journal.py
 COPY acp_journal_mapper.py /opt/omp-bridge/acp_journal_mapper.py
+COPY acp_context.py       /opt/omp-bridge/acp_context.py
 COPY chat_journal.py      /opt/omp-bridge/chat_journal.py
 COPY chat_session_lock.py /opt/omp-bridge/chat_session_lock.py
 COPY mc-chat-ext.mjs      /opt/omp-bridge/mc-chat-ext.mjs
