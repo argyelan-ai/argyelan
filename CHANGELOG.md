@@ -6,6 +6,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Insights' server answer (`GET /api/v1/intelligence/overview`) takes an
+  optional `from`/`to` calendar pair in the asked zone: sources, models,
+  services and paid money then speak of those days, `period` names them (null
+  without the pair), the days/weeks grid and freshness fields stay of now; a
+  bad range is 422; the sums and the box day rules hold for every period.
 - The interface starts in English for everyone; before, a first visit followed
   the browser language. The sign-in page now has a switch for English and German.
 - New sign-in page: the name, two fields, one button. A refused sign-in now
@@ -97,7 +102,17 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   `~/.mc` archive is reported instead of silently skipped, half-written files
   never look like finished backups, and a backup refuses to start when the
   disk cannot hold another one and still keep `MC_BACKUP_MIN_FREE_MB`
-  (default 5120) free — also on the very first run.
+  (default 5120) free — also on the very first run. The check remembers the
+  last complete database and data archive sizes in `~/.mc/backup-status`, so
+  a moved-away data archive still counts; the refusal names free, needed,
+  reserved and missing MB. If you raised `MC_BACKUP_MIN_FREE_MB` because the
+  archive was missing, lower it again or the backup will keep refusing. When
+  `~/.mc` becomes much smaller, delete `~/.mc/backup-status` so the next
+  backup can remember the new size.
+- New: a failed nightly backup is reported to the operator once per failed
+  attempt through the existing watchdog alert path (reason code only, never
+  paths or error text); a later success clears it, and a missing or damaged
+  status file is silent.
 - Fix: `restore` puts `~/.mc` back with the file modes from the archive, not
   with the script's private `umask` (other containers keep reading shared
   files). A relative `restore <file>` is read from where you stand.

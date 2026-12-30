@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { LogOut } from "lucide-react";
@@ -37,7 +36,6 @@ const TONE: Record<HealthTone, string> = {
  */
 export function AccountStatus({ className = "" }: { className?: string }) {
   const tNav = useTranslations("nav");
-  const router = useRouter();
   const currentUser = useAppStore((s) => s.currentUser);
   const health = useSystemHealth();
   return (
@@ -67,7 +65,6 @@ export function AccountStatus({ className = "" }: { className?: string }) {
         type="button"
         onClick={() => {
           signOut();
-          router.replace("/login");
         }}
         className="flex items-center gap-2 min-h-11 px-3 rounded-lg cursor-pointer transition-colors hover:bg-[var(--color-bg-hover)]"
         style={{ color: "var(--color-text-secondary)" }}

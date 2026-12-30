@@ -414,11 +414,11 @@ describe("phone navigation completeness (the overview, Knowledge and More)", () 
     expect(store.setActiveBoardId).toHaveBeenCalledWith("b2");
   });
 
-  it("Settings logs out", async () => {
+  it("Settings logs out without a router navigation", async () => {
     wrap(<PhoneAccountPanel />);
     await userEvent.click(screen.getByTestId("phone-logout"));
     expect(api.signOut).toHaveBeenCalledTimes(1);
-    expect(router.replace).toHaveBeenCalledWith("/login");
+    expect(router.replace).not.toHaveBeenCalled();
   });
 
   it("the theme switch lives in Settings › Appearance — and not in the overview's More", async () => {

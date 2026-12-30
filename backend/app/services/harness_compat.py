@@ -288,6 +288,31 @@ OMP_STREAM_IDLE_TIMEOUT_ENV: dict[str, str] = {
 }
 
 
+#: Harness tags of usage rows read from omp session files. Such a line's id is
+#: unique only inside its file, so the file's name is part of its key.
+SESSION_FILE_KEYED_USAGE: frozenset[str] = frozenset({"omp", "head-omp"})
+
+
+def usage_keyed_by_session_file(harness: str | None) -> bool:
+    return harness in SESSION_FILE_KEYED_USAGE
+
+
+#: Harness tags of usage rows read from Claude Code transcripts. The operator's
+#: own sessions and the host CLI carry a tag of their own.
+_CLAUDE_TRANSCRIPT_USAGE: frozenset[str] = frozenset({"operator-session", "host", "head-claude"})
+
+
+def usage_program(harness: str | None, source_file: str | None) -> str:
+    """The program that wrote the transcript behind a usage row: by its tag or
+    the folder it was read from, else the tag itself."""
+    tag, source = harness or "", source_file or ""
+    if usage_keyed_by_session_file(tag) or "/omp-sessions/" in source:
+        return "omp"
+    if tag in _CLAUDE_TRANSCRIPT_USAGE or "claude-config" in source:
+        return "claude"
+    return tag or "unknown"
+
+
 def runs_in_a_place(harness: str | None) -> bool:
     """Whether a chat of this harness can have a place of its own (ADR-121).
     A place runs the omp image with its chat daemon (``OMP_DRIVER=acp``)

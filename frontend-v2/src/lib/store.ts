@@ -1,8 +1,9 @@
 "use client";
 
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import type { Board } from "./types";
+import { isLeaving } from "./leaveAccount";
 
 // ── Notification Store ─────────────────────────────────────────────────────────
 
@@ -109,6 +110,31 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: "mc-app-state",
+      storage: createJSONStorage(() => ({
+        getItem: (name) => {
+          try {
+            return localStorage.getItem(name);
+          } catch {
+            return null;
+          }
+        },
+        setItem: (name, value) => {
+          if (isLeaving()) return;
+          try {
+            localStorage.setItem(name, value);
+          } catch {
+            /* blocked or full storage */
+          }
+        },
+        removeItem: (name) => {
+          if (isLeaving()) return;
+          try {
+            localStorage.removeItem(name);
+          } catch {
+            /* blocked storage */
+          }
+        },
+      })),
       partialize: (state) => ({
         activeBoardId: state.activeBoardId,
         sidebarCollapsed: state.sidebarCollapsed,

@@ -16,6 +16,7 @@
 
 import { formatAgeRounded, formatDuration } from "./taskDetail/format";
 import type { ChatEvent } from "./chatTypes";
+import { isLeaving } from "./leaveAccount";
 
 export type HeadPairStatus = "ok" | "experimental" | "blocked";
 export type HeadLocality = "local" | "cloud";
@@ -366,6 +367,7 @@ export function loadRememberedPair(): string | null {
 }
 
 export function saveRememberedPair(key: string): void {
+  if (isLeaving()) return;
   try {
     if (typeof window !== "undefined") window.localStorage.setItem(REMEMBER_KEY, key);
   } catch {

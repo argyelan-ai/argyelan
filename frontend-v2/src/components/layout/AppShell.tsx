@@ -130,6 +130,7 @@ export default function AppShell({
       Promise.resolve()
         .then(() => api.auth.me())
         .then((fresh) => {
+          if (getToken() !== token) return;
           const next = { id: fresh.id, email: fresh.email, name: fresh.name, role: fresh.role };
           setStoredUser(next);
           setCurrentUser(next);

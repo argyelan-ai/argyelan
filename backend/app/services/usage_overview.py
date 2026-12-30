@@ -78,6 +78,16 @@ The sums add up: the sources (``services`` included) = the days of this week
 week in ``weeks`` = those days. Days end at midnight in ``tz``; the query
 groups by UTC hour (see usage_baseline), so a clock change moves a whole hour.
 
+Period. With ``from`` and ``to`` (calendar days in ``tz``, both included)
+``sources``, ``models``, ``services`` and ``paid_week_usd`` speak of those
+days instead of the running week; ``days``, ``weeks``, ``complete_since``,
+``box_models_known_since`` and each source's ``measured_at`` and ``stale``
+are not touched (they speak of now). ``period`` names the asked days, or is
+null without them. A box hour is worked out over the same fixed range, so a
+day's box numbers never depend on the asked period. A model's spelling is
+chosen by the most tokens over the whole window, with or without a period, so
+a day and its week always name the same model alike.
+
 Fresh. ``measured_at`` is the last successful reading, also one that found
 nothing new (``usage_reads`` for chats and the terminal, the ledger state for
 the boxes). ``stale``: three passes missed, measured in the source's own
@@ -145,6 +155,10 @@ _SIDES = ("cloud", "local")
 PART_KINDS = ("answer", "fresh", "cache_read", "cache_write_1h", "cache_write_5m")
 #: Two rates (USD per token) closer than this are one: 0.000001 USD per million.
 _SAME_RATE = 1e-12
+
+
+class PeriodError(ValueError):
+    """The asked period is not one range inside the days window."""
 
 
 def _slice() -> dict[str, Any]:
@@ -594,10 +608,11 @@ def _unmeasured(sid: str, name: str) -> dict:
             "tokens": None, "list_usd": None, "paid_usd": None}
 
 
-async def _services(session: AsyncSession, week_start: datetime, now: datetime,
+async def _services(session: AsyncSession, start: datetime, end_midnight: datetime, now: datetime,
                     bench: dict | None, admin: bool) -> tuple[list[dict], float | None]:
-    """The services of this week, and the money they billed (None: none
-    measured). Money and which accounts are set up: admins only."""
+    """The services of the asked range, and the money they billed (None: none
+    measured). Money and which accounts are set up: admins only. A call at the
+    next local midnight is not part of the day before."""
     from app.config import settings
     from app.services.ai_provider_config import insights_provider_key
 
@@ -617,10 +632,12 @@ async def _services(session: AsyncSession, week_start: datetime, now: datetime,
     if not admin:
         return out, None
 
-    calls = (await session.exec(
-        select(VoiceLiveCall).where(VoiceLiveCall.started_at >= week_start,
-                                    VoiceLiveCall.started_at <= now)
-    )).all()
+    calls_stmt = select(VoiceLiveCall).where(VoiceLiveCall.started_at >= start)
+    if end_midnight <= now:
+        calls_stmt = calls_stmt.where(VoiceLiveCall.started_at < end_midnight)
+    else:
+        calls_stmt = calls_stmt.where(VoiceLiveCall.started_at <= now)
+    calls = (await session.exec(calls_stmt)).all()
     if settings.voice_live_enabled or calls:
         paid = round(sum(float(c.cost_usd or 0.0) for c in calls), 4)
         seen = [_as_dt(c.last_seen_at) for c in calls if c.last_seen_at is not None]
@@ -647,10 +664,14 @@ async def compute_overview(
     days: int = 371,
     weeks: int = 12,
     tz: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
     now: datetime | None = None,
     admin: bool = False,
 ) -> dict:
     """The whole page (module docstring). ``tz`` unknown → ValueError.
+    ``from`` and ``to`` (both or neither) select calendar days in ``tz``;
+    an invalid range raises PeriodError (a ValueError).
     ``admin``: the money and the services set up (module docstring)."""
     from app.services import model_catalog
 
@@ -662,10 +683,32 @@ async def compute_overview(
     days = max(1, min(int(days), MAX_DAYS))
     today = now.astimezone(tzinfo).date()
     first_day = today - timedelta(days=days - 1)
+    if (date_from is None) != (date_to is None):
+        raise PeriodError("from and to must be given together")
+    period: dict[str, str] | None = None
+    if date_from is not None:
+        if date_from > date_to:
+            raise PeriodError("from is after to")
+        if date_to > today:
+            raise PeriodError("to is after today")
+        if date_from < first_day:
+            raise PeriodError("from is before the first day of the window")
+        period = {"from": date_from.isoformat(), "to": date_to.isoformat()}
     mondays = week_starts(weeks, now, tzinfo)
     monday = today - timedelta(days=today.weekday())
     start = _local_midnight(min(first_day, mondays[0]), tzinfo)
     week_start = _local_midnight(monday, tzinfo)
+
+    if period is not None:
+        def in_scope(day: date) -> bool:
+            return date_from <= day <= date_to
+        services_start = _local_midnight(date_from, tzinfo)
+        services_end_midnight = _local_midnight(date_to + timedelta(days=1), tzinfo)
+    else:
+        def in_scope(day: date) -> bool:
+            return monday <= day <= today
+        services_start = week_start
+        services_end_midnight = _local_midnight(today + timedelta(days=1), tzinfo)
 
     day_pairs: dict[date, dict] = {}
     week_pairs = {m: _pair() for m in mondays}
@@ -683,9 +726,13 @@ async def compute_overview(
         m = day - timedelta(days=day.weekday())
         if m in week_pairs:
             _put(week_pairs[m][side], tokens, usd)
-        if monday <= day <= today:
+        key = model_key(model)
+        # One spelling for a model over the whole window, with or without a
+        # period: a day and its week never call the same model differently.
+        spelled = spelling.setdefault(key, {})
+        spelled[model] = spelled.get(model, 0) + tokens
+        if in_scope(day):
             _put(sources[source][side], tokens, usd)
-            key = model_key(model)
             _put(models.setdefault((key, side), _slice()), tokens, usd)
             known = model_kinds.setdefault((key, side), {})
             if kinds is None:
@@ -693,8 +740,6 @@ async def compute_overview(
             elif known is not None:
                 for kind, k in kinds.items():
                     known.setdefault(kind, _Kind(0, None)).add(k)
-            spelled = spelling.setdefault(key, {})
-            spelled[model] = spelled.get(model, 0) + tokens
             if source == "services":
                 if bench is None:
                     bench = {**_pair(), "last": None}
@@ -728,14 +773,14 @@ async def compute_overview(
         for part in await _box_parts(session, rows, start, now):
             day = part.hour.astimezone(tzinfo).date()
             book(day, "local", part.tokens, part.usd, "boxes", part.model or BOX_MODEL, part.kinds)
-            if monday <= day <= today:
+            if in_scope(day):
                 if part.usd is None:
                     estimate["unpriced_tokens"] += part.prompt + part.tokens
                 else:
                     estimate["inferred_usd"] += part.usd if part.inferred else 0.0
                     estimate["cache_guessed_usd"] += part.usd if part.cache_guessed else 0.0
 
-    services, paid = await _services(session, week_start, now, bench, admin)
+    services, paid = await _services(session, services_start, services_end_midnight, now, bench, admin)
     readings = await _readings(session, now, machine)
 
     complete_since = None
@@ -803,4 +848,5 @@ async def compute_overview(
                     for sid, pair in sources.items()],
         "services": services,
         "models": model_list,
+        "period": period,
     }

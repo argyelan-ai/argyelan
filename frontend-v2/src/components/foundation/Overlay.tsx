@@ -195,9 +195,12 @@ export interface PopoverProps extends OverlayProps {
   /** What the trigger stands in (a selector): the panel opens above all of it
    *  and covers none of it. */
   clear?: string;
+  /** What the trigger stands in (a selector): the panel does not reach past its
+   *  right edge, as far as its left edge leaves room. */
+  within?: string;
 }
 
-export function Popover({ side = "top", align = "start", small, clear, ...props }: PopoverProps) {
+export function Popover({ side = "top", align = "start", small, clear, within, ...props }: PopoverProps) {
   const phone = usePhone();
   const button = useRef<HTMLButtonElement>(null);
   if (phone && !small) return <Sheet {...props} />;
@@ -205,12 +208,18 @@ export function Popover({ side = "top", align = "start", small, clear, ...props 
     const around = clear ? button.current?.closest(clear) : null;
     return around ? 8 + Math.max(0, button.current!.getBoundingClientRect().top - around.getBoundingClientRect().top) : 8;
   };
+  const shift = ({ positioner }: { positioner: { width: number } }) => {
+    const around = within ? button.current?.closest(within)?.getBoundingClientRect() : null;
+    if (!around) return 0;
+    const from = button.current!.getBoundingClientRect().left;
+    return Math.min(0, Math.max(around.left, around.right - positioner.width) - from);
+  };
   const { title, hideTitle, trigger, open, onOpenChange, className, initialFocus, children } = props;
   return (
     <PopoverPrimitive.Root open={open} onOpenChange={(next) => onOpenChange?.(next)}>
       {trigger ? <PopoverPrimitive.Trigger ref={button} render={trigger} /> : null}
       <PopoverPrimitive.Portal>
-        <PopoverPrimitive.Positioner side={side} align={align} sideOffset={clear ? gap : 8} collisionPadding={8} className="z-100">
+        <PopoverPrimitive.Positioner side={side} align={align} sideOffset={clear ? gap : 8} alignOffset={within ? shift : 0} collisionPadding={8} className="z-100">
           <PopoverPrimitive.Popup initialFocus={initialFocus} className={cn(OVERLAY_WINDOW, POP, "max-h-(--available-height) w-[390px] max-w-(--available-width) origin-(--transform-origin) overflow-y-auto p-4", small && "w-68 rounded-2xl", className)}>
             <PopoverPrimitive.Title className={hideTitle ? "sr-only" : small ? "mb-2 text-sm text-ui-muted-foreground" : "mb-3 text-sm font-medium"}>{title}</PopoverPrimitive.Title>
             {children}

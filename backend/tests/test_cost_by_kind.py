@@ -409,6 +409,41 @@ async def test_filling_goes_piece_by_piece_newest_first_and_on_after_a_stop(sess
     assert len(await done()) == 6
 
 
+async def test_fill_cost_parts_keeps_a_concurrent_fresh_or_cost_change(session, monkeypatch):
+    """Either guard condition protects the row if it changed after the split
+    was computed: a new cost_fresh_usd or a changed cost_usd is not overwritten."""
+    from sqlalchemy import update
+
+    p = opus()
+    fresh = event([p], inp=10, ts=NOW - timedelta(hours=1), split=False, message_uuid="guard-fresh")
+    cost = event([p], inp=10, ts=NOW - timedelta(hours=2), split=False, message_uuid="guard-cost")
+    session.add_all([p, fresh, cost])
+    await session.commit()
+    old_cost = cost.cost_usd
+    real_exec = session.exec
+    mutated = False
+
+    async def spy(stmt, *a, **kw):
+        nonlocal mutated
+        result = await real_exec(stmt, *a, **kw)
+        if not mutated and len(getattr(stmt, "column_descriptions", [])) > 5:
+            mutated = True
+            conn = await session.connection()
+            await conn.execute(update(ModelUsageEvent).where(ModelUsageEvent.id == fresh.id)
+                               .values(cost_fresh_usd=99.0))
+            await conn.execute(update(ModelUsageEvent).where(ModelUsageEvent.id == cost.id)
+                               .values(cost_usd=old_cost + 1.0))
+        return result
+
+    monkeypatch.setattr(session, "exec", spy)
+    await fill_cost_parts(session)
+    got = {r.message_uuid: r for r in await rows(session)}
+    assert got["guard-fresh"].cost_fresh_usd == pytest.approx(99.0)
+    assert got["guard-fresh"].cost_cache_write_5m_usd is None
+    assert got["guard-cost"].cost_usd == pytest.approx(old_cost + 1.0)
+    assert got["guard-cost"].cost_fresh_usd is None
+
+
 async def test_a_row_that_does_not_add_up_is_looked_at_once(session, monkeypatch):
     from app.services import usage_cost_parts
 

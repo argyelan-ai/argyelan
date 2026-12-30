@@ -2325,8 +2325,21 @@
       "tokens": "Antwort-Tokens",
       "localPriceAria": "Listenpreis {usd}",
       "share": "{share} von allem",
-      "weeksAria": "Anteil der eigenen Boxen, ein Balken pro Woche",
-      "weekNo": "KW {week}"
+      "weeksAria": "Anteil der eigenen Boxen, ein Balken pro Woche. Eine Woche wählen zeigt ihre Zahlen.",
+      "weekNo": "KW {week}",
+      "downDay": "−{pct} zum Vortag",
+      "upDay": "+{pct} zum Vortag",
+      "timesDay": "{times}× Vortag",
+      "sameDay": "wie Vortag",
+      "downBefore": "−{pct} zur Vorwoche",
+      "upBefore": "+{pct} zur Vorwoche",
+      "timesBefore": "{times}× Vorwoche",
+      "sameBefore": "wie Vorwoche",
+      "weekDates": "KW {week} · {dates}",
+      "today": "Heute",
+      "none": "Nichts gezählt",
+      "incomplete": "unvollständig",
+      "incompleteBefore": "Vor dem {date} wurden nicht alle Antworten gezählt."
     },
     "split": {
       "aria": "Woraus der Listenpreis besteht",
@@ -2342,7 +2355,7 @@
     },
     "heatmap": {
       "title": "Aktivität",
-      "gridAria": "Geschriebene Tokens pro Tag der letzten {weeks} Wochen. Den Tag mit den Pfeilen darunter wählen.",
+      "gridAria": "Geschriebene Tokens pro Tag der letzten {weeks} Wochen. Einen Tag wählen zeigt seine Zahlen.",
       "less": "weniger",
       "more": "mehr",
       "prev": "Tag davor",
@@ -2350,7 +2363,9 @@
       "dayTokens": "{tokens} Antwort-Tokens",
       "dayEmpty": "nichts gezählt",
       "dayPartial": "unvollständig",
-      "dayStale": "unvollständig"
+      "dayStale": "unvollständig",
+      "prevWeek": "Woche davor",
+      "nextWeek": "Woche danach"
     },
     "sources": {
       "title": "Woher",
@@ -6619,6 +6634,16 @@
   "serverText": {
     "agent_config_synced": "{agent}: Konfiguration abgeglichen ({target})",
     "agent_config_synced_restarted": "{agent}: Konfiguration abgeglichen ({target}), neu gestartet",
+    "backup_failed_no_space": "Die letzte Sicherung ist gescheitert: zu wenig freier Speicherplatz. Letzte vollständige Sicherung: {last_success}. Schaffe Platz auf der Platte und starte sie dann erneut.",
+    "backup_failed_no_space_first": "Die letzte Sicherung ist gescheitert: zu wenig freier Speicherplatz. Es gibt noch keine vollständige Sicherung. Schaffe Platz auf der Platte und starte sie dann erneut.",
+    "backup_failed_db_dump": "Die letzte Sicherung ist gescheitert: Die Datenbank liess sich nicht sichern. Letzte vollständige Sicherung: {last_success}. Der Grund steht im Sicherungsprotokoll.",
+    "backup_failed_db_dump_first": "Die letzte Sicherung ist gescheitert: Die Datenbank liess sich nicht sichern. Es gibt noch keine vollständige Sicherung. Der Grund steht im Sicherungsprotokoll.",
+    "backup_failed_data_archive": "Die letzte Sicherung ist gescheitert: Die Dateien liessen sich nicht sichern. Letzte vollständige Sicherung: {last_success}. Der Grund steht im Sicherungsprotokoll.",
+    "backup_failed_data_archive_first": "Die letzte Sicherung ist gescheitert: Die Dateien liessen sich nicht sichern. Es gibt noch keine vollständige Sicherung. Der Grund steht im Sicherungsprotokoll.",
+    "backup_failed_env": "Die letzte Sicherung ist gescheitert: Die Schlüssel liessen sich nicht verschlüsseln. Letzte vollständige Sicherung: {last_success}. Der Grund steht im Sicherungsprotokoll.",
+    "backup_failed_env_first": "Die letzte Sicherung ist gescheitert: Die Schlüssel liessen sich nicht verschlüsseln. Es gibt noch keine vollständige Sicherung. Der Grund steht im Sicherungsprotokoll.",
+    "backup_failed_unknown": "Die letzte Sicherung ist gescheitert: Sie brach vor dem Ende ab. Letzte vollständige Sicherung: {last_success}. Der Grund steht im Sicherungsprotokoll.",
+    "backup_failed_unknown_first": "Die letzte Sicherung ist gescheitert: Sie brach vor dem Ende ab. Es gibt noch keine vollständige Sicherung. Der Grund steht im Sicherungsprotokoll.",
     "dispatch_escalation": "Zustellung eskaliert: „{task}“ — {agent} reagiert nicht",
     "dispatch_escalation_body": "„{task}“ — {agent} reagiert seit {minutes} Min. nicht ({reason}). Weise die Aufgabe von Hand zu oder stelle sie erneut zu.",
     "comms_brake": "{a} und {b} haben {n} Nachrichten ohne dich ausgetauscht. Soll das Gespräch weiterlaufen?",
@@ -7349,7 +7374,21 @@
       "tokens": "{count} Tokens",
       "unknown": "noch nicht bekannt",
       "aria": "Kontext, Details",
-      "note": "Das sind die Zahlen, die das Programm für diesen Chat gemeldet hat. Was nicht bekannt ist, fehlt."
+      "note": "Das sind die Zahlen, die das Programm für diesen Chat gemeldet hat. Was nicht bekannt ist, fehlt.",
+      "part": {
+        "system": "Systemtext",
+        "tools": "Werkzeuge",
+        "skills": "Skills",
+        "memory": "Gedächtnis-Dateien",
+        "messages": "Nachrichten"
+      },
+      "reserve": "Reserve zum Zusammenfassen",
+      "unused": "Nicht belegt",
+      "since": "Seit {time} dazu",
+      "sinceThen": "Seither dazu",
+      "noteParts": "In Tokens, so wie das Programm sie um {time} gezählt hat.",
+      "noteCounted": "In Tokens, so wie das Programm sie gezählt hat.",
+      "noteSince": "In Tokens, so wie das Programm sie gezählt hat. Aufteilen kann es nur, wenn es gerade nicht arbeitet."
     },
     "computer": {
       "title": "Computer dieses Chats",

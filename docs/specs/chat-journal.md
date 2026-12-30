@@ -144,6 +144,10 @@ in `accepted` and `turn_started`, and `msg:<id>` comes a second time. It is the 
   entry, and they have a `ref` without `keys`. They are the `cause` only of a turn that nothing else explains. A skill the operator
   calls (`/skill:…`) is his message, although the harness stores the skill in its place.
 - Every turn that Stop ends is followed by the line `stopped` (below).
+- `context` may also carry `breakdown`: `{"at": "<ISO time or null>", "parts": [{"id": "system"|"tools"|"skills"|"memory"|"messages"|
+  "other"|<own>, "label": "…", "tokens": <int >= 0>}], "reserve": <int or null>}`. An unknown `id` is kept with its `label`; a malformed
+  breakdown is ignored while `used` and `size` stand. **`"breakdown": null`** says that the parts said before are not true any more
+  (the context got smaller, or was summarised); a **missing** field says nothing about them, they stay with their own `at`.
 - `code` / `detail` say more; `stop_reason` is the harness's own
   word. **`cancelled` is written only after it was confirmed that nothing the turn
   started works on**; when that failed: `error` with code `stop_incomplete`.
@@ -317,8 +321,8 @@ again, in **several** lines: a part comes when the harness sends it (its command
 later). Until then the value from before is the best there is. `options` are the harness's settings with
 their choices, `commands` its slash commands, `not_open` says that the harness's process does not start:
 `{"since","code","next_try"}`, taken back with `null` or by the next `opened`,
-`native_ids` is `ok` or `missing` (with `native_ids_reason`). The context reading is on
-`turn_ended`.
+`native_ids` is `ok` or `missing` (with `native_ids_reason`). A `state` line may also carry `context` (`used`, `size`, optional
+`breakdown`), folded like a `turn_ended` reading with the line's time as `at`.
 
 ### `gap`
 

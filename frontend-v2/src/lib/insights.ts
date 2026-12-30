@@ -100,12 +100,17 @@ export interface UsageOverview {
   complete_since: string | null;
   /** The first whole day on which every box hour knows its model; amounts before it are estimated, nothing is promised for the days after. */
   box_models_known_since: string | null;
-  paid_week_usd: number | null; // null: no service with a bill is measured, or the account is no admin
+  /**
+   * The days `sources`, `services`, `models` and the paid money are about; null: the running week.
+   * Missing: a server that does not know the parameter and answered with the running week.
+   */
+  period?: { from: string; to: string } | null;
+  paid_week_usd: number | null; // of the period; null: no service with a bill is measured, or the account is no admin
   days: OverviewDay[]; // every day of the window, oldest first, today last
   weeks: OverviewWeek[]; // oldest first, the running week last
-  sources: OverviewSource[]; // this week
-  services: OverviewService[]; // this week; voice, dictation and Ollama Cloud only for an admin
-  models: OverviewModel[]; // this week
+  sources: OverviewSource[]; // the period
+  services: OverviewService[]; // the period; voice, dictation and Ollama Cloud only for an admin
+  models: OverviewModel[]; // the period
 }
 
 /** Settings: what gets counted (`/api/v1/intelligence/usage-scope`, admin). */
@@ -319,6 +324,58 @@ export function weekSoFar(days: OverviewDay[], completeSince: string | null = nu
   const before = monday - 7 * DAY_MS;
   const comparable = completeSince === null || utc(completeSince) <= before;
   return { now: sum(between(monday, today)), before: comparable ? sum(between(before, today - 7 * DAY_MS)) : null };
+}
+
+/** One day, or one whole week named by its Monday. The running week is no period: it is what the page shows without a choice. */
+export type Period = { kind: "day" | "week"; date: string };
+
+export const samePeriod = (a: Period | null, b: Period | null) => a?.kind === b?.kind && a?.date === b?.date;
+
+export const addDays = (date: string, by: number) => iso(utc(date) + by * DAY_MS);
+export const mondayOf = (date: string) => addDays(date, -weekday(utc(date)));
+/** The ISO week a Monday begins: the year is the one its Thursday lies in. */
+export function isoWeek(monday: string): number {
+  const thursday = utc(monday) + 3 * DAY_MS;
+  return 1 + Math.floor((thursday - Date.UTC(new Date(thursday).getUTCFullYear(), 0, 1)) / (7 * DAY_MS));
+}
+export const periodEnd = (p: Period) => (p.kind === "day" ? p.date : addDays(p.date, 6));
+
+/** The period as the page may show it: inside the window, whole; null for the running week and for anything else. */
+export function knownPeriod(days: OverviewDay[], p: Period | null): Period | null {
+  if (!p || days.length === 0) return null;
+  const [first, today] = [days[0].date, days[days.length - 1].date];
+  if (p.kind === "day") return days.some((d) => d.date === p.date) ? p : null;
+  return p.date === mondayOf(p.date) && p.date >= first && p.date < mondayOf(today) ? p : null;
+}
+
+/** The period had not ended when the server answered: its numbers still grow, and asking again is worth it. */
+export const answeredEarly = (answer: UsageOverview, to: string) => (answer.days[answer.days.length - 1]?.date ?? "") <= to;
+
+/** One step earlier or later in the same kind; null at the ends of the window. The step after last week is the running week. */
+export function neighbour(days: OverviewDay[], p: Period, step: 1 | -1): Period | null {
+  if (days.length === 0) return null;
+  const date = addDays(p.date, step * (p.kind === "day" ? 1 : 7));
+  return date >= days[0].date && date <= days[days.length - 1].date ? { kind: p.kind, date } : null;
+}
+
+/**
+ * The numbers of the period and of the one before it: a day against the day
+ * before, a week against the week before. `before` is null when the two cannot
+ * be compared: a day that still runs, or numbers that are not complete.
+ */
+export function periodTotals(
+  days: OverviewDay[],
+  p: Period | null,
+  completeSince: string | null,
+  staleSince: string | null,
+): { now: UsagePair; before: UsagePair | null; incomplete: boolean } {
+  if (!p) return { ...weekSoFar(days, completeSince), incomplete: false };
+  const between = (from: string, to: string) => sum(days.filter((d) => d.date >= from && d.date <= to));
+  const end = periodEnd(p);
+  const from = addDays(p.date, p.kind === "day" ? -1 : -7);
+  const incomplete = (completeSince !== null && p.date < completeSince) || (staleSince !== null && end >= staleSince);
+  const comparable = !incomplete && from >= days[0].date && end < days[days.length - 1].date && (completeSince === null || from >= completeSince);
+  return { now: between(p.date, end), before: comparable ? between(from, addDays(p.date, -1)) : null, incomplete };
 }
 
 /**

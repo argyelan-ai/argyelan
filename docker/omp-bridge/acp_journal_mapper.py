@@ -40,6 +40,7 @@ from collections import OrderedDict, deque
 from typing import Any, Callable, Collection, Optional
 
 import acp_chat_events as wire
+import acp_context
 import chat_journal
 import model_errors
 
@@ -304,6 +305,16 @@ class JournalMapper:
             # A copy: the daemon changes its option list in place.
             self._state.update(json.loads(json.dumps(changed)))
             self.journal.write({"type": "state", **changed})
+
+    def context_counted(self, reading: dict, said_before: bool = False) -> None:
+        """The agent has said what fills the context, or what it had said is
+        not true any more (``breakdown`` None): the end of a turn has it
+        from here on. That was asked after the last one, so a line of its own
+        says it now; `said_before`: the last process has written that line."""
+        self._usage_window = {k: reading[k] for k in ("used", "size", "breakdown")}
+        if not said_before:
+            self.state(context=self._usage_window)
+        self._touch(True)
 
     def forget_state(self) -> None:
         """The next readings are written in full."""
@@ -575,7 +586,10 @@ class JournalMapper:
         if kind == "usage_update":
             size, used = update.get("size"), update.get("used")
             if isinstance(size, int) and size > 0 and isinstance(used, int):
-                self._usage_window = {"used": used, "size": size}
+                before = self._usage_window or {}
+                self._usage_window = now = acp_context.with_parts({"used": used, "size": size}, before)
+                if before.get("breakdown") and now["breakdown"] is None and not self._turns():
+                    self.state(context=now)  # no end of a turn comes to say it
             self._cost = wire._clean_cost(update.get("cost")) or self._cost
             self._touch(True)
             return
@@ -1275,6 +1289,7 @@ class JournalMapper:
                             **{k: v for k, v in facts.items() if v is not None}})
 
     def _compaction(self, report: dict) -> None:
+        self._usage_window = acp_context.without_parts(self._usage_window)
         turn = self.own or (self.prompt if self.prompt and not self.prompt["answered"] else None)
         self.journal.write({
             "type": "compaction", "key": f"compaction:{report['id']}", "turn": turn["id"] if turn else None,

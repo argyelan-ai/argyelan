@@ -295,7 +295,7 @@ export interface ChatStateDoc {
   settingsFrom?: "chat" | "agent" | null;
   /** Each only when the program said it. `usedPct` needs a `size`. `at`: when it
    *  said so, by the server's clock. */
-  context?: { usedPct?: number | null; used?: number | null; size?: number | null; at?: string | null } | null;
+  context?: { usedPct?: number | null; used?: number | null; size?: number | null; at?: string | null; breakdown?: ContextBreakdown | null } | null;
   /** `false`: this person may only read. Missing: nobody has said so. */
   canSend?: boolean;
   /** The part of the server this chat belongs to is switched off: nothing can
@@ -311,6 +311,18 @@ export interface ChatStateDoc {
    *  ids of messages? Without that this view is not for the chat. */
   /** `open`: a program that does not start can be asked to try at once. */
   capabilities?: { open?: boolean; cancel?: "yes" | "turn-boundary" | "no"; queue?: "native" | "adapter" | "no"; /** `yes`: a message sent while the agent works reaches it at its next step. */ steer?: "yes" | "no"; messageIds?: boolean; attachments?: string[]; attachmentLimits?: { bytes: number | null; count: number | null } | null } | null;
+}
+
+/** What fills the context, as the program counted it at one moment (`at`).
+ *  The parts add up to what was used then; the program is only asked while
+ *  nothing runs, so during work this is the last such moment. */
+export interface ContextBreakdown {
+  at: string | null;
+  /** `system`, `tools`, `skills`, `memory`, `messages`; another id is shown
+   *  by its `label`. Parts with nothing in them are left out. */
+  parts: { id: string; label?: string | null; tokens: number }[];
+  /** Kept free for summarising the chat when it gets full. */
+  reserve?: number | null;
 }
 
 export interface QueuedMessage {

@@ -106,7 +106,9 @@ from app.services.decision_docs import (
 #   admin switches on the whole machine) — Accepted, operator decision.
 # +1 on 2026-12-29: ADR-127 (every answer stores what it cost by kind of
 #   token) — Accepted, page draft confirmed by the operator.
-EXPECTED_DECISION_DOCS = 125
+# +1 on 2026-12-30: ADR-128 (the overview answers for an asked period) —
+#   Accepted, page draft confirmed by the operator.
+EXPECTED_DECISION_DOCS = 126
 
 
 def _repo_root() -> Path:

@@ -2325,8 +2325,21 @@
       "tokens": "answer tokens",
       "localPriceAria": "list price {usd}",
       "share": "{share} of everything",
-      "weeksAria": "Share of your own boxes, one bar per week",
-      "weekNo": "Week {week}"
+      "weeksAria": "Share of your own boxes, one bar per week. Pick a week to see its numbers.",
+      "weekNo": "Week {week}",
+      "downDay": "−{pct} on the day before",
+      "upDay": "+{pct} on the day before",
+      "timesDay": "{times}× the day before",
+      "sameDay": "same as the day before",
+      "downBefore": "−{pct} on the week before",
+      "upBefore": "+{pct} on the week before",
+      "timesBefore": "{times}× the week before",
+      "sameBefore": "same as the week before",
+      "weekDates": "Week {week} · {dates}",
+      "today": "Today",
+      "none": "Nothing counted",
+      "incomplete": "incomplete",
+      "incompleteBefore": "Before {date} not every answer was counted."
     },
     "split": {
       "aria": "What the list price is made of",
@@ -2342,7 +2355,7 @@
     },
     "heatmap": {
       "title": "Activity",
-      "gridAria": "Written tokens per day over the last {weeks} weeks. Pick a day with the arrows below.",
+      "gridAria": "Written tokens per day over the last {weeks} weeks. Pick a day to see its numbers.",
       "less": "less",
       "more": "more",
       "prev": "Day before",
@@ -2350,7 +2363,9 @@
       "dayTokens": "{tokens} answer tokens",
       "dayEmpty": "nothing counted",
       "dayPartial": "incomplete",
-      "dayStale": "incomplete"
+      "dayStale": "incomplete",
+      "prevWeek": "Week before",
+      "nextWeek": "Week after"
     },
     "sources": {
       "title": "Where from",
@@ -6619,6 +6634,16 @@
   "serverText": {
     "agent_config_synced": "{agent}: configuration synced ({target})",
     "agent_config_synced_restarted": "{agent}: configuration synced ({target}), restarted",
+    "backup_failed_no_space": "The last backup failed: not enough free disk space. Last complete backup: {last_success}. Make room on the disk, then run it again.",
+    "backup_failed_no_space_first": "The last backup failed: not enough free disk space. There is no complete backup yet. Make room on the disk, then run it again.",
+    "backup_failed_db_dump": "The last backup failed: the database could not be saved. Last complete backup: {last_success}. The reason is in the backup log.",
+    "backup_failed_db_dump_first": "The last backup failed: the database could not be saved. There is no complete backup yet. The reason is in the backup log.",
+    "backup_failed_data_archive": "The last backup failed: the files could not be saved. Last complete backup: {last_success}. The reason is in the backup log.",
+    "backup_failed_data_archive_first": "The last backup failed: the files could not be saved. There is no complete backup yet. The reason is in the backup log.",
+    "backup_failed_env": "The last backup failed: the keys could not be encrypted. Last complete backup: {last_success}. The reason is in the backup log.",
+    "backup_failed_env_first": "The last backup failed: the keys could not be encrypted. There is no complete backup yet. The reason is in the backup log.",
+    "backup_failed_unknown": "The last backup failed: it stopped before the end. Last complete backup: {last_success}. The reason is in the backup log.",
+    "backup_failed_unknown_first": "The last backup failed: it stopped before the end. There is no complete backup yet. The reason is in the backup log.",
     "dispatch_escalation": "Dispatch escalation: “{task}” — {agent} is not responding",
     "dispatch_escalation_body": "“{task}” — {agent} has not responded for {minutes} min ({reason}). Assign the task by hand or send it again.",
     "comms_brake": "{a} and {b} exchanged {n} messages without you. Let the conversation continue?",
@@ -7349,7 +7374,21 @@
       "tokens": "{count} tokens",
       "unknown": "not known yet",
       "aria": "Context, details",
-      "note": "These are the numbers the program reported for this chat. What is not known is left out."
+      "note": "These are the numbers the program reported for this chat. What is not known is left out.",
+      "part": {
+        "system": "System text",
+        "tools": "Tools",
+        "skills": "Skills",
+        "memory": "Memory files",
+        "messages": "Messages"
+      },
+      "reserve": "Reserve for summarising",
+      "unused": "Not used",
+      "since": "Added since {time}",
+      "sinceThen": "Added since then",
+      "noteParts": "In tokens, as the program counted them at {time}.",
+      "noteCounted": "In tokens, as the program counted them.",
+      "noteSince": "In tokens, as the program counted them. It splits them only while it is not working."
     },
     "computer": {
       "title": "Computer of this chat",

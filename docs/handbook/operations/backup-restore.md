@@ -29,10 +29,21 @@ the end. A run that fails leaves no file that looks like a finished backup,
 and it ends with an error instead of "Done". Files are readable by you only
 (`600`, folder `700`) — they contain agent tokens.
 
-If the disk cannot hold another backup of the size of the last one **and**
-still keep `MC_BACKUP_MIN_FREE_MB` free afterwards, the run stops before it
-starts writing — also on the very first run, when there is no earlier backup
-to measure. A full disk would stall Postgres and Docker, not only the backup.
+If the disk cannot hold another backup of the size of the last complete one
+**and** still keep `MC_BACKUP_MIN_FREE_MB` free afterwards, the run stops
+before it starts writing — also on the very first run, when there is no
+earlier backup to measure. The database and data archive sizes of the last
+complete backup are remembered in `~/.mc/backup-status`, so moving the large
+data archive to another machine does not make the check forget it. A full
+disk would stall Postgres and Docker, not only the backup.
+
+**If you raised `MC_BACKUP_MIN_FREE_MB` because the check counted only the
+small database dump after the data archive was moved away, lower it again.**
+The check now remembers the full last complete backup size and would
+otherwise refuse for ever. The default stays `5120`. If `~/.mc` became much
+smaller and the remembered size blocks the backup, delete
+`~/.mc/backup-status` and run again; the next successful backup remembers the
+new size.
 
 ### Where backups go, and how many
 
@@ -40,7 +51,7 @@ to measure. A full disk would stall Postgres and Docker, not only the backup.
 |---|---|---|
 | `MC_BACKUP_DIR` | `$HOME/mc-backups` | The backup folder. Outside the repo (a fresh clone must not delete your backups) and outside `~/.mc` (the data archive would contain the older backups — the script refuses such a folder). |
 | `MC_BACKUP_KEEP` | `7` | How many daily backups are kept. Older ones are deleted after a successful run. |
-| `MC_BACKUP_MIN_FREE_MB` | `5120` | Free space (MB) that must stay on the backup disk after a backup. |
+| `MC_BACKUP_MIN_FREE_MB` | `5120` | Free space (MB) that must stay on the backup disk after a backup. The check remembers the last complete database + data archive size in `~/.mc/backup-status`; lower this again if you raised it while the data archive was missing. |
 | `MC_INSTALL_DIR` | see below | The install folder (`docker-compose.yml`, `.env`). Rarely needed. |
 
 Set them in `.env` or in the environment. `./backup.sh dir` prints the folder
@@ -147,7 +158,10 @@ make backup-schedule                    # → ./scripts/schedule-backup.sh
 
 The log is `backup.log` in the backup folder. A scheduled run has no
 terminal, so it cannot ask for a passphrase: set `MC_BACKUP_PASSPHRASE_FILE`
-in `.env` if the schedule should include `.env`.
+in `.env` if the schedule should include `.env`. A failed run also writes its
+outcome and a short reason code to `~/.mc/backup-status`; the watchdog reports
+each failed attempt once through the existing alert channel, and says
+nothing when that file is missing or damaged.
 
 ```bash
 launchctl list | grep com.mc.backup                # macOS

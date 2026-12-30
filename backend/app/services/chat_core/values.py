@@ -32,6 +32,7 @@ ORIGINS = ("operator", *OWN_ORIGINS)
 _NAME, _TITLE = 300, 4000
 _MANY = 2000
 _DEPTH = 12
+_BREAKDOWN_PARTS = 100
 
 # ── Signs that make a name read differently than it is ───────────────────
 
@@ -170,6 +171,62 @@ def _with(must: tuple[str, ...], check: Check) -> Check:
         out = check(value)
         return out if out and all(out.get(k) is not None for k in must) else None
     return checked
+
+
+def _token_count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _part(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    pid, label = value.get("id"), value.get("label")
+    tokens = _token_count(value.get("tokens"))
+    if not isinstance(pid, str) or not pid or not isinstance(label, str) or tokens is None:
+        return None
+    pid, label = shown(pid), shown(label)
+    if len(pid) > _NAME or len(label) > _NAME:
+        return None
+    return {"id": pid, "label": label, "tokens": tokens}
+
+
+def breakdown(value: Any) -> dict[str, Any] | None:
+    """What fills the window, or ``None`` when any part of it does not fit."""
+    if not isinstance(value, dict):
+        return None
+    raw = value.get("parts")
+    if not isinstance(raw, list) or not 0 < len(raw) <= _BREAKDOWN_PARTS:
+        return None
+    at = value.get("at")
+    if at is not None:
+        at = when(at)
+        if at is None:
+            return None
+    reserve = value.get("reserve")
+    if reserve is not None:
+        reserve = _token_count(reserve)
+        if reserve is None:
+            return None
+    parts = []
+    for item in raw:
+        part = _part(item)
+        if part is None:
+            return None
+        parts.append(part)
+    return {"at": at, "parts": parts, "reserve": reserve}
+
+
+def context(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, dict):
+        return None
+    used = number(value.get("used"))
+    if used is None:
+        return None
+    out: dict[str, Any] = {"used": used, "size": number(value.get("size"))}
+    part = breakdown(value.get("breakdown"))
+    if part is not None:
+        out["breakdown"] = part
+    return out
 
 
 def _numbers(value: Any) -> dict[str, Any] | None:
@@ -392,7 +449,7 @@ TURN: dict[str, Check] = {
     "model": name, "effort": name,
     "reason": one_of("completed", "cancelled", "error", "interrupted", other=None), "stop_reason": name, "code": code,
     "detail": said, "by": name, "background": name, "usage": _numbers,
-    "context": _with(("used",), record(("size",), used=number, size=number)), "cost": lambda v: scalars(v) or None,
+    "context": context, "cost": lambda v: scalars(v) or None,
 }
 COMPACTION: dict[str, Check] = {
     "text": said, "method": name, "first_kept": name, "tokens_before": number, "tokens_after": number,

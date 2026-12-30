@@ -18,8 +18,9 @@
  *
  * Chats: `weather-running`, `weather-done`, `project` (works on a GitHub project, see `__dev/project`), `result` and `result-long` (pages
  * the agent made), `rec-result` (a recording with a computer), `steer-<moment>`
- * (a message sent while the agent works), `returned-<end>` (the person holds
- * the browser, and after it was given back), `playground` (a made-up agent
+ * (a message sent while the agent works), `context-<moment>` (what fills the
+ * context), `returned-<end>` (the person holds the browser, and after it was
+ * given back), `playground` (a made-up agent
  * answers; see `play`), `empty`, `long`, and every recorded conversation as
  * `rec-<name>`. `POST /__dev/<what>` causes trouble on purpose (see `dev`).
  */
@@ -767,6 +768,20 @@ function projectChat(id, name) {
   return c;
 }
 
+/** What fills the context, as omp counts it (`/context`, asked while nothing runs). */
+const SPLIT = (at, messages) => ({ at, parts: [{ id: "system", tokens: 2612 }, { id: "tools", tokens: 4092 }, { id: "skills", tokens: 1840 }, { id: "memory", tokens: 3120 }, { id: "messages", tokens: messages }], reserve: 157_286 });
+function context(id, moment) {
+  const c = weather(id, { done: moment !== "working" });
+  const size = 1_048_576;
+  const counted = 2612 + 4092 + 1840 + 3120 + 94_887;
+  // `little` and `full`: about 1 % and 99 % of the window, to look at the bar's ends.
+  const messages = moment === "little" ? 400 : moment === "full" ? 0.99 * size - (counted - 94_887) : 94_887;
+  const used = moment === "working" ? counted + 12_406 : Math.round(counted - 94_887 + messages);
+  const at = stamp(Date.now() - (moment === "working" ? 140_000 : 20_000));
+  c.setState({ harness: "omp", model: { confirmed: "DeepSeek-V4.1-Flash-1214" }, context: { used, size, usedPct: (used / size) * 100, at: stamp(), ...(moment === "none" ? {} : { breakdown: SPLIT(at, Math.max(0, Math.round(messages))) }) } });
+  return c;
+}
+
 /** The person holds the browser: the agent had asked for it (`held`) or was cut
  *  off in its work (`cut`, see `__dev/hand`). The others: after it was given
  *  back, at each of its ends (lang-de-ok: German sample chats). */
@@ -824,6 +839,7 @@ function reset() {
   steering("steer-held-en", "held", true);
   resultFromCommands("result-cmd");
   resultMany("result-many");
+  for (const moment of ["normal", "working", "none", "little", "full"]) context(`context-${moment}`, moment);
   for (const end of ["held", "cut", "quiet", "resumed", "note", "left", "ended", "other"]) for (const en of [false, true]) returned(`returned-${end}${en ? "-en" : ""}`, end, en);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
