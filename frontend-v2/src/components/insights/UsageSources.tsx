@@ -24,9 +24,13 @@ export function UsageSources({ data, metric, past = false }: { data: UsageOvervi
   const rows = sourceRows(data, metric);
   const services = serviceRows(data, metric);
 
+  // Picked days without anything: the head has said so, and the money paid.
+  if (past && rows.length === 0 && !services.slice && !data.paid_week_usd) return null;
+  const columns = !past || rows.length > 0 || services.slice !== null;
+
   return (
     <section data-region="sources" aria-labelledby="sources-heading" className="min-w-0">
-      <UsageHead id="sources-heading" title={t("title")} />
+      <UsageHead id="sources-heading" title={t("title")} columns={columns} />
       {rows.length + services.services.length === 0 && !services.slice ? (
         <p className="mt-3 text-sm" style={{ color: C.textSecondary }}>{past ? tp("hero.none") : t("empty")}</p>
       ) : (

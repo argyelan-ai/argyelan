@@ -5,7 +5,8 @@
  * or the picked day or week with the way back beside it. While something is
  * picked the line stays at the top on scrolling, because on the phone the map
  * and the lists lie far below it; once the big number has left the screen, the
- * line carries it. The height is the same in every state: nothing moves.
+ * line carries it. The way back stands at the right end, on a wide screen on the
+ * edge of the right column, so it never moves with the length of the date. The height is the same in every state: nothing moves.
  */
 
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
@@ -50,7 +51,7 @@ export function PeriodHead({
             heading.current?.focus({ preventScroll: true });
             onBack();
           }}
-          className="ml-auto flex min-h-11 shrink-0 items-center gap-2 pl-2 text-sm cursor-pointer md:ml-4"
+          className="ml-auto flex min-h-11 shrink-0 items-center gap-2 pl-2 text-sm cursor-pointer lg:absolute lg:left-1/2 lg:ml-8 lg:pl-0"
           style={{ color: C.textSecondary }}
         >
           <Undo2 size={16} aria-hidden />

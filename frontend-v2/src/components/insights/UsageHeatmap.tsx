@@ -43,6 +43,9 @@ const CELL = 12;
 const GAP = 3;
 const PITCH = CELL + GAP;
 
+/** Days that are not picked, and the legend that explains them. */
+const STEPPED_BACK = 0.4;
+
 export const HEAT_FILL: Record<HeatLevel, string> = {
   0: C.borderActive,
   1: alpha(C.accent, 0.22),
@@ -105,7 +108,7 @@ export function UsageHeatmap({
         <span className="flex items-center gap-1">
           <span className="mr-1">{t("less")}</span>
           {([0, 1, 2, 3, 4] as const).map((l) => (
-            <span key={l} className="inline-block size-3 rounded-dense" style={{ background: HEAT_FILL[l] }} />
+            <span key={l} className="inline-block size-3 rounded-dense transition-opacity motion-reduce:transition-none" style={{ background: HEAT_FILL[l], opacity: period ? STEPPED_BACK : 1 }} />
           ))}
           <span className="ml-1">{t("more")}</span>
         </span>
@@ -264,7 +267,7 @@ function Grid({
                 {...(cell.date === stop
                   ? { role: "button", tabIndex: 0, "aria-label": cellName(cell.date, cell.value), "aria-pressed": isPicked(cell.date) }
                   : { "aria-hidden": true })}
-                opacity={period && !isPicked(cell.date) ? 0.4 : 1}
+                opacity={period && !isPicked(cell.date) ? STEPPED_BACK : 1}
                 data-date={cell.date}
                 data-level={cell.level}
                 onClick={cell.inWindow ? () => onPick({ kind: "day", date: cell.date }) : undefined}

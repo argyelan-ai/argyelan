@@ -2338,7 +2338,8 @@
       "weekDates": "KW {week} · {dates}",
       "today": "Heute",
       "none": "Nichts gezählt",
-      "incomplete": "unvollständig"
+      "incomplete": "unvollständig",
+      "incompleteBefore": "Vor dem {date} wurden nicht alle Antworten gezählt."
     },
     "split": {
       "aria": "Woraus der Listenpreis besteht",

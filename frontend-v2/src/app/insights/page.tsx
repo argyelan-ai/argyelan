@@ -168,6 +168,15 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
     if (!e.defaultPrevented && !document.querySelector('[role="dialog"],[role="menu"]')) pick(null);
   }, period !== null);
 
+  const end = period && periodEnd(period);
+  const missing = period && end ? [
+    ...(data.complete_since && period.date < data.complete_since
+      ? [t("hero.incompleteBefore", { date: new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${data.complete_since}T00:00:00Z`)) })]
+      : []),
+    ...data.sources.flatMap((s) => (s.stale && s.measured_at && dayOf(s.measured_at, data.tz) <= end
+      ? [t("stale", { source: t(`sources.short.${s.id as "chats"}`), date: measuredDate(s.measured_at, locale, false) })]
+      : [])),
+  ] : [];
   const totals = periodTotals((settled ?? data).days, period, data.complete_since, staleDay(data));
   const shown = side(totals.now, metric);
   const value = !hasUsage(shown)
@@ -179,6 +188,7 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
       <PeriodHead name={period && name(period)} value={value} number={number} info={<UsageInfo data={{ ...data, ...(lists && !busy ? { sources: lists.sources, services: lists.services, models: lists.models } : {}) }} period={period} isAdmin={isAdmin} />} onBack={() => pick(null)} />
       <InsightsHero
         totals={totals}
+        missing={missing}
         parts={lists && { models: lists.models, paid: lists.paid_week_usd }}
         bills={data.paid_week_usd !== null}
         busy={busy}
@@ -235,8 +245,10 @@ function keepPlace(lists: HTMLElement | null) {
 /** The calendar day on which the first of the quiet sources stopped. */
 function staleDay(data: UsageOverview): string | null {
   const at = data.sources.flatMap((s) => (s.stale && s.measured_at ? [s.measured_at] : [])).sort()[0];
-  return at ? new Intl.DateTimeFormat("en-CA", { timeZone: data.tz }).format(new Date(at)) : null;
+  return at ? dayOf(at, data.tz) : null;
 }
+
+const dayOf = (at: string, timeZone: string) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(at));
 
 function isEmpty(data: UsageOverview): boolean {
   return !data.paid_week_usd && data.days.every((d) => !hasUsage(d.cloud) && !hasUsage(d.local));

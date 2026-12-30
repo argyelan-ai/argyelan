@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
-import { formatMoney, isoWeek, knownPeriod, periodTotals, pick, sourceRows, modelRows, sum, type Period, type UsageOverview } from "@/lib/insights";
+import { formatMoney, formatPercent, isoWeek, knownPeriod, localShare, periodTotals, pick, sourceRows, modelRows, sum, type Period, type UsageOverview } from "@/lib/insights";
 import { mkAnswer } from "@/lib/__tests__/usageFixtures";
 import recorded from "@/lib/__tests__/recorded/insights.json";
 
@@ -126,6 +126,63 @@ it("leaves Esc to whatever lies over the page", async () => {
   palette.remove();
   await userEvent.keyboard("{Escape}");
   expect(heading()).toBe("This week");
+});
+
+describe("what is said about a pick", () => {
+  const share = (range: Range) => formatPercent(localShare(sum(mkAnswer(range).sources))!, "en");
+
+  it("gives the marked bar its week's share while the number above is the day's", async () => {
+    await show("/insights?day=2026-12-17");
+    expect(share(DAY)).not.toBe(share(WEEK));
+    expect(screen.getByTestId("hero-share")).toHaveTextContent(`${share(DAY)}on your own boxes`);
+    expect(screen.getByTestId("hero-week-name")).toHaveTextContent(`Week 51: ${share(WEEK)}`);
+    fireEvent.click(bar(51));
+    expect(screen.getByTestId("hero-week-name").textContent).toBe("Week 51"); // its share stands above
+    fireEvent.click(bar(51));
+    expect(screen.queryByTestId("hero-week-name")).toBeNull();
+  });
+
+  it("dims the legend with the map", async () => {
+    await show();
+    const step = () => (screen.getByText("less").parentElement!.children[1] as HTMLElement).style.opacity;
+    expect(step()).toBe("1");
+    fireEvent.click(cell(DAY.from));
+    expect(step()).toBe(cell("2026-12-16").getAttribute("opacity"));
+  });
+
+  it("shows no list and no second zero for a day without anything", async () => {
+    await show("/insights?day=2026-12-25");
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    expect(screen.getByTestId("hero-paid")).toHaveTextContent("$0.00paid");
+    expect(lists()).toBeEmptyDOMElement();
+  });
+
+  it("keeps the line of a bill on a day nothing was written, without names for empty columns", async () => {
+    answer = async (range) => ({ ...mkAnswer(range), ...(range ? { paid_week_usd: 0.4 } : {}) });
+    await show("/insights?day=2026-12-25");
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    expect(screen.getByTestId("source-services")).toHaveTextContent("$0.40 paid");
+    expect(lists()).not.toHaveTextContent("Answer tokens");
+  });
+
+  it("says behind the word what is missing, and Esc closes only that", async () => {
+    answer = async (range) => {
+      const data = mkAnswer(range);
+      data.sources[2] = { ...data.sources[2], stale: true, measured_at: "2026-12-20T10:00:00Z" };
+      return data;
+    };
+    await show("/insights?day=2026-10-08");
+    fireEvent.click(screen.getByRole("button", { name: "incomplete" }));
+    const why = await screen.findByRole("dialog");
+    expect(why).toHaveTextContent("Before October 12 not every answer was counted.");
+    expect(why).not.toHaveTextContent("Boxes");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(heading()).toBe("Thu, Oct 8");
+    fireEvent.click(cell("2026-12-22"));
+    fireEvent.click(screen.getByRole("button", { name: "incomplete" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/^incompleteBoxes: no data since Dec 20$/);
+  });
 });
 
 describe("nothing moves under the finger", () => {

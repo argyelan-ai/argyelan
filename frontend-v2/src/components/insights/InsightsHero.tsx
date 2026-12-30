@@ -21,6 +21,7 @@ import { C, alpha } from "@/lib/colors";
 import { weekNumber } from "@/lib/usage";
 import { formatMoney, formatPercent, formatTokens, hasUsage, localShare, mondayOf, pick, type HeatMetric, type OverviewModel, type OverviewWeek, type Period, type UsagePair } from "@/lib/insights";
 import { CostSplit } from "./CostSplit";
+import { Incomplete } from "./Incomplete";
 
 /** What the lists hold for the period; null while nothing could be loaded for it. */
 export interface HeroParts {
@@ -30,6 +31,7 @@ export interface HeroParts {
 
 export function InsightsHero({
   totals,
+  missing,
   parts,
   bills,
   busy,
@@ -40,6 +42,8 @@ export function InsightsHero({
   number,
 }: {
   totals: { now: UsagePair; before: UsagePair | null; incomplete: boolean };
+  /** Why the numbers are incomplete, one sentence each. */
+  missing: string[];
   parts: HeroParts | null;
   /** Bills are measured here: their line keeps its place while its number is not known. */
   bills: boolean;
@@ -72,7 +76,7 @@ export function InsightsHero({
     ) : null;
   const split = <div className={fade(busy)}><CostSplit models={parts?.models ?? []} metric={metric} hold={period !== null} /></div>;
   // One line, kept free when there is nothing to say while a day is picked: nothing below may move.
-  const below = incomplete ? <Below testId="hero-incomplete">{t("incomplete")}</Below> : null;
+  const below = incomplete ? <Below testId="hero-incomplete"><Incomplete why={missing} /></Below> : null;
   const kept = period ? <Below>{"\u00a0"}</Below> : null;
 
   return (
@@ -81,7 +85,7 @@ export function InsightsHero({
         {metric === "local" ? (
           <div className="lg:row-span-2" data-testid="hero-local">
             <Fact value={period && !hasUsage(slice) ? nothing : formatTokens(now.local.tokens, locale)} word={period && !hasUsage(slice) ? null : t("tokens")} loud end={localPrice} at={number} />
-            {share !== null ? <Below>{[t("share", { share: formatPercent(share, locale) }), incomplete && t("incomplete")].filter(Boolean).join(" · ")}</Below> : (below ?? kept)}
+            {share !== null ? <Below>{t("share", { share: formatPercent(share, locale) })}{incomplete && <> · <Incomplete why={missing} /></>}</Below> : (below ?? kept)}
             {split}
           </div>
         ) : (
@@ -170,6 +174,9 @@ function WeekBars({ weeks, period, onPick }: { weeks: OverviewWeek[]; period: Pe
   const max = Math.max(0.05, ...shares.map((s) => s ?? 0));
   const label = (w: OverviewWeek) => t("weekNo", { week: weekNumber(w.week) });
   const at = period ? weeks.findIndex((w) => w.week_start === mondayOf(period.date)) : last;
+  const value = (i: number) => `${label(weeks[i])}: ${formatPercent(shares[i] ?? 0, locale)}`;
+  /** Where the marked bar stands, 0 to 1: its name goes below it and takes the place of the end it would touch. */
+  const middle = period && at >= 0 ? (at + 0.5) / weeks.length : null;
   const tone = (i: number) => (i !== at ? (period ? 0.28 : 0.42) : period?.kind === "day" ? 0.66 : 1);
   const move = (e: KeyboardEvent, i: number) => {
     const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: last }[e.key];
@@ -196,16 +203,26 @@ function WeekBars({ weeks, period, onPick }: { weeks: OverviewWeek[]; period: Pe
               onKeyDown={(e) => move(e, i)}
               tabIndex={i === (at < 0 ? last : at) ? 0 : -1}
               aria-pressed={i === at && period?.kind !== "day"}
-              aria-label={`${label(w)}: ${formatPercent(shares[i] ?? 0, locale)}`}
-              title={`${label(w)}: ${formatPercent(shares[i] ?? 0, locale)}`}
+              aria-label={value(i)}
+              title={value(i)}
               className="absolute -top-4 -bottom-6 -inset-x-0.5 cursor-pointer rounded-md"
             />
           </li>
         ))}
       </ol>
-      <div className="mt-1 flex justify-between text-xs tabular-nums" style={{ color: C.textMuted }} aria-hidden>
-        <span>{label(weeks[0])}</span>
-        <span>{label(weeks[last])}</span>
+      <div className="relative mt-1 flex justify-between text-xs tabular-nums" style={{ color: C.textMuted }} aria-hidden>
+        <span className={middle !== null && middle < 0.28 ? "invisible" : ""}>{label(weeks[0])}</span>
+        {middle !== null && (
+          <span
+            className="absolute whitespace-nowrap"
+            style={{ color: C.textPrimary, ...(middle < 0.14 ? { left: 0 } : middle > 0.86 ? { right: 0 } : { left: `${middle * 100}%`, transform: "translateX(-50%)" }) }}
+            data-testid="hero-week-name"
+          >
+            {/* A picked week has its share above the bars; with a day picked that is the day's, so the bar says its own. */}
+            {period?.kind === "day" ? value(at) : label(weeks[at])}
+          </span>
+        )}
+        <span className={middle !== null && middle > 0.72 ? "invisible" : ""}>{label(weeks[last])}</span>
       </div>
     </div>
   );

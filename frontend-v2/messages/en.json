@@ -2338,7 +2338,8 @@
       "weekDates": "Week {week} · {dates}",
       "today": "Today",
       "none": "Nothing counted",
-      "incomplete": "incomplete"
+      "incomplete": "incomplete",
+      "incompleteBefore": "Before {date} not every answer was counted."
     },
     "split": {
       "aria": "What the list price is made of",
