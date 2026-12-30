@@ -4,7 +4,8 @@ import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
-import { AUTH_TOKEN_KEY, api, setStoredUser } from "@/lib/api";
+import { api } from "@/lib/api";
+import { endSession } from "@/lib/endSession";
 import { apiErrorStatus } from "@/lib/apiStatus";
 import { postLoginPath } from "@/lib/firstRun";
 import { nextPath } from "@/lib/loginReturn";
@@ -93,20 +94,21 @@ export default function LoginPage() {
           ? await api.auth.register(email.trim(), name.trim(), password)
           : await api.auth.login(email.trim(), password);
 
-      localStorage.setItem(AUTH_TOKEN_KEY, res.access_token);
-      setStoredUser(res.user);
-      // First registration -> setup wizard; a later login goes there too
-      // while the wizard is still pending (lib/firstRun.ts).
-      const landing = await postLoginPath(mode === "register" ? "register" : "login");
-      // Sent here from a page: back to it, unless the wizard comes first.
-      const next = (landing === "/" && nextPath(window.location.search, window.location.origin)) || landing;
-      // The user's saved UI language (lib/locale.ts): if it differs from the
-      // login page's, open the app with a full load so it renders in it.
-      if (await adoptSavedLocaleAfterLogin()) {
-        window.location.replace(next);
-        return;
-      }
-      router.replace(next);
+      await endSession(
+        async () => {
+          // First registration -> setup wizard; a later login goes there too
+          // while the wizard is still pending (lib/firstRun.ts).
+          const landing = await postLoginPath(mode === "register" ? "register" : "login");
+          // Sent here from a page: back to it, unless the wizard comes first.
+          return (landing === "/" && nextPath(window.location.search, window.location.origin)) || landing;
+        },
+        {
+          next: { token: res.access_token, user: res.user },
+          beforeReplace: async () => {
+            await adoptSavedLocaleAfterLogin();
+          },
+        },
+      );
     } catch (err) {
       setError(t(refusalKey(apiErrorStatus(err), mode === "register")));
       setRefusals((n) => n + 1);

@@ -127,27 +127,29 @@ import type { ProgressRequest } from "@/components/voice/live/progress";
 import type { LastNight, NightConfig, NightConfigUpdate, NightEntry, NightTonight } from "./nightShift";
 
 import { AUTH_TOKEN_KEY, BASE_URL, getToken } from "./authToken";
+import { endSession, USER_INFO_KEY } from "./endSession";
 import { withStreamTicket } from "./streamTicket";
 
-export { AUTH_TOKEN_KEY, BASE_URL, getToken };
-export const USER_INFO_KEY = "mc_user";
+export { AUTH_TOKEN_KEY, BASE_URL, getToken, USER_INFO_KEY };
 
 /** The signed folder-view route (backend routers/deliverable_view.py). */
 const DELIVERABLE_VIEW_PREFIX = "/api/v1/deliverable-view/";
 
 export function clearToken() {
-  if (typeof window !== "undefined") {
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    localStorage.removeItem(USER_INFO_KEY);
-  }
+  if (typeof window !== "undefined") endSession("/login", { keepUnsent: true });
 }
 
 /** The operator signs out on this device: with the session goes every chat
  *  message that was typed here and never sent. A session that ran out
  *  (`clearToken` after a 401) keeps them for the same person. */
 export function signOut() {
-  clearToken();
-  if (typeof window !== "undefined") forgetUnsent(localStorage);
+  if (typeof window === "undefined") return;
+  try {
+    forgetUnsent(localStorage);
+  } catch {
+    /* blocked storage: endSession still reloads */
+  }
+  endSession("/login");
 }
 
 /** A password change signs out every other session; the backend hands the
@@ -210,7 +212,6 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   // Auto-redirect on 401 (expired JWT or invalid token)
   if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
     clearToken();
-    window.location.href = "/login";
     throw new SessionExpiredError();
   }
 
@@ -241,9 +242,8 @@ export async function requestWithEtag<T>(
     },
   });
   if (res.status === 304) return null;
-  if (res.status === 401 && typeof window !== "undefined") {
+  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
     clearToken();
-    window.location.href = "/login";
     throw new SessionExpiredError();
   }
   if (!res.ok) {
@@ -260,9 +260,8 @@ export async function requestText(path: string, init?: RequestInit): Promise<str
     cache: "no-store",
     headers: { Authorization: `Bearer ${getToken()}`, ...init?.headers },
   });
-  if (res.status === 401 && typeof window !== "undefined") {
+  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
     clearToken();
-    window.location.href = "/login";
     throw new SessionExpiredError();
   }
   if (!res.ok) {
@@ -544,7 +543,16 @@ export const api = {
       publicRequest<TokenResponse>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
     register: (email: string, name: string, password: string) =>
       publicRequest<TokenResponse>("/api/v1/auth/register", { method: "POST", body: JSON.stringify({ email, name, password }) }),
-    me: () => request<AuthUser & { preferred_name?: string; avatar_url?: string; timezone?: string }>("/api/v1/auth/me"),
+    me: () =>
+      request<AuthUser & { preferred_name?: string; avatar_url?: string; timezone?: string }>("/api/v1/auth/me").then((fresh) => {
+        const previous = getStoredUser();
+        if (previous && (previous.id !== fresh.id || previous.role !== fresh.role)) {
+          const next = { id: fresh.id, email: fresh.email, name: fresh.name, role: fresh.role };
+          setStoredUser(next);
+          endSession(window.location.href, { keepAuth: true, keepUnsent: previous.id === next.id });
+        }
+        return fresh;
+      }),
     /** Is the first-run setup wizard still due for the caller? (admins only;
      *  installs older than the marker are never pending — see lib/firstRun.ts) */
     firstRun: () => request<{ wizard_pending: boolean }>("/api/v1/auth/first-run"),
@@ -2651,7 +2659,6 @@ export const api = {
       if (res.status === 304) return null;
       if (res.status === 401 && typeof window !== "undefined") {
         clearToken();
-        window.location.href = "/login";
         throw new SessionExpiredError();
       }
       if (!res.ok) {

@@ -4,7 +4,18 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api } from "@/lib/api";
 
 const replace = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace, push: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const realLocation = window.location;
+Object.defineProperty(window, "location", {
+  configurable: true,
+  value: {
+    get pathname() { return realLocation.pathname; },
+    get search() { return realLocation.search; },
+    get origin() { return realLocation.origin; },
+    get href() { return realLocation.href; },
+    replace,
+  },
+});
 
 import LoginPage from "../page";
 
@@ -13,6 +24,9 @@ const type = (label: RegExp, value: string) => fireEvent.change(screen.getByLabe
 describe("sign in", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    localStorage.clear();
+    sessionStorage.clear();
+    replace.mockClear();
     vi.spyOn(api.auth, "setupRequired").mockResolvedValue({ setup_required: false } as never);
   });
 
@@ -47,6 +61,29 @@ describe("sign in", () => {
     expect(screen.getByLabelText(/email/i)).toHaveValue("you@example.com");
     expect(screen.getByLabelText(/^password$/i)).toHaveValue("secret");
     await waitFor(() => expect(screen.getByRole("button", { name: /^sign in$/i })).toBeEnabled());
+  });
+
+  it("signing in over an old session clears its storage, keeps device prefs and reloads", async () => {
+    localStorage.setItem("mc_auth_token", "old-admin-token");
+    localStorage.setItem("mc_user", JSON.stringify({ id: "admin", email: "a@example.test", name: "Admin", role: "admin" }));
+    localStorage.setItem("mc-recent-chats", "[]");
+    localStorage.setItem("mc.newChat.project", "p-old");
+    localStorage.setItem("mc_theme", "light");
+    localStorage.setItem("mc_locale", "de");
+    vi.spyOn(api.auth, "login").mockResolvedValue({ access_token: "member-token", user: { id: "member", email: "m@example.test", name: "Member", role: "viewer" } } as never);
+    vi.spyOn(api.auth, "firstRun").mockResolvedValue({ wizard_pending: false } as never);
+    render(<LoginPage />);
+    const button = await screen.findByRole("button", { name: /^sign in$/i });
+    type(/email/i, "m@example.test");
+    type(/^password$/i, "secret");
+    fireEvent.click(button);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+    expect(localStorage.getItem("mc_auth_token")).toBe("member-token");
+    expect(JSON.parse(localStorage.getItem("mc_user")!).id).toBe("member");
+    expect(localStorage.getItem("mc-recent-chats")).toBeNull();
+    expect(localStorage.getItem("mc.newChat.project")).toBeNull();
+    expect(localStorage.getItem("mc_theme")).toBe("light");
+    expect(localStorage.getItem("mc_locale")).toBe("de");
   });
 
   it("first run asks for name and the password twice", async () => {
