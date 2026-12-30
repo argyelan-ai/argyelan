@@ -7446,6 +7446,8 @@
       "refusedCutUnconfirmed": "Der Agent konnte nicht sicher angehalten werden, deshalb kann gerade niemand übernehmen. Versuche es noch einmal.",
       "refusedDoorTaken": "Ein Programm auf diesem Computer blockiert den Browser. Schalte den Computer aus und wieder ein.",
       "refusedFailed": "Das hat nicht geklappt. Versuche es noch einmal.",
+      "refusedBadNote": "Diese Notiz geht so nicht. Ändere sie oder lass sie weg.",
+      "refusedAlreadyReturned": "Der Browser ist schon zurückgegeben.",
       "keyEnter": "Eingabetaste",
       "keyTab": "Tabulator",
       "keyBackspace": "Rücktaste",
@@ -7499,7 +7501,12 @@
       "at": "Du hattest den Browser · {at}",
       "had": "Du hattest den Browser",
       "lostAt": "Verbindung verloren, Browser zurückgegeben · {at}",
-      "lost": "Verbindung verloren, Browser zurückgegeben"
+      "lost": "Verbindung verloren, Browser zurückgegeben",
+      "back": "Browser zurückgegeben",
+      "backAt": "Browser zurückgegeben · {at}",
+      "otherSpan": "Eine Person hatte den Browser · {from} bis {to}",
+      "otherAt": "Eine Person hatte den Browser · {at}",
+      "otherHad": "Eine Person hatte den Browser"
     }
   },
   "errorPage": {

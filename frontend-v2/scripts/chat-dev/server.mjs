@@ -796,7 +796,7 @@ function returned(id, end, en) {
   if (end === "held" || end === "cut") return c;
   const goes = end === "resumed" || end === "note";
   const to = stamp(start + (end === "left" ? 540_000 : 250_000));
-  c.put("returned:1", { kind: "notice", code: "browser_returned", text: "", data: { from: stamp(start + 120_000), to, resumed: goes, why: end === "left" ? "left" : "done" } }, { ts: to, turn: null });
+  c.put(`returned:${randomUUID()}`, { kind: "notice", code: "browser_returned", text: "", data: { from: stamp(start + 120_000), to, by: end === "other" ? "2" : PERSON, resumed: goes, why: end === "left" ? "connection" : end === "ended" ? "ended" : "done" } }, { ts: to, turn: null });
   if (!goes) return c;
   if (end === "note") c.put("msg:r2", userMessage("r2", say2("Nimm bitte die vom Dezember.", "Please take the one from December."), []), at(251, "r2")); // lang-de-ok
   c.put("turn:r2", { ...begun(end === "note" ? "r2" : null, end === "note" ? "message" : "harness"), ended_at: stamp(start + 300_000) }, at(252, "r2"));
@@ -824,7 +824,7 @@ function reset() {
   steering("steer-held-en", "held", true);
   resultFromCommands("result-cmd");
   resultMany("result-many");
-  for (const end of ["held", "cut", "quiet", "resumed", "note", "left"]) for (const en of [false, true]) returned(`returned-${end}${en ? "-en" : ""}`, end, en);
+  for (const end of ["held", "cut", "quiet", "resumed", "note", "left", "ended", "other"]) for (const en of [false, true]) returned(`returned-${end}${en ? "-en" : ""}`, end, en);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
@@ -1052,6 +1052,8 @@ const screenSockets = new Map();
 /** Who has control of a chat's screen, what came in since, and what the next take or done answers. */
 const screenHands = new Map();
 const hand = (chat) => screenHands.get(chat) ?? screenHands.set(chat, { control: "agent", inputs: [], dones: [], refuse: null }).get(chat);
+/** Whose line it is when somebody gives the browser back: the person of `check.mjs` and the pictures. */
+const PERSON = "1";
 /** Knows the two ways to give the browser back (`__dev/handback`): says `interrupted` in every state. */
 let knowsHandBack = process.argv.includes("--handback");
 const handState = (chat) => {
@@ -1194,9 +1196,9 @@ function giveBack(chatId, h, message) {
   const c = chats.get(chatId);
   if (!c) return;
   if (!knowsHandBack) return void take(c, { messageId: randomUUID(), text: h.lang === "de" ? "Ich bin fertig im Browser." : "I'm done in the browser.", attachments: [] }); // lang-de-ok: what the backend says
-  const note = typeof message.note === "string" ? message.note.trim().slice(0, 2000) : "";
+  const note = typeof message.note === "string" ? message.note.trim() : "";
   const resumed = message.resume === true || !!note;
-  c.put(`returned:${randomUUID()}`, { kind: "notice", code: "browser_returned", text: "", data: { from: h.since ?? stamp(), to: stamp(), resumed, why: "done" } }, { turn: null });
+  c.put(`returned:${randomUUID()}`, { kind: "notice", code: "browser_returned", text: "", data: { from: h.since ?? stamp(), to: stamp(), by: PERSON, resumed, why: "done" } }, { turn: null });
   Object.assign(h, { interrupted: false, since: null });
   if (note) take(c, { messageId: randomUUID(), text: note, attachments: [] });
   else if (resumed && !c.turn) void runTurn(c, null, c.turnScript ?? shortTurn);
@@ -1209,6 +1211,11 @@ function screenHand(conn, message) {
   if (message.type === "take" || message.type === "done") {
     if (h.refuse) return tell({ type: "refused", op: message.type, reason: h.refuse });
     if (message.type === "done") h.dones.push(message);
+    if (message.type === "done" && knowsHandBack) {
+      if (h.control !== "you") return tell({ type: "refused", op: "done", reason: "already_returned" });
+      const note = message.note;
+      if (note !== undefined && (typeof note !== "string" || !note.trim() || [...note.trim()].length > 2000)) return tell({ type: "refused", op: "done", reason: "bad_note" });
+    }
     if (message.type === "done" && h.control === "you") giveBack(conn.chatId, h, message);
     if (message.type === "take") Object.assign(h, { since: stamp(), lang: message.lang });
     h.control = message.type === "take" ? "you" : "agent";
@@ -1354,7 +1361,11 @@ function acceptScreenSocket(req, socket, head, chatId) {
     forgetScreenConn(conn);
   });
   if (head?.length) screenSocketData(conn, head);
-  applyScreenMode(conn, chats.has(chatId) ? (screenModes.get(chatId) ?? "live") : "gone");
+  const mode = () => (chats.has(chatId) ? (screenModes.get(chatId) ?? "live") : "gone");
+  if (mode() !== "live") return applyScreenMode(conn, mode());
+  // As the real one: on a new line it first says "starting", with the agent, whoever has control.
+  screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...screenState("starting"), ...(knowsHandBack ? { interrupted: false } : {}) }), "utf8"));
+  setTimeout(() => applyScreenMode(conn, mode()), 300).unref?.();
 }
 
 const dev = {

@@ -77,7 +77,8 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
 
   useEffect(() => {
     if (autoFocus) field.current?.focus({ preventScroll: true });
-  }, [autoFocus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when it appears: never while somebody types elsewhere
+  }, []);
 
   const boxOf = (): ScreenBox | null => {
     const el = ref.current;

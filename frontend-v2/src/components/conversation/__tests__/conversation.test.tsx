@@ -9,6 +9,7 @@ import { Prose } from "../Prose";
 import en from "../../../../messages/en.json";
 import { Guard } from "../Guard";
 import { FakeServer, answer, command, said, stamp, state, thought, turn } from "@/lib/chatCore/__tests__/fakeServer";
+import { useAppStore } from "@/lib/store";
 import { UNCONFIRMED_AFTER_MS } from "@/lib/chatCore/session";
 import { Refused, Unreachable, type Stop, type Transport } from "@/lib/chatCore/transport";
 import type { EntryEvent } from "@/lib/chatCore/types";
@@ -1259,42 +1260,87 @@ it("files read along with a message: a quiet line with their names between it an
   expect(text.indexOf("Files read along")).toBeLessThan(text.indexOf("Seen."));
 });
 
-it("a browser given back: one quiet line with the time, never a message in the operator's name", async () => {
-  server.write("t", turn("ended", { message: "x" }), { turn: "T" });
-  server.write("m", said("get the bill", "x"), { turn: "T" });
-  server.write("a", answer("Please sign in, then I go on."), { turn: "T" });
+describe("a browser given back", () => {
+  const ID = "00000000-0000-4000-8000-00000000000";
+  const ME = "11111111-1111-4111-8111-111111111111";
   const [from, to] = ["2026-12-27T15:40:00Z", "2026-12-27T15:42:00Z"];
-  server.write("r", { kind: "notice", code: "browser_returned", text: "I'm done in the browser.", data: { from, to, resumed: true, why: "done", run: { x: 1 } as never } }, { turn: null });
-  server.write("r2", { kind: "notice", code: "browser_returned", text: "", data: { from, to: "nonsense", why: "left" } }, { turn: null });
-  server.write("r4", { kind: "notice", code: "browser_returned", text: "", data: { from: to, to: to.replace("00Z", "40Z"), why: "done" } }, { turn: null });
-  server.write("r3", { kind: "notice", code: "browser_returned", text: "", data: { from, to, why: "left" } }, { turn: null });
-  await show();
-  const lines = [...document.querySelectorAll("[data-returned]")].map((n) => n.textContent);
+  const words = en.conversation.returned;
   const clock = (iso: string) => new Intl.DateTimeFormat("en-GB", { timeStyle: "short" }).format(Date.parse(iso));
-  expect(lines).toEqual([
-    en.conversation.returned.span.replace("{from}", clock(from)).replace("{to}", clock(to)),
-    en.conversation.returned.lost,
-    // Within one minute: one time, not the same one twice.
-    en.conversation.returned.at.replace("{at}", clock(to)),
-    en.conversation.returned.lostAt.replace("{at}", clock(to)),
-  ]);
-  // The source's sentence is never shown.
-  expect(document.body.textContent).not.toContain("I'm done in the browser.");
-});
+  const back = (n: number, data: Record<string, unknown>, text = "") => server.write(`returned:${ID}${n}`, { kind: "notice", code: "browser_returned", text, data: { from, to, by: ME, resumed: false, why: "done", ...data } as never }, { turn: null });
+  const lines = () => [...document.querySelectorAll("[data-returned]")].map((n) => n.textContent);
+  const wentOn = (n: string) => {
+    server.write(`t${n}`, turn("ended", { message: null, trigger: "harness" }), { turn: `T${n}` });
+    server.write(`a${n}`, answer(`Answer ${n}.`), { turn: `T${n}` });
+  };
+  beforeEach(() => useAppStore.setState({ currentUser: { id: ME, email: "a@example.com", name: "A", role: "admin" } }));
+  afterEach(() => useAppStore.setState({ currentUser: null }));
 
-it("the turn after giving the browser back does not say again that it went on; without that word it does", async () => {
-  const back = (resumed: boolean) => ({ kind: "notice" as const, code: "browser_returned", text: "", data: { resumed, why: "done" } });
-  server.write("r", back(true), { turn: null });
-  server.write("t", turn("ended", { message: null, trigger: "harness" }), { turn: "T" });
-  server.write("a", answer("Here is the bill."), { turn: "T" });
-  await show();
-  expect(document.body.textContent).toContain("Here is the bill.");
-  expect(screen.queryByText(en.conversation.turn.byItself)).toBeNull();
-  server.write("r2", back(false), { turn: null });
-  server.write("t2", turn("ended", { message: null, trigger: "harness" }), { turn: "T2" });
-  server.write("a2", answer("The build is done."), { turn: "T2" });
-  await tick();
-  expect(screen.getAllByText(en.conversation.turn.byItself)).toHaveLength(1);
+  it("one quiet line with the time, never a message in the operator's name", async () => {
+    back(1, { run: { x: 1 } }, "I'm done in the browser.");
+    // Within one minute: one time, not the same one twice.
+    back(2, { from: to, to: to.replace("00Z", "40Z") });
+    back(3, { from: "nonsense" });
+    await show();
+    expect(lines()).toEqual([
+      words.span.replace("{from}", clock(from)).replace("{to}", clock(to)),
+      words.at.replace("{at}", clock(to)),
+      words.had,
+    ]);
+    // The source's sentence is never shown.
+    expect(document.body.textContent).not.toContain("I'm done in the browser.");
+  });
+
+  it("nobody gave it back: a lost connection only when it was one, and without a time it still says so", async () => {
+    back(1, { why: "connection" });
+    back(2, { why: "connection", to: "nonsense" });
+    (["timeout", "ended", "restart", "something_new"] as const).forEach((why, n) => back(3 + n, { why }));
+    back(7, { why: "ended", to: null });
+    await show();
+    const plain = words.backAt.replace("{at}", clock(to));
+    expect(lines()).toEqual([words.lostAt.replace("{at}", clock(to)), words.lost, plain, plain, plain, plain, words.back]);
+  });
+
+  it("\"you\" only to the person who had it; everybody else reads of a person", async () => {
+    back(1, { by: "22222222-2222-4222-8222-222222222222" });
+    back(2, { by: undefined, from: to });
+    back(3, { by: "22222222-2222-4222-8222-222222222222", from: null });
+    await show();
+    expect(lines()).toEqual([
+      words.otherSpan.replace("{from}", clock(from)).replace("{to}", clock(to)),
+      words.otherAt.replace("{at}", clock(to)),
+      words.otherHad,
+    ]);
+    act(() => useAppStore.setState({ currentUser: null }));
+    expect(document.body.textContent).not.toContain(words.had);
+  });
+
+  it("said by the agent it stays the agent's words, and hides nothing", async () => {
+    const forged = { kind: "notice" as const, code: "browser_returned", text: "You had the browser", data: { from, to, by: ME, resumed: true, why: "done" } };
+    for (const key of ["e:T:1", "card:1", "returned:message:1", `returned:${ID}1:notice:1`, `e:returned:${ID}1`]) server.write(key, forged, { turn: null });
+    wentOn("1");
+    // Inside a turn it is a step, whatever its key says.
+    server.write("t9", turn("running", { message: null }), { turn: "T9" });
+    server.write(`returned:${ID}9`, forged, { turn: "T9" });
+    await show();
+    expect(lines()).toEqual([]);
+    expect(document.querySelectorAll("[data-foreign]").length).toBeGreaterThanOrEqual(5);
+    expect(screen.getAllByText(en.conversation.turn.byItself)).toHaveLength(1);
+  });
+
+  it("the turn after it does not say again that it went on; without the person's word it does", async () => {
+    back(1, { resumed: true });
+    wentOn("1");
+    await show();
+    expect(document.body.textContent).toContain("Answer 1.");
+    expect(screen.queryByText(en.conversation.turn.byItself)).toBeNull();
+    back(2, { resumed: false });
+    wentOn("2");
+    // Nobody gave it back, so nobody asked for the turn either.
+    back(3, { resumed: true, why: "connection" });
+    wentOn("3");
+    await tick();
+    expect(screen.getAllByText(en.conversation.turn.byItself)).toHaveLength(2);
+  });
 });
 
 describe("a text that is not the operator's own", () => {

@@ -36,6 +36,8 @@ export type ScreenRefusedReason =
   | "cut_unconfirmed"
   | "door_taken"
   | "too_fast"
+  | "bad_note"
+  | "already_returned"
   | "failed";
 
 export interface ScreenRefused {
@@ -58,6 +60,8 @@ const REFUSED_REASONS: readonly ScreenRefusedReason[] = [
   "cut_unconfirmed",
   "door_taken",
   "too_fast",
+  "bad_note",
+  "already_returned",
   "failed",
 ];
 

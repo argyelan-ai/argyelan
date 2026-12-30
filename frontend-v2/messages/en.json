@@ -7446,6 +7446,8 @@
       "refusedCutUnconfirmed": "The agent could not be paused safely, so nobody can take over right now. Try again.",
       "refusedDoorTaken": "A program in this computer blocks the browser. Turn the computer off and on again.",
       "refusedFailed": "That did not work. Try again.",
+      "refusedBadNote": "This note can't be sent. Change it or leave it out.",
+      "refusedAlreadyReturned": "The browser is already given back.",
       "keyEnter": "Enter",
       "keyTab": "Tab",
       "keyBackspace": "Backspace",
@@ -7499,7 +7501,12 @@
       "at": "You had the browser · {at}",
       "had": "You had the browser",
       "lostAt": "Connection lost, browser given back · {at}",
-      "lost": "Connection lost, browser given back"
+      "lost": "Connection lost, browser given back",
+      "back": "Browser given back",
+      "backAt": "Browser given back · {at}",
+      "otherSpan": "A person had the browser · {from} to {to}",
+      "otherAt": "A person had the browser · {at}",
+      "otherHad": "A person had the browser"
     }
   },
   "errorPage": {

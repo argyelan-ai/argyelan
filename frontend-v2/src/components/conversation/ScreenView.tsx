@@ -7,6 +7,7 @@ import { IconKeyboard, IconLock, IconMaximize, IconMessagePlus, IconX } from "@t
 import { Button } from "@/components/foundation/Button";
 import { Input } from "@/components/foundation/Input";
 import { LineButton } from "./LineButton";
+import { useAppStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { fullscreenLayout, type ScreenPointer, type ScreenRefused, type ScreenState } from "@/lib/chatCore/screen";
 import { PointerDot } from "./PointerDot";
@@ -94,10 +95,21 @@ interface ScreenSurfaceProps {
   send?: ScreenSend;
 }
 
+/** Notes that were begun, by person and chat, until the browser is given back:
+ *  another tab of the panel or a closed one costs no words. Only in this page's
+ *  memory, never stored. */
+const begunNotes = new Map<string, string>();
+
+/** The focus is on nothing: what held it went away or was switched off. */
+const focusIsNowhere = () => {
+  const active = document.activeElement;
+  return !active || active === document.body || (active instanceof HTMLButtonElement && active.disabled);
+};
+
 const insideScreenInput = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest('[data-testid="screen-input"]');
 
-function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart, awake = true, asleep = false, fit, layout: shape = "inline", fullscreen: outside, onPicture, actions }: ScreenSurfaceProps & Placed) {
+function ScreenSurface({ frame, state, pointer, connection, refused, asking, send, running, edge, mayRestart, awake = true, asleep = false, fit, layout: shape = "inline", fullscreen: outside, onPicture, actions, noteKey = "" }: ScreenSurfaceProps & Placed & { noteKey?: string }) {
   const t = useTranslations("conversation.screen");
   const [ownFullscreen, setOwnFullscreen] = useState(false);
   const fullscreen = outside ? outside.open : ownFullscreen;
@@ -106,7 +118,15 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [draft, setDraft] = useState("");
   /** Words for the agent with giving back; `null` = no field. */
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setOnlyNote] = useState<string | null>(() => begunNotes.get(noteKey) ?? null);
+  const setNote = (text: string | null) => {
+    setOnlyNote(text);
+    if (text === null || !noteKey) begunNotes.delete(noteKey);
+    else begunNotes.set(noteKey, text);
+  };
+  const noteField = useRef<HTMLInputElement>(null);
+  const openedNote = useRef(false);
+  const mainButton = useRef<HTMLButtonElement>(null);
   /** Which of the two ways was pressed: only that button says that it is on its way. */
   const [resuming, setResuming] = useState(true);
   const refocusNote = useRef(false);
@@ -140,7 +160,11 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     if (!state || control === "you") return;
     setKeyboardOpen(false);
     setDraft("");
+    // On a new line the server first says "agent" while it starts, before it
+    // knows more: that is no giving back, and costs no note.
+    if (control === "agent" && (state.screen === "starting" || state.screen === "failed")) return;
     setNote(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `setNote` only writes
   }, [state, control]);
 
   useEffect(() => {
@@ -263,6 +287,12 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       case "door_taken":
         refusedMessage = t("refusedDoorTaken");
         break;
+      case "bad_note":
+        refusedMessage = t("refusedBadNote");
+        break;
+      case "already_returned":
+        refusedMessage = t("refusedAlreadyReturned");
+        break;
       case "failed":
         refusedMessage = t("refusedFailed");
         break;
@@ -272,7 +302,19 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   // The server knows the two ways back only when it says `interrupted`, true or
   // false. Without that, one button, as before: no promise it would not keep.
   const choosing = showDone && state?.interrupted !== undefined;
+  const noteShown = choosing && !fullscreen && note !== null;
+  useEffect(() => {
+    // Pressed open, back after a new line, or sent and refused: the words go on
+    // here. A field somebody uses elsewhere keeps the focus.
+    if (noteShown && (openedNote.current || focusIsNowhere())) noteField.current?.focus();
+    openedNote.current = false;
+  }, [noteShown, asking, connection, refused]);
+  useEffect(() => {
+    if (choosing && focusIsNowhere()) mainButton.current?.focus(); // the pressed or focused one went away
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the buttons change
+  }, [choosing, state?.interrupted]);
   const dropNote = () => {
+    if (asking === "done") return; // on its way with the browser
     refocusNote.current = true;
     setNote(null);
   };
@@ -283,9 +325,9 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   };
   // Cut off in its work, the agent goes on anyway, and words for it start it
   // too: only otherwise is there something to choose.
-  const mayStay = choosing && !state?.interrupted && note === null;
+  const mayStay = choosing && !state?.interrupted && !words;
   const back = (resume: boolean) => (
-    <Button key={resume ? "resume" : "stay"} variant={resume ? "primary" : "outline"} size="sm" disabled={asking === "done" || connection !== "open"} onClick={() => giveBack(resume)}>
+    <Button key={resume ? "resume" : "stay"} ref={resume ? mainButton : undefined} variant={resume ? "primary" : "outline"} size="sm" disabled={asking === "done" || connection !== "open"} onClick={() => giveBack(resume)}>
       {asking === "done" && resuming === resume ? t("givingBack") : t(resume ? "resume" : "onlyBack")}
     </Button>
   );
@@ -359,6 +401,17 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
               <p role="status" className="text-center text-ui-foreground">{status}</p>
             ) : null}
             {inControl ? <p className="text-center text-xs text-ui-muted-foreground">{t("passwordHint")}</p> : null}
+            {choosing && words ? (
+              // What goes along can be read and left out here; written it is outside,
+              // where the phone's keyboard does not cover it.
+              <div className="flex max-w-full items-center gap-1">
+                <IconMessagePlus aria-hidden stroke={STROKE} className="size-3.5 shrink-0 text-ui-muted-foreground" />
+                <p className="line-clamp-2 min-w-0 wrap-anywhere">{words}</p>
+                <Button variant="ghost" size="icon-sm" aria-label={t("noteCancel")} title={t("noteCancel")} disabled={asking === "done"} onClick={() => setNote(null)}>
+                  <IconX aria-hidden stroke={STROKE} />
+                </Button>
+              </div>
+            ) : null}
             {showTake || showDone ? <div className={cn("flex items-center justify-center gap-2", choosing && "flex-wrap")}>{takeoverButtons()}</div> : null}
           </div>
         </div>,
@@ -375,7 +428,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-auto w-full", dimmed && "opacity-40")} />
       {pointer && !dimmed && control !== "you" ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
       {canInput && send && picture && !fullscreen ? (
-        <ScreenInput input={send.input} rotated={false} width={picture.width} height={picture.height} label={t("control")} autoFocus />
+        <ScreenInput input={send.input} rotated={false} width={picture.width} height={picture.height} label={t("control")} autoFocus={note === null} />
       ) : null}
     </div>
   ) : null;
@@ -416,18 +469,21 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
             // The field that was just closed held the focus.
             if (button && refocusNote.current) button.focus();
             if (button) refocusNote.current = false;
-          }} className="-ml-2.5 text-ui-muted-foreground touch:-ml-3" disabled={asking === "done"} onClick={() => setNote("")}>
+          }} className="-ml-2.5 text-ui-muted-foreground touch:-ml-3" disabled={asking === "done"} onClick={() => {
+            openedNote.current = true;
+            setNote("");
+          }}>
             <IconMessagePlus aria-hidden stroke={STROKE} className="size-3.5" />
             {t("addNote")}
           </LineButton>
         </div>
       ) : null}
-      {choosing && !fullscreen && note !== null ? (
+      {noteShown ? (
         <form className={cn("flex items-center gap-1 pb-2", side)} onSubmit={(e) => {
           e.preventDefault();
-          giveBack(true);
+          if (connection === "open") giveBack(true);
         }}>
-          <Input autoFocus aria-label={t("note")} placeholder={t("note")} maxLength={2000} value={note} disabled={asking === "done"} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => {
+          <Input ref={noteField} aria-label={t("note")} placeholder={t("note")} maxLength={2000} value={note} readOnly={asking === "done"} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => {
             if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
             e.preventDefault(); // one Escape, one layer: the panel stays open
             dropNote();
@@ -485,7 +541,8 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
 
 function LiveScreen({ chatId, active, ...placed }: { chatId: string; active: boolean } & Placed) {
   const screen = useScreen(chatId, active);
-  return <ScreenSurface {...screen} {...placed} />;
+  const person = useAppStore((s) => s.currentUser?.id ?? "");
+  return <ScreenSurface {...screen} {...placed} noteKey={`${person}:${chatId}`} />;
 }
 
 /** What a person can do about a screen that failed; codes from the computer's own keeper. */

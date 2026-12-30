@@ -50,6 +50,10 @@ describe("parseScreenText", () => {
     expect(parseScreenText(JSON.stringify(state({ ...more, control: "nobody" })))).toBeNull();
   });
 
+  it("knows why a note or a second giving back was refused", () => {
+    for (const reason of ["bad_note", "already_returned"]) expect(parseScreenText(JSON.stringify({ type: "refused", op: "done", reason }))).toEqual({ type: "refused", op: "done", reason });
+  });
+
   it("accepts null page and null reason and every screen and control value", () => {
     for (const screen of ["off", "starting", "live", "failed"]) {
       expect(parseScreenText(JSON.stringify(state({ screen, page: null, reason: null })))?.type).toBe("state");
