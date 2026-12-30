@@ -263,6 +263,157 @@ async def test_a_period_costs_no_more_database_work_than_without(session):
     assert row_queries(period) == row_queries(without)
 
 
+def _voice(session, started_at: datetime, cost: float) -> None:
+    session.add(VoiceLiveCall(ref_hash=uuid.uuid4().hex, model="realtime", started_at=started_at,
+                              last_seen_at=started_at, duration_s=60, cost_usd=cost))
+
+
+@pytest.mark.parametrize("day, included, excluded", [
+    (date(2026, 10, 25),  # Europe/Berlin autumn: a 25-hour day, 02:xx repeats
+     [datetime(2026, 10, 24, 22, 0, tzinfo=UTC),
+      datetime(2026, 10, 25, 0, 30, tzinfo=UTC),
+      datetime(2026, 10, 25, 1, 30, tzinfo=UTC),
+      datetime(2026, 10, 25, 22, 59, 59, tzinfo=UTC)],
+     [datetime(2026, 10, 24, 21, 59, 59, tzinfo=UTC),
+      datetime(2026, 10, 25, 23, 0, tzinfo=UTC)]),
+    (date(2026, 3, 29),  # Europe/Berlin spring: 02:xx does not exist
+     [datetime(2026, 3, 28, 23, 0, tzinfo=UTC),
+      datetime(2026, 3, 29, 0, 30, tzinfo=UTC),
+      datetime(2026, 3, 29, 1, 30, tzinfo=UTC),
+      datetime(2026, 3, 29, 21, 59, 59, tzinfo=UTC)],
+     [datetime(2026, 3, 28, 22, 59, 59, tzinfo=UTC),
+      datetime(2026, 3, 29, 22, 0, tzinfo=UTC)]),
+])
+async def test_paid_money_uses_local_midnights_across_clock_changes(
+        session, monkeypatch, day, included, excluded):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "voice_live_enabled", True)
+    expected = 0.0
+    for offset, at in enumerate(included):
+        _voice(session, at, float(offset + 1))
+        expected += offset + 1
+    for offset, at in enumerate(excluded):
+        _voice(session, at, 10.0 + offset)
+    await session.commit()
+    ov = await usage_overview.compute_overview(
+        session, scope="argyelan", now=NOW, tz=ZRH, date_from=day, date_to=day, admin=True)
+    assert ov["paid_week_usd"] == pytest.approx(expected)
+    voice = next(s for s in ov["services"] if s["id"] == "voice")
+    assert voice["paid_usd"] == pytest.approx(expected)
+
+
+async def test_paid_money_for_a_day_ending_today_stops_at_now(session, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "voice_live_enabled", True)
+    _voice(session, NOW - timedelta(minutes=1), 3.0)
+    _voice(session, NOW + timedelta(minutes=30), 7.0)
+    await session.commit()
+    day = date(2026, 12, 22)
+    ov = await usage_overview.compute_overview(
+        session, scope="argyelan", now=NOW, tz=ZRH, date_from=day, date_to=day, admin=True)
+    assert ov["paid_week_usd"] == pytest.approx(3.0)
+
+
+async def test_estimate_counts_only_box_hours_inside_the_period(session):
+    box = await _boxes(session, first_seen=datetime(2026, 12, 1, tzinfo=UTC))
+    _price(session, LOCAL_MODEL, inp=1.0, out=2.0, cache_read=0.25)
+    inside = date(2026, 12, 14)
+    # Inside: inferred model (USD 2), one cached hour that sets the week's
+    # cache ratio, and an unpriced model (1500 unpriced tokens).
+    _box_hour(session, box, datetime(2026, 12, 14, 5, tzinfo=UTC),
+              model=LOCAL_MODEL, source="near", generated=1_000_000)
+    _box_hour(session, box, datetime(2026, 12, 14, 6, tzinfo=UTC),
+              model=LOCAL_MODEL, source="engine", prompt=1_000_000, cached=400_000)
+    _box_hour(session, box, datetime(2026, 12, 14, 22, tzinfo=UTC),
+              model="unpriced-model", source="engine", prompt=1_000, generated=500)
+    # Outside: would add to all three estimate fields if the period were lost.
+    _box_hour(session, box, datetime(2026, 12, 15, 5, tzinfo=UTC),
+              model=LOCAL_MODEL, source="engine", prompt=1_000_000)
+    _box_hour(session, box, datetime(2026, 12, 15, 6, tzinfo=UTC),
+              model=LOCAL_MODEL, source="near", generated=2_000_000)
+    _box_hour(session, box, datetime(2026, 12, 15, 7, tzinfo=UTC),
+              model="unpriced-model", source="engine", prompt=2_000, generated=1_000)
+    await session.commit()
+
+    ov = await _period_overview(session, "machine", date_from=inside, date_to=inside)
+    assert _source(ov, "boxes")["local"]["tokens"] == 1_000_500
+    assert _source(ov, "boxes")["estimate"] == {
+        "inferred_usd": pytest.approx(2.0),
+        "cache_guessed_usd": 0.0,
+        "unpriced_tokens": 1_500,
+    }
+    empty = await _period_overview(session, "machine", date_from=date(2026, 12, 16),
+                                   date_to=date(2026, 12, 16))
+    assert _source(empty, "boxes")["local"]["tokens"] == 0
+    assert _source(empty, "boxes")["estimate"] is None
+
+
+async def test_services_and_bench_stay_inside_the_period(session):
+    session.add_all([
+        _row(datetime(2026, 12, 13, 10, tzinfo=UTC), origin="service", out=50, cost=5.0),
+        _row(datetime(2026, 12, 14, 10, tzinfo=UTC), origin="service", out=12, cost=0.25),
+        _row(datetime(2026, 12, 15, 10, tzinfo=UTC), origin="service", out=100, cost=9.0),
+    ])
+    await session.commit()
+    ov = await _period_overview(session, "argyelan", date_from=date(2026, 12, 14),
+                                 date_to=date(2026, 12, 14))
+    assert _source(ov, "services")["cloud"] == {"tokens": 12, "list_usd": 0.25}
+    bench = next(s for s in ov["services"] if s["id"] == "bench")
+    assert bench["tokens"] == 12 and bench["list_usd"] == pytest.approx(0.25)
+    assert bench["measured_at"] == "2026-12-14T10:00:00+00:00"
+    outside = await _period_overview(session, "argyelan", date_from=date(2026, 12, 16),
+                                     date_to=date(2026, 12, 16))
+    assert _source(outside, "services")["cloud"] == {"tokens": 0, "list_usd": None}
+    assert all(s["id"] != "bench" for s in outside["services"])
+
+
+@pytest.mark.parametrize("voice_enabled, inside_call, expected", [
+    (True, False, 0.0),
+    (False, False, None),
+    (False, True, 12.5),
+    (True, True, 12.5),
+])
+async def test_paid_is_zero_or_null_by_measured_voice(
+        session, monkeypatch, voice_enabled, inside_call, expected):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "voice_live_enabled", voice_enabled)
+    _voice(session, datetime(2026, 12, 21, 10, tzinfo=UTC), 7.0)  # outside the period
+    if inside_call:
+        _voice(session, datetime(2026, 12, 22, 9, tzinfo=UTC), 12.5)
+    await session.commit()
+    ov = await usage_overview.compute_overview(
+        session, scope="argyelan", now=NOW, tz="UTC",
+        date_from=date(2026, 12, 22), date_to=date(2026, 12, 22), admin=True)
+    if expected is None:
+        assert ov["paid_week_usd"] is None
+        assert all(s["id"] != "voice" for s in ov["services"])
+    else:
+        assert ov["paid_week_usd"] == pytest.approx(expected)
+        voice = next(s for s in ov["services"] if s["id"] == "voice")
+        assert voice["paid_usd"] == pytest.approx(expected)
+
+
+async def test_model_spelling_is_chosen_over_the_whole_window(session):
+    session.add_all([
+        _row(datetime(2026, 12, 10, 10, tzinfo=UTC), model="Org/Cloud-Model-X", out=100, cost=0.5),
+        _row(datetime(2026, 12, 22, 8, tzinfo=UTC), model="CLOUD-MODEL-X", out=5, cost=0.1),
+    ])
+    await session.commit()
+    without = await usage_overview.compute_overview(session, scope="argyelan", now=NOW, tz="UTC")
+    week = await _period_overview(session, "argyelan", date_from=date(2026, 12, 21),
+                                  date_to=date(2026, 12, 22))
+    day = await _period_overview(session, "argyelan", date_from=date(2026, 12, 22),
+                                 date_to=date(2026, 12, 22))
+    for ov in (without, week, day):
+        assert len(ov["models"]) == 1
+        assert ov["models"][0]["model"] == "Org/Cloud-Model-X"
+        assert ov["models"][0]["tokens"] == 5
+        assert ov["models"][0]["list_usd"] == pytest.approx(0.1)
+
+
 async def test_without_a_period_the_answer_is_todays_plus_period_null(client, monkeypatch):
     from app.config import settings
     from app.routers import system
@@ -278,7 +429,7 @@ async def test_without_a_period_the_answer_is_todays_plus_period_null(client, mo
         await _login_as(client, role)
         resp = await client.request(method, path, json=body)
         assert resp.status_code == 200, (name, resp.text)
-        if not name.startswith("overview_"):
+        if not name.startswith("overview_") or name not in old:
             continue
         answer = resp.json()
         assert answer.pop("period") is None

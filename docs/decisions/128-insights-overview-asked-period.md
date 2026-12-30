@@ -18,6 +18,10 @@ the same sums.
    `tz`, both included, always together. Without both the running week stays as
    before. A missing partner, `from > to`, an invalid date, `to` after today or
    `from` before the first day of the `days` window is refused with 422.
+   The spelling of a model name is chosen over the whole window in both
+   cases, so a week and a day always name the same model alike; this is the
+   one allowed difference to the answer before the period was added.
+
 2. The answer carries one new field `period`: `{"from","to"}` as asked, or
    `null` without the parameters. A page tells an old server by the missing
    field.
@@ -61,9 +65,10 @@ parameters and the `period` field.
 
 ## Consequences
 
-- Without `from`/`to` the answer is byte for byte today's answer plus
-  `period: null` (proven against a recorded answer of the earlier code over
-  the same data).
+- Without `from`/`to` the answer is today's answer plus `period: null`, except
+  that a model name is now spelled by the most tokens over the whole window
+  instead of the running week (proven against a recorded answer of the earlier
+  code over the same data: only that spelling can differ).
 - A period outside the `days` window or after today is a 422, not a silently
   clamped answer.
 - No new endpoint, table or setting.

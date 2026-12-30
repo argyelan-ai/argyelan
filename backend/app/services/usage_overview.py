@@ -84,7 +84,9 @@ days instead of the running week; ``days``, ``weeks``, ``complete_since``,
 ``box_models_known_since`` and each source's ``measured_at`` and ``stale``
 are not touched (they speak of now). ``period`` names the asked days, or is
 null without them. A box hour is worked out over the same fixed range, so a
-day's box numbers never depend on the asked period.
+day's box numbers never depend on the asked period. A model's spelling is
+chosen by the most tokens over the whole window, with or without a period, so
+a day and its week always name the same model alike.
 
 Fresh. ``measured_at`` is the last successful reading, also one that found
 nothing new (``usage_reads`` for chats and the terminal, the ledger state for
@@ -725,11 +727,10 @@ async def compute_overview(
         if m in week_pairs:
             _put(week_pairs[m][side], tokens, usd)
         key = model_key(model)
-        if period is not None and first_day <= day <= today:
-            # One spelling for a model across every asked period, never
-            # one spelling per day.
-            spelled = spelling.setdefault(key, {})
-            spelled[model] = spelled.get(model, 0) + tokens
+        # One spelling for a model over the whole window, with or without a
+        # period: a day and its week never call the same model differently.
+        spelled = spelling.setdefault(key, {})
+        spelled[model] = spelled.get(model, 0) + tokens
         if in_scope(day):
             _put(sources[source][side], tokens, usd)
             _put(models.setdefault((key, side), _slice()), tokens, usd)
@@ -739,9 +740,6 @@ async def compute_overview(
             elif known is not None:
                 for kind, k in kinds.items():
                     known.setdefault(kind, _Kind(0, None)).add(k)
-            if period is None:
-                spelled = spelling.setdefault(key, {})
-                spelled[model] = spelled.get(model, 0) + tokens
             if source == "services":
                 if bench is None:
                     bench = {**_pair(), "last": None}

@@ -46,6 +46,8 @@ STEPS = [
     ("overview_off", "admin", "GET", OVERVIEW.format(14, 3), None),
     ("switch_on", "admin", "PUT", SCOPE, {"machine": True}),
     ("overview_on", "admin", "GET", OVERVIEW.format(371, 12), None),
+    ("overview_period", "admin", "GET",
+     OVERVIEW.format(371, 12) + "&from=2026-12-14&to=2026-12-20", None),
     ("overview_member", "viewer", "GET", OVERVIEW.format(14, 3), None),
     ("home_member", "viewer", "GET", "/api/v1/system/daily-metrics?tz=Europe%2FBerlin", None),
     ("switch_off", "admin", "PUT", SCOPE, {"machine": False}),
@@ -140,6 +142,9 @@ async def test_the_page_s_requests_get_the_recorded_answers(client, monkeypatch)
     week = member["weeks"][-1]
     assert home["usage_week"]["tokens"] == week["cloud"]["tokens"] + week["local"]["tokens"]
     assert member["scope"] == "argyelan" and member["paid_week_usd"] is None
+    period = got["overview_period"]["answer"]
+    assert period["period"] == {"from": "2026-12-14", "to": "2026-12-20"}
+    assert set(period) == set(on)
 
     if os.environ.get("MC_RECORD"):
         RECORDED.parent.mkdir(parents=True, exist_ok=True)
