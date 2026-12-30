@@ -221,6 +221,11 @@ describe("ScreenTakeOver layer and keyboard", () => {
     expect(screen.queryByRole("button", { name: words.onlyBack })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: words.noteCancel }));
     expect(screen.getByRole("button", { name: words.onlyBack })).toBeEnabled();
+    // One Escape, one layer: only the field closes, and the panel does not hear of it.
+    fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+    expect(fireEvent.keyDown(screen.getByRole("textbox", { name: words.note }), { key: "Escape" })).toBe(false);
+    expect(screen.queryByRole("textbox", { name: words.note })).toBeNull();
+    expect(screen.getByRole("button", { name: words.addNote })).toHaveFocus();
     unmount();
     setScreen({ state: { control: "you", screen: "live", interrupted: true } });
     renderLive("en");

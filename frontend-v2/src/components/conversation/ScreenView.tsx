@@ -109,6 +109,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const [note, setNote] = useState<string | null>(null);
   /** Which of the two ways was pressed: only that button says that it is on its way. */
   const [resuming, setResuming] = useState(true);
+  const refocusNote = useRef(false);
   const [touch, setTouch] = useState(false);
   const [handheld, setHandheld] = useState(false);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
@@ -268,6 +269,10 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     }
   }
 
+  const dropNote = () => {
+    refocusNote.current = true;
+    setNote(null);
+  };
   const words = note?.trim();
   const giveBack = (resume: boolean) => {
     setResuming(resume);
@@ -399,7 +404,11 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       {/* Giving back says nothing in the chat; words for the agent are a choice. */}
       {inControl && send && !fullscreen && note === null ? (
         <div className={cn("-mt-1 pb-2", side)}>
-          <LineButton className="-ml-2.5 text-ui-muted-foreground touch:-ml-3" disabled={asking === "done"} onClick={() => setNote("")}>
+          <LineButton ref={(button: HTMLElement | null) => {
+            // The field that was just closed held the focus.
+            if (button && refocusNote.current) button.focus();
+            if (button) refocusNote.current = false;
+          }} className="-ml-2.5 text-ui-muted-foreground touch:-ml-3" disabled={asking === "done"} onClick={() => setNote("")}>
             <IconMessagePlus aria-hidden stroke={STROKE} className="size-3.5" />
             {t("addNote")}
           </LineButton>
@@ -410,8 +419,12 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
           e.preventDefault();
           giveBack(true);
         }}>
-          <Input autoFocus aria-label={t("note")} placeholder={t("note")} maxLength={2000} value={note} disabled={asking === "done"} onChange={(e) => setNote(e.target.value)} />
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("noteCancel")} title={t("noteCancel")} disabled={asking === "done"} onClick={() => setNote(null)}>
+          <Input autoFocus aria-label={t("note")} placeholder={t("note")} maxLength={2000} value={note} disabled={asking === "done"} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => {
+            if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+            e.preventDefault(); // one Escape, one layer: the panel stays open
+            dropNote();
+          }} />
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("noteCancel")} title={t("noteCancel")} disabled={asking === "done"} onClick={dropNote}>
             <IconX aria-hidden stroke={STROKE} />
           </Button>
         </form>
