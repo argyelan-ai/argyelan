@@ -5,10 +5,9 @@ notices the question.
 `Counting` answers `/context` as omp 18.14.2 did over ACP (measured): at once,
 in one piece with colours, `end_turn` without `usage`, nothing in its record;
 its four parts add up to the `used` of the last `usage_update`. Sent while a
-prompt runs it ends that prompt (measured). Not measured, only the same rule
-read the other way round: a prompt that is sent while `/context` runs ends
-`/context`; and that omp refuses it while it works by itself, as it refuses
-any other prompt."""
+prompt runs it ends that prompt (measured). omp takes what it is sent in its
+order: a prompt behind `/context` is answered after it, also when `/context`
+comes too late (measured). It answers it too while it works by itself."""
 from __future__ import annotations
 
 import json
@@ -304,19 +303,25 @@ def test_who_cannot_be_asked_is_not_asked(tmp_path, why):
     sess.close()
 
 
-@pytest.mark.parametrize("at_work", ["itself", "a helper"])
-def test_an_agent_that_works_by_itself_is_not_asked(tmp_path, at_work):
+def test_an_agent_that_works_by_itself_is_not_asked(tmp_path):
     client = Counting()
     sess = start(tmp_path, client)
-    known = sess._journal.map
-    if at_work == "itself":
-        known.open_turns = lambda: {"t-own": "own"}
-    else:
-        known.open_helpers = lambda: ["h1"]
+    sess._journal.map.open_turns = lambda: {"t-own": "own"}
     send(sess, "hi", A)
     assert sess.wait_idle(5)
     time.sleep(0.1)
     assert client.asked == []
+    sess.close()
+
+
+def test_a_helper_that_works_on_does_not_hold_the_question_back(tmp_path):
+    """It harms neither the helper nor the turn that follows it (measured,
+    omp 18.14.2)."""
+    client = Counting()
+    sess = start(tmp_path, client)
+    sess._journal.map.open_helpers = lambda: ["h1"]
+    ask_first(sess)
+    assert client.asked == [1]
     sess.close()
 
 

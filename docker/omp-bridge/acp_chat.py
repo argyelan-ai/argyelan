@@ -3544,14 +3544,15 @@ class ChatSession:
     def _may_count_locked(self) -> bool:
         """Nothing runs, nothing waits, and the agent can be asked. Only with
         the journal: without it nobody knows whether the agent works by
-        itself, and the question could end that work. Caller holds `_lock`."""
+        itself. A helper may: the question harms neither it nor the turn that
+        follows it (measured, omp 18.14.2). Caller holds `_lock`."""
         return self._driver == "omp" and self._journal is not None and (self._context is not None or self._total_is_old) \
             and not (self._closed or self._held or self._busy or self._queue or self._counting) \
             and self._early is None and self._opening is None and self._moving is None and self._unloaded is None \
             and self._client is not None and bool(self._session_id) and not self._elicitations \
             and any(c.get("name") == acp_context.COMMAND for c in self._commands) \
             and not self._hold_queue_locked() and self._client_alive() \
-            and not self._journal_do("open_turns") and not self._journal_do("open_helpers")
+            and not self._journal_do("open_turns")
 
     def _count_context(self) -> None:
         """Ask the agent what fills its context. The chat rests meanwhile, for
