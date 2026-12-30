@@ -604,6 +604,15 @@ describe("the numbers of a period", () => {
     expect([isoWeek("2026-12-28"), isoWeek("2025-12-29"), isoWeek("2027-01-04")]).toEqual([53, 1, 1]);
   });
 
+  it("the server's recorded answer for a period adds up to its days, as the page reads them", () => {
+    const data = recorded.overview_period.answer as unknown as UsageOverview;
+    const { from, to } = data.period!;
+    const days = sum(data.days.filter((d) => d.date >= from && d.date <= to));
+    const sources = sum(data.sources);
+    for (const side of ["cloud", "local"] as const) expect(sources[side].tokens).toBe(days[side].tokens);
+    expect(days.cloud.tokens + days.local.tokens).toBeGreaterThan(0);
+  });
+
   it("read a recorded answer of the server: without a choice it names no period", () => {
     const data = recorded.overview_off.answer as unknown as UsageOverview;
     expect(data.period).toBeNull();
