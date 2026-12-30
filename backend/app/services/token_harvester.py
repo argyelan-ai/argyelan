@@ -1711,7 +1711,7 @@ async def run_harvest(
     # ── Hermes source: ~/.hermes/state.db (sqlite) — outside Argyelan ───────
     try:
         if machine and Path(hermes_state_db_path).exists():
-            await _harvest_hermes(
+            if not await _harvest_hermes(
                 session=session,
                 state_db_path=hermes_state_db_path,
                 agent_id=hermes_agent_id,
@@ -1719,7 +1719,9 @@ async def run_harvest(
                 stats=stats,
                 state_map=state_map,
                 task_workspace_map=task_workspace_map,
-            )
+            ):
+                stats["source_errors"] += 1
+                outside_read = False
         await session.commit()
     except Exception as e:
         logger.error("run_harvest: hermes source failed: %s", type(e).__name__)
@@ -2839,7 +2841,7 @@ async def _harvest_hermes(
     *,
     cutoff_days: int = 30,
     throttle_seconds: int = _HERMES_THROTTLE_SECONDS,
-) -> None:
+) -> bool:
     """Reads Hermes' sqlite session ledger and inserts one ModelUsageEvent
     per finished session. No file-offset state in the JSONL sense (the DB
     mutates continuously) — dedup is purely message_uuid-based, so a re-run
@@ -2858,17 +2860,17 @@ async def _harvest_hermes(
     try:
         current_mtime = os.path.getmtime(state_db_path)
     except OSError:
-        return
+        return False
 
     key = usage_scope.file_key(state_db_path)
     state = await _harvest_state(session, state_map, key, legacy=state_db_path)
     now_ts = datetime.now(timezone.utc).timestamp()
     if state:
         if state.mtime == current_mtime:
-            return  # nothing written to state.db since the last read
+            return True  # nothing written to state.db since the last read
         last_run_ts = state.processed_lines or 0
         if now_ts - last_run_ts < throttle_seconds:
-            return  # changed, but we copied+read this recently — wait it out
+            return True  # changed, but we copied+read this recently — wait it out
 
     task_workspace_map = task_workspace_map or {}
     cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=cutoff_days)).timestamp()
@@ -2877,12 +2879,12 @@ async def _harvest_hermes(
     if rows is None:
         # Torn/corrupt copy — deliberately do NOT persist state here so the
         # next cycle retries without waiting out the mtime/throttle gate.
-        return
+        return False
 
     stats["hermes_sessions_scanned"] += len(rows)
     if not rows:
         await _update_harvest_state(session, state_map, key, current_mtime, int(now_ts))
-        return
+        return True
 
     # A row booked before the keys were hashed carries the plain key.
     candidate_uuids = [
@@ -2961,3 +2963,4 @@ async def _harvest_hermes(
     stats["new_events"] += new_events_count
 
     await _update_harvest_state(session, state_map, key, current_mtime, int(now_ts))
+    return True
