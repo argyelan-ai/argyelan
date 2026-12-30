@@ -52,6 +52,8 @@ export function newerBranch(project: Project): ProjectBranch | null {
 
 // ── what "New chat" begins with ───────────────────────────────────────────
 
+import { isLeaving } from "../leaveAccount";
+
 const CHOICE = "mc.newChat.project";
 const branchKey = (id: string) => `mc.projectBranch.${id}`;
 const stored = (key: string): string | null => {
@@ -62,6 +64,7 @@ const stored = (key: string): string | null => {
   }
 };
 const store = (key: string, value: string | null) => {
+  if (isLeaving()) return;
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);

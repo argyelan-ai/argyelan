@@ -11,6 +11,7 @@
  * session that merely ran out keeps it: the text is still there after signing
  * in again, and nobody else ever sees it.
  */
+import { isLeaving } from "../leaveAccount";
 import { attachments } from "./clean";
 import type { Position } from "./store";
 import type { Stop } from "./transport";
@@ -210,7 +211,10 @@ export function createOutbox(chatId: string, storage: Storage | null, userId: st
       return strings(JSON.parse(s.getItem(writtenKey) ?? "[]"));
     }, []);
   const born = attempt((s) => s.getItem(FORGOTTEN), null);
-  const write = (fn: (s: Storage) => void) => attempt((s) => (s.getItem(FORGOTTEN) === born ? fn(s) : undefined), undefined);
+  const write = (fn: (s: Storage) => void) => {
+    if (isLeaving()) return;
+    attempt((s) => (s.getItem(FORGOTTEN) === born ? fn(s) : undefined), undefined);
+  };
   const valid = () => attempt((s) => s.getItem(FORGOTTEN) === born, true);
   return {
     valid,

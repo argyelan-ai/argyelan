@@ -1,5 +1,7 @@
 "use client";
 
+import { isLeaving } from "@/lib/leaveAccount";
+
 /**
  * Last-known-data cache for the runtimes page.
  *
@@ -38,6 +40,7 @@ export function loadCached<T>(key: string): T | undefined {
 }
 
 export function saveCached<T>(key: string, data: T): void {
+  if (isLeaving()) return;
   try {
     const env: Envelope<T> = { v: SCHEMA_VERSION, at: Date.now(), data };
     localStorage.setItem(PREFIX + key, JSON.stringify(env));

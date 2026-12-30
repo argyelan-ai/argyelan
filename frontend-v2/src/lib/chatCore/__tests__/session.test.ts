@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearToken, signOut } from "@/lib/api";
+import { resetLeaving } from "@/lib/leaveAccount";
 import { ChatSession, HIDDEN_MS, LOST_GRACE_MS, STOP_PATIENCE_MS, UNCONFIRMED_AFTER_MS, UNDO_MS } from "../session";
 import { placeAfter } from "../timeline";
 import { Refused, Unreachable, httpTransport, serverNow, type OutgoingMessage, type Stop, type Transport } from "../transport";
@@ -14,6 +15,7 @@ const sessions: ChatSession[] = [];
 let reloading = false;
 
 beforeEach(() => {
+  resetLeaving();
   vi.useFakeTimers();
   server = new FakeServer();
   sent = [];

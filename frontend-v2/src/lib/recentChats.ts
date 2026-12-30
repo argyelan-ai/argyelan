@@ -12,6 +12,7 @@
  */
 
 import { chatEntryHref } from "@/lib/chatHistory";
+import { isLeaving } from "@/lib/leaveAccount";
 
 export type ChatRef = { kind: "agent" | "group"; id: string };
 
@@ -46,6 +47,7 @@ export function pushRecent(list: ChatRef[], ref: ChatRef): ChatRef[] {
 }
 
 export function rememberChat(ref: ChatRef): void {
+  if (isLeaving()) return;
   try {
     const next = pushRecent(loadRecentChats(), ref);
     localStorage.setItem(RECENT_CHATS_KEY, JSON.stringify(next));

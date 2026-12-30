@@ -7,6 +7,7 @@
 // sessionStorage is only a convenience: it may be missing or throw (private
 // mode); the store then lives in memory and the page still works.
 import { useCallback, useSyncExternalStore } from "react";
+import { isLeaving } from "@/lib/leaveAccount";
 
 const STORAGE_SLOT = "mc.bench.w1.truncationAck";
 const listeners = new Set<() => void>();
@@ -25,6 +26,7 @@ function load(): Set<string> {
 }
 
 function save(set: Set<string>) {
+  if (isLeaving()) return;
   try {
     window.sessionStorage.setItem(STORAGE_SLOT, JSON.stringify([...set]));
   } catch {

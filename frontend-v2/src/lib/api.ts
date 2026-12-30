@@ -127,7 +127,7 @@ import type { ProgressRequest } from "@/components/voice/live/progress";
 import type { LastNight, NightConfig, NightConfigUpdate, NightEntry, NightTonight } from "./nightShift";
 
 import { AUTH_TOKEN_KEY, BASE_URL, getToken } from "./authToken";
-import { handleUnauthorized, leaveAccount, leaveExpiredAccount, USER_INFO_KEY } from "./leaveAccount";
+import { handleUnauthorized, isLeaving, leaveAccount, leaveExpiredAccount, USER_INFO_KEY } from "./leaveAccount";
 import { withStreamTicket } from "./streamTicket";
 
 export { AUTH_TOKEN_KEY, BASE_URL, getToken, USER_INFO_KEY };
@@ -157,7 +157,7 @@ export function signOut() {
  *  once, or the next request would 401 with the now-revoked old token. */
 function adoptFreshToken<T>(res: T): T {
   const token = (res as { access_token?: unknown } | null)?.access_token;
-  if (typeof token === "string" && token && typeof window !== "undefined") {
+  if (typeof token === "string" && token && typeof window !== "undefined" && !isLeaving()) {
     localStorage.setItem(AUTH_TOKEN_KEY, token);
   }
   return res;
@@ -174,7 +174,7 @@ export function getStoredUser(): { id: string; email: string; name: string; role
 }
 
 export function setStoredUser(user: { id: string; email: string; name: string; role: string }) {
-  if (typeof window !== "undefined") {
+  if (typeof window !== "undefined" && !isLeaving()) {
     localStorage.setItem(USER_INFO_KEY, JSON.stringify(user));
   }
 }

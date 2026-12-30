@@ -14,6 +14,7 @@
  * A refused or lost first message stays in the session's outbox with its text
  * and files, and a retry asks the same chat.
  */
+import { isLeaving } from "../leaveAccount";
 import { call, Refused, Unreachable, httpTransport, type Transport } from "./transport";
 import type { ChatCommandList, ChatFileList, ChatStateDoc, EntriesPage, SentAttachment } from "./types";
 
@@ -71,6 +72,7 @@ function readKept(agentId: string): Kept {
   }
 }
 function writeKept(agentId: string, kept: Kept | null) {
+  if (isLeaving()) return;
   try {
     if (kept) localStorage.setItem(keyOf(agentId), JSON.stringify(kept));
     else localStorage.removeItem(keyOf(agentId));

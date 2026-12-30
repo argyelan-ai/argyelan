@@ -25,6 +25,11 @@ import {
   startSessionWatch,
 } from "@/lib/leaveAccount";
 import { call, callBlob } from "@/lib/chatCore/transport";
+import { createOutbox } from "@/lib/chatCore/outbox";
+import { saveCached } from "@/app/runtimes/queryCache";
+import { rememberChat, RECENT_CHATS_KEY } from "@/lib/recentChats";
+import { saveRememberedPair } from "@/lib/heads";
+import { useAppStore } from "@/lib/store";
 
 function freshStorage() {
   const store = new Map<string, string>();
@@ -354,6 +359,27 @@ describe("leaveAccount", () => {
     expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id).toBe("u-member");
     expect(replace).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("late person-key writers stay stopped once leaving starts", () => {
+    const outbox = createOutbox("c1", localStorage, "u-admin");
+    leaveAccount("/login", { keepUnsent: true });
+    rememberChat({ kind: "agent", id: "a1" });
+    saveCached("models", []);
+    saveRememberedPair("pair");
+    useAppStore.getState().setActiveBoardId("board-1");
+    outbox.saveDraft({ text: "late", files: [] });
+    expect(localStorage.getItem(RECENT_CHATS_KEY)).toBeNull();
+    expect(localStorage.getItem("mc-runtimes-cache:models")).toBeNull();
+    expect(localStorage.getItem("mc.heads.lastPair")).toBeNull();
+    expect(localStorage.getItem("mc-app-state")).toBeNull();
+    expect(localStorage.getItem("chat.draft.u-admin.c1")).toBeNull();
+  });
+
+  it("signing in still writes the new auth pair while leaving", () => {
+    leaveAccount("/", { keepUnsent: true, next: { token: "token-b", user: { id: "u-member", email: "m@example.test", name: "Member", role: "viewer" } } });
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe("token-b");
+    expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id).toBe("u-member");
   });
 
   it("leaving the account deletes the last-page cookie", () => {
