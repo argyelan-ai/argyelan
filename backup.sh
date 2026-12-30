@@ -31,6 +31,10 @@ set -euo pipefail
 #   MC_BACKUP_MIN_FREE_MB
 #                    free space that must stay on the backup disk after a
 #                    backup (Postgres and Docker need room too). Default: 5120.
+#                    If you raised this to compensate for a missing mc_data
+#                    archive, lower it again: the check now remembers the last
+#                    complete database + data size from ~/.mc/backup-status and
+#                    would otherwise keep refusing for ever.
 #   MC_INSTALL_DIR   the install folder (compose file, .env). Default: the
 #                    working directory when it holds an install, else the
 #                    folder of this script.
@@ -168,7 +172,121 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 # something that looks like a finished backup.
 PARTIALS=()
 cleanup_partials() { local f; for f in "${PARTIALS[@]:-}"; do [[ -n "$f" ]] && rm -f -- "$f"; done; return 0; }
-trap cleanup_partials EXIT
+
+# One small status file under ~/.mc, readable by the app. It holds only raw
+# sizes in KB, timestamps, outcome and a short reason code — no paths, error
+# text or names. A damaged or missing file is ignored.
+BACKUP_STATUS="$MC_DATA_DIR/backup-status"
+ST_DB_KB=0
+ST_DATA_KB=0
+ST_LAST_SUCCESS=""
+ST_LAST_ATTEMPT=""
+ST_OUTCOME=""
+ST_REASON=""
+DATA_RUN_ACTIVE=0
+STATUS_NAMED=0
+STATUS_NODATA=0
+
+now_utc() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+
+write_status() {
+    local db_kb="$1" data_kb="$2" last_success="$3" last_attempt="$4" outcome="$5" reason="$6"
+    [[ -d "$MC_DATA_DIR" ]] || return 0
+    local tmp="${BACKUP_STATUS}.tmp.$$"
+    if (umask 077; printf 'db_kb=%s\ndata_kb=%s\nlast_success=%s\nlast_attempt=%s\noutcome=%s\nreason=%s\n' \
+            "$db_kb" "$data_kb" "$last_success" "$last_attempt" "$outcome" "$reason" > "$tmp") 2>/dev/null; then
+        chmod 600 "$tmp" 2>/dev/null || true
+        mv -f -- "$tmp" "$BACKUP_STATUS" 2>/dev/null || rm -f -- "$tmp"
+    else
+        rm -f -- "$tmp"
+    fi
+    return 0
+}
+
+status_read() {
+    ST_DB_KB=0; ST_DATA_KB=0; ST_LAST_SUCCESS=""; ST_LAST_ATTEMPT=""
+    ST_OUTCOME=""; ST_REASON=""
+    [[ -f "$BACKUP_STATUS" ]] || return 1
+    local key val db="" data="" success="" attempt="" outcome="" reason=""
+    local seen_db=0 seen_data=0 seen_success=0 seen_attempt=0 seen_outcome=0 seen_reason=0
+    while IFS='=' read -r key val || [[ -n "${key:-}" ]]; do
+        case "$key" in
+            db_kb) [[ "$seen_db" == 0 ]] || return 1; db="$val"; seen_db=1 ;;
+            data_kb) [[ "$seen_data" == 0 ]] || return 1; data="$val"; seen_data=1 ;;
+            last_success) [[ "$seen_success" == 0 ]] || return 1; success="$val"; seen_success=1 ;;
+            last_attempt) [[ "$seen_attempt" == 0 ]] || return 1; attempt="$val"; seen_attempt=1 ;;
+            outcome) [[ "$seen_outcome" == 0 ]] || return 1; outcome="$val"; seen_outcome=1 ;;
+            reason) [[ "$seen_reason" == 0 ]] || return 1; reason="$val"; seen_reason=1 ;;
+            *) return 1 ;;
+        esac
+    done < "$BACKUP_STATUS" 2>/dev/null || return 1
+    [[ "$seen_db$seen_data$seen_success$seen_attempt$seen_outcome$seen_reason" == "111111" ]] || return 1
+    case "$db" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+    case "$data" in ''|*[!0-9]*|0[0-9]*) return 1 ;; esac
+    [[ ${#db} -le 15 && ${#data} -le 15 ]] || return 1
+    case "$attempt" in
+        [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+        *) return 1 ;;
+    esac
+    if [[ -n "$success" ]]; then
+        case "$success" in
+            [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z) ;;
+            *) return 1 ;;
+        esac
+    fi
+    case "$outcome" in ok|failed) ;; *) return 1 ;; esac
+    case "$reason" in
+        ''|no_space|db_dump|data_archive|env|unknown) ;;
+        *) return 1 ;;
+    esac
+    if [[ "$outcome" == "ok" && -n "$reason" ]]; then return 1; fi
+    if [[ "$outcome" == "failed" && -z "$reason" ]]; then return 1; fi
+    ST_DB_KB="$db"; ST_DATA_KB="$data"; ST_LAST_SUCCESS="$success"
+    ST_LAST_ATTEMPT="$attempt"; ST_OUTCOME="$outcome"; ST_REASON="$reason"
+    return 0
+}
+
+status_load() {
+    status_read && return 0
+    ST_DB_KB=0; ST_DATA_KB=0; ST_LAST_SUCCESS=""; ST_LAST_ATTEMPT=""
+    ST_OUTCOME=""; ST_REASON=""
+    return 1
+}
+
+status_fail() {
+    local reason="$1" ts
+    STATUS_NAMED=1
+    cleanup_partials
+    if [[ "$STATUS_NODATA" == "1" ]]; then
+        return 0
+    fi
+    status_load >/dev/null 2>&1 || true
+    ts="$(now_utc)"
+    write_status "$ST_DB_KB" "$ST_DATA_KB" "$ST_LAST_SUCCESS" "$ts" "failed" "$reason"
+}
+
+status_success() {
+    local db_kb="$1" data_kb="$2" nodata="${3:-0}" ts
+    STATUS_NAMED=1
+    if [[ "$nodata" == "1" ]]; then
+        if status_read >/dev/null 2>&1; then
+            write_status "$db_kb" "$ST_DATA_KB" "$ST_LAST_SUCCESS" \
+                "$ST_LAST_ATTEMPT" "$ST_OUTCOME" "$ST_REASON"
+        fi
+        return 0
+    fi
+    status_load >/dev/null 2>&1 || true
+    ts="$(now_utc)"
+    write_status "$db_kb" "$data_kb" "$ts" "$ts" "ok" ""
+}
+
+cleanup_on_exit() {
+    cleanup_partials
+    if [[ "$DATA_RUN_ACTIVE" == "1" && "$STATUS_NAMED" != "1" ]]; then
+        status_fail unknown
+    fi
+}
+trap cleanup_on_exit EXIT
 
 # Absolute path of a (possibly not yet existing) directory, without creating it.
 abs_dir() {
@@ -226,7 +344,10 @@ get_passphrase() {
     fi
     pf="$(cfg MC_BACKUP_PASSPHRASE_FILE "")"
     if [[ -n "$pf" ]]; then
-        [[ -r "$pf" ]] || die "MC_BACKUP_PASSPHRASE_FILE is set but cannot be read: $pf"
+        if [[ ! -r "$pf" ]]; then
+            if [[ "$purpose" == "backup" ]]; then status_fail env; fi
+            die "MC_BACKUP_PASSPHRASE_FILE is set but cannot be read: $pf"
+        fi
         IFS= read -r PASSPHRASE < "$pf" || true
         return 0
     fi
@@ -237,7 +358,9 @@ get_passphrase() {
         if [[ -n "$PASSPHRASE" ]]; then
             read -r -s -p "Same passphrase again: " again || true
             echo
-            [[ "$again" == "$PASSPHRASE" ]] || die "the two passphrases differ — nothing written."
+            if [[ "$again" != "$PASSPHRASE" ]]; then
+                die "the two passphrases differ — nothing written."
+            fi
         fi
     else
         read -r -s -p "Passphrase of the .env in this backup (Enter = keep the current .env): " PASSPHRASE || true
@@ -305,20 +428,46 @@ rotate() {
 }
 
 # Refuse to start when the backup folder cannot hold another backup of the
-# size of the newest one (+10 %) and still keep MC_BACKUP_MIN_FREE_MB free.
+# size of the last complete one (+10 %) and still keep MC_BACKUP_MIN_FREE_MB
+# free. The last complete database and data archive sizes are remembered in
+# ~/.mc/backup-status, so a data archive copied off the machine still counts.
 # A full disk otherwise ends in a half archive — and stalls Postgres.
 check_free_space() {
-    local newest need_kb=0 free_kb data reserve_kb=$((MIN_FREE_MB * 1024))
+    local with_data="${1:-1}"
+    local newest need_db=0 need_data=0 need_kb=0 free_kb data
+    local reserve_kb=$((MIN_FREE_MB * 1024))
+    if ! status_load; then
+        if [[ -f "$BACKUP_STATUS" ]]; then
+            echo "NOTE: ignoring unreadable backup status file $BACKUP_STATUS" >&2
+        fi
+    fi
     newest="$(list_dumps | head -n 1)"
     if [[ -n "$newest" ]]; then
-        need_kb=$(du -k "$newest" | cut -f1)
-        data="$(data_archive_for "$newest")"
-        [[ -f "$data" ]] && need_kb=$((need_kb + $(du -k "$data" | cut -f1)))
-        need_kb=$((need_kb + need_kb / 10))
+        need_db=$(du -k "$newest" | cut -f1)
+        if [[ "$with_data" != "0" ]]; then
+            data="$(data_archive_for "$newest")"
+            if [[ -f "$data" ]]; then
+                need_data=$(du -k "$data" | cut -f1)
+            fi
+        fi
     fi
+    if (( need_db < ST_DB_KB )); then need_db=$ST_DB_KB; fi
+    if [[ "$with_data" != "0" ]]; then
+        if (( need_data < ST_DATA_KB )); then need_data=$ST_DATA_KB; fi
+        need_kb=$((need_db + need_data))
+    else
+        need_kb="$need_db"
+    fi
+    need_kb=$((need_kb + need_kb / 10))
     free_kb="$(df -Pk "$BACKUP_DIR" | awk 'NR==2 {print $4}')"
     if [[ -n "$free_kb" && "$free_kb" -lt $((need_kb + reserve_kb)) ]]; then
-        die "not enough free space in $BACKUP_DIR: $((free_kb / 1024)) MB free, about $((need_kb / 1024)) MB needed for the backup plus $MIN_FREE_MB MB that must stay free (MC_BACKUP_MIN_FREE_MB). Free space (old backups in $BACKUP_DIR or $LEGACY_DIR) or lower MC_BACKUP_KEEP."
+        local free_mb need_mb missing_kb missing_mb
+        free_mb=$(awk -v k="$free_kb" 'BEGIN { printf "%.1f", k/1024 }')
+        need_mb=$(awk -v k="$need_kb" 'BEGIN { printf "%.1f", k/1024 }')
+        missing_kb=$((need_kb + reserve_kb - free_kb))
+        missing_mb=$(awk -v k="$missing_kb" 'BEGIN { printf "%.1f", k/1024 }')
+        status_fail no_space
+        die "not enough free space in $BACKUP_DIR: ${free_mb} MB free, ${need_mb} MB needed for the backup, ${MIN_FREE_MB} MB must stay free, ${missing_mb} MB missing. Free space (old backups in $BACKUP_DIR or $LEGACY_DIR) or lower MC_BACKUP_KEEP. If the backup became much smaller, delete $BACKUP_STATUS and run again."
     fi
 }
 
@@ -327,7 +476,16 @@ check_free_space() {
 # names, checks them, then renames. Sets LAST_BACKUP.
 make_backup() {
     local prefix="$1" with_data=1 ts db tmp_db data tmp_data size
+    local db_kb=0 data_kb=0
     [[ "${2:-}" == "nodata" ]] && with_data=0
+    if [[ "$with_data" == "0" ]]; then
+        STATUS_NODATA=1
+        DATA_RUN_ACTIVE=0
+    else
+        STATUS_NODATA=0
+        DATA_RUN_ACTIVE=1
+        STATUS_NAMED=0
+    fi
     ensure_backup_dir
     ts="$(date +%Y-%m-%d_%H-%M-%S)"
     db="$BACKUP_DIR/mc_backup_${prefix}${ts}.sql.gz"
@@ -335,14 +493,16 @@ make_backup() {
     data="$(data_archive_for "$db")"
     tmp_data="$data.partial"
     PARTIALS+=("$tmp_db" "$tmp_data")
-    check_free_space
+    check_free_space "$with_data"
 
     echo "Backing up the database..."
     if ! dc exec -T db pg_dump -U "$DB_USER" "$DB_NAME" | gzip > "$tmp_db"; then
+        status_fail db_dump
         die "database dump failed — no backup written. Is the db container running?"
     fi
-    check_dump "$tmp_db" || die "the new database dump failed its check — no backup written."
+    check_dump "$tmp_db" || { status_fail db_dump; die "the new database dump failed its check — no backup written."; }
     mv -f -- "$tmp_db" "$db"
+    db_kb="$(du -k "$db" | cut -f1)"
     size="$(du -h "$db" | cut -f1)"
     echo "Database backup: $db ($size)"
 
@@ -359,6 +519,8 @@ make_backup() {
             --exclude='*/.venv' \
             --exclude='*/__pycache__' \
             --exclude='*/.git' \
+            --exclude='.mc/backup-status' \
+            --exclude='.mc/backup-status.tmp.*' \
             .mc/ 2>"$tar_err" || rc=$?
         if [[ -s "$tar_err" ]]; then sed 's/^/  /' "$tar_err" >&2; fi
         if [[ "$rc" != 0 ]]; then
@@ -367,12 +529,14 @@ make_backup() {
             # other message — an unreadable file, a full disk — is a failure.
             # bsdtar (macOS) says "Truncated input file" for a file that shrank.
             if [[ ! -s "$tar_err" ]] || grep -v -E 'file changed as we read it|File removed before we read it|socket ignored|Truncated input file' "$tar_err" | grep -q .; then
+                status_fail data_archive
                 die "MC data archive failed (tar errors above) — the database backup $db is fine, the ~/.mc half is missing."
             fi
             echo "  Note: some files changed while they were read (agents were working); the archive is still valid."
         fi
-        check_data "$tmp_data" || die "MC data archive failed its check — the ~/.mc half is missing."
+        check_data "$tmp_data" || { status_fail data_archive; die "MC data archive failed its check — the ~/.mc half is missing."; }
         mv -f -- "$tmp_data" "$data"
+        data_kb="$(du -k "$data" | cut -f1)"
         size="$(du -h "$data" | cut -f1)"
         echo "MC data backup: $data ($size)"
     else
@@ -395,11 +559,17 @@ make_backup() {
         else
             { printf '%s\n' "$ENV_MARKER"; cat "$ENV_FILE"; } \
                 | openssl enc -e "${ENC_ARGS[@]}" -salt -pass fd:3 -out "$tmp_env" 3<<<"$PASSPHRASE" \
-                || die "encrypting .env failed."
-            decrypt_env "$tmp_env" >/dev/null || die "the encrypted .env failed its check."
+                || { status_fail env; die "encrypting .env failed."; }
+            decrypt_env "$tmp_env" >/dev/null || { status_fail env; die "the encrypted .env failed its check."; }
             mv -f -- "$tmp_env" "$envf"
             echo "Encrypted .env: $envf"
         fi
+    fi
+    if [[ "$with_data" == "0" ]]; then
+        status_success "$db_kb" 0 1
+    else
+        status_success "$db_kb" "$data_kb" 0
+        DATA_RUN_ACTIVE=0
     fi
     LAST_BACKUP="$db"
 }
@@ -624,7 +794,9 @@ cmd_restore() {
         echo "Restoring MC data to ~/.mc ..."
         # Modes come from the archive, not from this script's umask 077:
         # agents and other containers read shared files in ~/.mc.
-        (umask 022; tar -xpzf "$data" -C "$HOME")
+        (umask 022; tar -xpzf "$data" -C "$HOME" \
+            --exclude='.mc/backup-status' \
+            --exclude='.mc/backup-status.tmp.*')
         echo "MC data restored from: $data"
     fi
     local env_changed=0 current_env=""
