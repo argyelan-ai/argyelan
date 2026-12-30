@@ -246,6 +246,25 @@ async def test_weekly_table_shows_both_steps(session):
     assert week.usd_priced == pytest.approx((10 * 3 + 80 * 15 + 100 * 0.3 + 5 * 3.75) / 1e6)
 
 
+@pytest.mark.asyncio
+async def test_weekly_prices_one_hour_cache_tokens_at_the_one_hour_rate(session):
+    p = ModelPrice(
+        id=uuid.uuid4(), model_pattern="claude-sonnet-4-*", input_per_mtok=3.0,
+        output_per_mtok=15.0, cache_read_per_mtok=0.3, cache_write_per_mtok=3.75,
+        cache_write_1h_per_mtok=10.0, priority=80,
+        valid_from=datetime(2020, 1, 1, tzinfo=timezone.utc),
+    )
+    row = booked("h1", out=10, inp=10, cr=0, cw=100, cost=1.0)
+    row.cache_write_1h_tokens = 60
+    session.add_all([p, row])
+    await session.commit()
+    plan = cleanup.make_plan(await cleanup.load_rows(session), {})
+    (week,) = cleanup.weekly(plan, await cleanup.load_prices(session))
+    expected = (10 * 3.0 + 10 * 15.0 + 40 * 3.75 + 60 * 10.0) / 1_000_000
+    assert week.usd_priced == pytest.approx(expected)
+    assert expected > (10 * 3.0 + 10 * 15.0 + 100 * 3.75) / 1_000_000
+
+
 def test_apply_needs_a_confirmed_backup(monkeypatch, capsys):
     from scripts import count_answers_once
 
