@@ -7,8 +7,9 @@
  * (event title, approval description) stays the fallback — for API clients
  * and for rows written before the code existed.
  */
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useAgentRoleLabel } from "@/lib/agentRole";
+import { formatClockTime } from "@/lib/clockTime";
 
 export interface ServerI18n {
   code: string;
@@ -57,24 +58,54 @@ export const ROLE_PARAMS: Record<string, string[]> = {
   approval_spawn_agent: ["role"],
 };
 
+/**
+ * Params that hold an ISO timestamp: the viewer's locale and time zone format
+ * it with the app's one clock format (`lib/clockTime.ts`). If it cannot be
+ * read, the `<code>_first` catalog words are used instead — never the raw
+ * timestamp and never an empty gap.
+ */
+export const TIME_PARAMS: Record<string, string[]> = {
+  backup_failed_no_space: ["last_success"],
+  backup_failed_db_dump: ["last_success"],
+  backup_failed_data_archive: ["last_success"],
+  backup_failed_env: ["last_success"],
+  backup_failed_unknown: ["last_success"],
+};
+
 /** `(blob, fallback) => text`: the catalog words for the blob's code in the
  *  viewer's language, else the backend's fallback text. */
 export function useServerText(): (blob: unknown, fallback: string) => string {
   const t = useTranslations("serverText");
   const root = useTranslations();
   const roleLabel = useAgentRoleLabel();
+  const locale = useLocale();
   return (blob, fallback) => {
     const msg = readServerI18n(blob);
     if (!msg || !t.has(msg.code)) return fallback;
+    let code = msg.code;
     const params = { ...msg.params };
-    for (const [param, path] of Object.entries(CODED_PARAMS[msg.code] ?? {})) {
+    for (const param of TIME_PARAMS[msg.code] ?? []) {
+      const raw = String(params[param] ?? "");
+      const formatted = formatClockTime(raw, locale);
+      if (!formatted) {
+        const firstCode = `${msg.code}_first`;
+        if (t.has(firstCode)) {
+          code = firstCode;
+        } else {
+          params[param] = root.has("serverTextParam.unknown") ? root("serverTextParam.unknown") : "";
+        }
+      } else {
+        params[param] = formatted;
+      }
+    }
+    for (const [param, path] of Object.entries(CODED_PARAMS[code] ?? {})) {
       const key = `${path}.${String(params[param] ?? "")}`;
       const unknown = root.has(`${path}.unknown`) ? `${path}.unknown` : "serverTextParam.unknown";
       params[param] = root.has(key) ? root(key) : root(unknown);
     }
-    for (const param of ROLE_PARAMS[msg.code] ?? []) {
+    for (const param of ROLE_PARAMS[code] ?? []) {
       if (param in params) params[param] = roleLabel(String(params[param]));
     }
-    return t(msg.code, params);
+    return t(code, params);
   };
 }

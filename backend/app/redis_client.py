@@ -344,6 +344,15 @@ class RedisKeys:
         return f"mc:watchdog:disk_notified:{percent}"
 
     @staticmethod
+    def backup_watchdog_notified() -> str:
+        """Attempt fingerprint of the last reported backup failure.
+
+        No TTL: one failed backup attempt is reported once, even across a
+        worker restart; a later success clears the mark.
+        """
+        return "mc:watchdog:backup_notified"
+
+    @staticmethod
     def poll_orphan_redispatch_count(task_id: str) -> str:
         """Counter: how often this task was already redispatched as an
         orphaned run by /agent/me/poll (Fix 2, 07.09.2026). No TTL — the

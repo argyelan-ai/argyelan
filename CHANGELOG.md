@@ -104,6 +104,10 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   archive was missing, lower it again or the backup will keep refusing. When
   `~/.mc` becomes much smaller, delete `~/.mc/backup-status` so the next
   backup can remember the new size.
+- New: a failed nightly backup is reported to the operator once per failed
+  attempt through the existing watchdog alert path (reason code only, never
+  paths or error text); a later success clears it, and a missing or damaged
+  status file is silent.
 - Fix: `restore` puts `~/.mc` back with the file modes from the archive, not
   with the script's private `umask` (other containers keep reading shared
   files). A relative `restore <file>` is read from where you stand.

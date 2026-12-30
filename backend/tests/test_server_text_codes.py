@@ -95,6 +95,13 @@ def test_every_code_has_catalog_words(locale: str) -> None:
     assert sorted(backend_codes() - set(words)) == []
 
 
+@pytest.mark.parametrize("locale", ["en", "de"])
+def test_backend_and_catalog_codes_match(locale: str) -> None:
+    catalog = json.loads((MESSAGES / f"{locale}.json").read_text(encoding="utf-8"))
+    words = catalog.get("serverText", {})
+    assert sorted(backend_codes()) == sorted(words)
+
+
 def test_payload_shape() -> None:
     assert i18n_payload("x", {"a": 1}) == {"code": "x", "params": {"a": 1}}
     assert i18n_payload("x") == {"code": "x", "params": {}}

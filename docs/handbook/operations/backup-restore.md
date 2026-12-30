@@ -158,7 +158,10 @@ make backup-schedule                    # → ./scripts/schedule-backup.sh
 
 The log is `backup.log` in the backup folder. A scheduled run has no
 terminal, so it cannot ask for a passphrase: set `MC_BACKUP_PASSPHRASE_FILE`
-in `.env` if the schedule should include `.env`.
+in `.env` if the schedule should include `.env`. A failed run also writes its
+outcome and a short reason code to `~/.mc/backup-status`; the watchdog reports
+each failed attempt once through the existing alert channel, and says
+nothing when that file is missing or damaged.
 
 ```bash
 launchctl list | grep com.mc.backup                # macOS
