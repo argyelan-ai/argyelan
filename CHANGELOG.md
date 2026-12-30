@@ -97,7 +97,13 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   `~/.mc` archive is reported instead of silently skipped, half-written files
   never look like finished backups, and a backup refuses to start when the
   disk cannot hold another one and still keep `MC_BACKUP_MIN_FREE_MB`
-  (default 5120) free — also on the very first run.
+  (default 5120) free — also on the very first run. The check remembers the
+  last complete database and data archive sizes in `~/.mc/backup-status`, so
+  a moved-away data archive still counts; the refusal names free, needed,
+  reserved and missing MB. If you raised `MC_BACKUP_MIN_FREE_MB` because the
+  archive was missing, lower it again or the backup will keep refusing. When
+  `~/.mc` becomes much smaller, delete `~/.mc/backup-status` so the next
+  backup can remember the new size.
 - Fix: `restore` puts `~/.mc` back with the file modes from the archive, not
   with the script's private `umask` (other containers keep reading shared
   files). A relative `restore <file>` is read from where you stand.
