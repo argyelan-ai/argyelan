@@ -13,7 +13,7 @@ import { FakeServer, answer, said, state, turn } from "@/lib/chatCore/__tests__/
 import { cleanState } from "@/lib/chatCore/clean";
 import { chooseProject, projectChoice, type Project } from "@/lib/chatCore/project";
 import type { Transport } from "@/lib/chatCore/transport";
-import type { ChatProject } from "@/lib/chatCore/types";
+import type { ChatPlace, ChatProject } from "@/lib/chatCore/types";
 
 let server: FakeServer;
 let transport: Transport;
@@ -26,7 +26,8 @@ const PROJECTS: Project[] = [
   { id: "p1", name: "website", public: false, main: "main", branches: [{ name: "redesign", at: "2026-12-12T09:00:00Z" }, { name: "main", at: "2026-07-03T09:00:00Z" }] },
   { id: "p2", name: "newsletter", public: false, main: "main", branches: [{ name: "main", at: "2026-12-20T09:00:00Z" }] },
 ];
-const own = (more: Partial<ChatProject> = {}): ChatProject => ({ name: "website", public: false, branch: "main", main: "main", at: "2026-07-03T09:00:00Z", copy: "ready", why: null, tooBig: null, ...more });
+const own = (more: Partial<ChatProject> = {}): ChatProject => ({ name: "website", public: false, branch: "main", main: "main", at: "2026-07-03T09:00:00Z", copy: "ready", waits: null, why: null, tooBig: null, ...more });
+const placeOf = (more: Partial<ChatPlace> = {}): ChatPlace => ({ state: "on", waiting: 0, full: null, working: null, disk: null, github: false, renewedAt: null, installing: null, ...more });
 
 let seen: { path: string; method: string; body: string | null }[];
 let list: () => { status: number; body: unknown };
@@ -243,6 +244,97 @@ describe("the copy", () => {
     expect(region("project-note")).toHaveTextContent("Getting a copy of website …");
   });
 
+  it.each([
+    ["disk", "Not enough disk space on the computer Argyelan runs on. The copy comes as soon as there is room."],
+    ["disk_unknown", "The free disk space cannot be read, so the copy waits."],
+  ] as const)("while the copy waits for disk (%s): says why, no fetching text, no spinner, warn colour", async (waits, text) => {
+    server.state = state(1, { project: own({ copy: "fetching", at: null, waits }) });
+    await show();
+    const note = region("project-note")!;
+    expect(note).toHaveTextContent(text);
+    expect(note).not.toHaveTextContent("Getting a copy");
+    expect(note.querySelector(".ui-spin")).toBeNull();
+    expect(note.className).toContain("text-ui-warn");
+  });
+
+  it("does not say the place disk line again while the project waits for the same reason", async () => {
+    server.state = state(1, { place: placeOf({ state: "off", waiting: 1, full: false, working: 1, disk: "low" }), project: own({ copy: "fetching", at: null, waits: "disk" }) });
+    await show();
+    expect(region("project-note")).toHaveTextContent("Not enough disk space on the computer Argyelan runs on. The copy comes as soon as there is room.");
+    expect(region("place")).toBeNull();
+    act(() => server.say(state(2, { place: placeOf({ state: "off", waiting: 1, full: false, working: 1, disk: "unknown" }), project: own({ copy: "fetching", at: null, waits: "disk_unknown" }) })));
+    await settle();
+    expect(region("project-note")).toHaveTextContent("The free disk space cannot be read, so the copy waits.");
+    expect(region("place")).toBeNull();
+    act(() => server.say(state(3, { place: placeOf({ state: "off", waiting: 1, full: false, working: 1, disk: "low" }), project: own({ copy: "fetching", at: null, waits: "disk_unknown" }) })));
+    await settle();
+    expect(region("place")).toHaveTextContent(en.conversation.place.disk);
+    expect(region("project-note")).toHaveTextContent("The free disk space cannot be read, so the copy waits.");
+  });
+
+  it.each([6, 1000])("further into a chat the reason stands by the message field, where it is read (page of %i)", async (pageSize) => {
+    server.pageSize = pageSize;
+    for (let i = 0; i < 20; i++) {
+      server.write(`m${i}`, said(`Question ${i}`, `m${i}`), { turn: `t${i}` });
+      server.write(`turn${i}`, turn("ended"), { turn: `t${i}` });
+      server.write(`a${i}`, answer(`Answer ${i}`), { turn: `t${i}` });
+    }
+    server.state = state(1, { place: placeOf({ state: "off", waiting: 1, disk: "low" }), project: own({ copy: "fetching", at: null, waits: "disk" }), queue: [waiting] });
+    await show();
+    expect(region("place")).toHaveTextContent(en.conversation.place.disk);
+  });
+
+  it("the reason goes when there is room again: fetching, then ready", async () => {
+    server.state = state(1, { project: own({ copy: "fetching", at: null, waits: "disk" }), queue: [waiting] });
+    await show();
+    expect(region("project-note")).toHaveTextContent(w.waitsDisk);
+    act(() => server.say(state(2, { project: own({ copy: "fetching", at: null }), queue: [waiting] })));
+    await settle();
+    expect(region("project-note")).toHaveTextContent("Getting a copy of website …");
+    expect(region("project-note")).not.toHaveTextContent(w.waitsDisk);
+    act(() => server.say(state(3, { project: own(), queue: [waiting] })));
+    await settle();
+    expect(region("project-note")).toHaveAttribute("data-copy", "ready");
+    expect(region("project-note")).not.toHaveTextContent(w.waitsDisk);
+  });
+
+  it("what else the computer has to say is said, also while the project waits", async () => {
+    server.state = state(1, { place: placeOf({ state: "failed", waiting: 1 }), project: own({ copy: "fetching", at: null, waits: "disk" }) });
+    await show();
+    expect(region("place")).toHaveTextContent(en.conversation.place.failedKept);
+  });
+
+  it("one message lost and another still waiting: it can still be stopped", async () => {
+    server.state = state(1, {
+      working: "unknown", canStop: "unknown", turn: { status: "unknown" },
+      project: own({ copy: "fetching", at: null, waits: "disk" }),
+      queue: [{ ...waiting, state: "lost", reason: "cancelled" }, { ...waiting, messageId: "22222222-2222-4222-8222-222222222222", text: "And this" }],
+    });
+    await show();
+    expect(screen.getByRole("button", { name: en.conversation.composer.stop })).toBeInTheDocument();
+  });
+
+  it("after stopping the only waiting message, nothing claims it was heard and nothing keeps stopping", async () => {
+    const cancel = vi.fn(async () => ({ withdrawn: [], kept: [] }));
+    transport = server.transport({ cancel });
+    server.state = state(1, {
+      working: "unknown", canStop: "unknown", turn: { status: "unknown" },
+      project: own({ copy: "fetching", at: null, waits: "disk" }), queue: [waiting],
+    });
+    await show();
+    await press(en.conversation.composer.stop);
+    expect(cancel).toHaveBeenCalled();
+    act(() => server.say(state(2, {
+      working: "unknown", canStop: "unknown", turn: { status: "unknown" },
+      project: own({ copy: "fetching", at: null, waits: "disk" }),
+      queue: [{ ...waiting, state: "lost", reason: "cancelled" }],
+    })));
+    await settle();
+    expect(document.body).not.toHaveTextContent(en.conversation.composer.unheard);
+    expect(document.querySelector("[data-composer] .ui-spin")).toBeNull();
+    expect(screen.getByRole("button", { name: en.conversation.composer.send })).toBeInTheDocument();
+  });
+
   it("once the copy is there the line says so and what waited is no longer 'waiting'", async () => {
     server.state = state(1, { project: own({ copy: "fetching" }), queue: [waiting] });
     await show();
@@ -387,6 +479,8 @@ describe("words", () => {
       expect(holes(german.get(key)!), key).toEqual(holes(text));
     }
     expect(de.conversation.message.forProject).toBeTruthy();
+    expect(de.conversation.project.waitsDisk).toBe("Zu wenig Platz auf dem Rechner, auf dem Argyelan läuft. Die Kopie kommt, sobald wieder Platz ist."); // lang-de-ok: exact German wording
+    expect(de.conversation.project.waitsDiskUnknown).toBe("Der freie Platz lässt sich nicht lesen, darum wartet die Kopie."); // lang-de-ok: exact German wording
   });
 });
 
@@ -399,6 +493,15 @@ describe("what the state document says", () => {
     expect(doc({ name: "w", branch: "main", copy: "somehow" })?.project).toBeNull();
     expect(doc({ name: "", branch: "main", copy: "ready" })?.project).toBeNull();
     expect(doc({ name: "w", copy: "ready" })?.project).toBeNull();
+  });
+
+  it("reads the disk wait while fetching, and an older server without it says nothing", () => {
+    const fetching = (more: object = {}) => doc({ name: "w", branch: "main", copy: "fetching", ...more })?.project;
+    expect(fetching()?.waits).toBeNull();
+    expect(fetching({ waits: "disk" })?.waits).toBe("disk");
+    expect(fetching({ waits: "disk_unknown" })?.waits).toBe("disk_unknown");
+    expect(fetching({ waits: "elsewhere" })?.waits).toBeNull();
+    expect(doc({ name: "w", branch: "main", copy: "ready", waits: "disk" })?.project?.waits).toBeNull();
   });
 
   it("reads why there is no copy, and the limit it went over; only without a copy", () => {

@@ -6770,6 +6770,8 @@
       "ownBranch": "Own copy of <b>{name}</b>, branch {branch}, as of {day}.",
       "ownBranchNoDay": "Own copy of <b>{name}</b>, branch {branch}.",
       "fetching": "Getting a copy of <b>{name}</b> …",
+      "waitsDisk": "Not enough disk space on the computer Argyelan runs on. The copy comes as soon as there is room.",
+      "waitsDiskUnknown": "The free disk space cannot be read, so the copy waits.",
       "unreachable": "{name} can't be reached",
       "unreachableHint": "Without the copy, the chat doesn't begin.",
       "stillNot": "Still not.",

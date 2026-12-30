@@ -6770,6 +6770,8 @@
       "ownBranch": "Eigene Kopie von <b>{name}</b>, Zweig {branch}, Stand {day}.",
       "ownBranchNoDay": "Eigene Kopie von <b>{name}</b>, Zweig {branch}.",
       "fetching": "Kopie von <b>{name}</b> wird geholt …",
+      "waitsDisk": "Zu wenig Platz auf dem Rechner, auf dem Argyelan läuft. Die Kopie kommt, sobald wieder Platz ist.",
+      "waitsDiskUnknown": "Der freie Platz lässt sich nicht lesen, darum wartet die Kopie.",
       "unreachable": "{name} ist nicht erreichbar",
       "unreachableHint": "Ohne Kopie beginnt der Chat nicht.",
       "stillNot": "Hat wieder nicht geklappt.",

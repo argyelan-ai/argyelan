@@ -47,6 +47,13 @@ export function ProjectNote({ chatId, project, waiting, mayWrite }: { chatId: st
   const named = branch !== project.main;
   const at = day(project.at);
   const values = { name, branch, day: at ?? "", b: Name };
+  if (copy === "fetching" && project.waits) {
+    return (
+      <div role="status" data-region="project-note" data-copy={copy} className={cn("flex items-start gap-2 text-sm text-ui-warn", !waiting && "justify-center")}>
+        <p className="min-w-0 wrap-anywhere">{t(project.waits === "disk" ? "waitsDisk" : "waitsDiskUnknown")}</p>
+      </div>
+    );
+  }
   if (copy === "unreachable") {
     const why = project.why;
     const tooBig = why === "project_too_big";

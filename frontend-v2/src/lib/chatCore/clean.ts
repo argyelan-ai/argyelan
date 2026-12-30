@@ -174,6 +174,7 @@ const place = (v: unknown): ChatPlace | null => {
 };
 
 const COPY = ["fetching", "ready", "unreachable"] as const satisfies readonly ChatProject["copy"][];
+const WAITS = ["disk", "disk_unknown"] as const satisfies readonly Exclude<ChatProject["waits"], null>[];
 
 const project = (v: unknown): ChatProject | null => {
   if (!isObject(v) || !str(v.name) || !str(v.branch)) return null;
@@ -187,6 +188,7 @@ const project = (v: unknown): ChatProject | null => {
     main: str(v.main),
     at: str(v.at),
     copy,
+    waits: copy === "fetching" ? (WAITS.find((w) => w === v.waits) ?? null) : null,
     why: copy === "unreachable" ? str(v.why) : null,
     tooBig: copy === "unreachable" && isObject(v.tooBig) && str(v.tooBig.what) && typeof v.tooBig.most === "number" ? { what: v.tooBig.what as string, most: v.tooBig.most } : null,
   };
