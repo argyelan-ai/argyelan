@@ -269,6 +269,9 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     }
   }
 
+  // The server knows the two ways back only when it says `interrupted`, true or
+  // false. Without that, one button, as before: no promise it would not keep.
+  const choosing = showDone && state?.interrupted !== undefined;
   const dropNote = () => {
     refocusNote.current = true;
     setNote(null);
@@ -280,10 +283,10 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   };
   // Cut off in its work, the agent goes on anyway, and words for it start it
   // too: only otherwise is there something to choose.
-  const mayStay = showDone && !state?.interrupted && note === null;
+  const mayStay = choosing && !state?.interrupted && note === null;
   const back = (resume: boolean) => (
     <Button key={resume ? "resume" : "stay"} variant={resume ? "primary" : "outline"} size="sm" disabled={asking === "done" || connection !== "open"} onClick={() => giveBack(resume)}>
-      {asking === "done" && resuming === resume ? t("givingBack") : t(resume ? "done" : "onlyBack")}
+      {asking === "done" && resuming === resume ? t("givingBack") : t(resume ? "resume" : "onlyBack")}
     </Button>
   );
   const takeoverButtons = () => (
@@ -295,11 +298,16 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       ) : null}
       {/* The main one keeps its place when the other goes: at the right edge beside the chat, at the left on the phone. */}
       {mayStay && panel ? back(false) : null}
-      {showDone ? back(true) : null}
+      {choosing ? back(true) : null}
+      {showDone && !choosing && send ? (
+        <Button variant="primary" size="sm" disabled={asking === "done" || connection !== "open"} onClick={() => send.done()}>
+          {asking === "done" ? t("givingBack") : t("done")}
+        </Button>
+      ) : null}
       {mayStay && !panel ? back(false) : null}
       {showKeyboard ? (
-        <Button variant="outline" size="icon-sm" aria-label={t("keyboard")} title={t("keyboard")} aria-expanded={keyboardOpen} onClick={() => setKeyboardOpen((open) => !open)}>
-          <IconKeyboard aria-hidden stroke={STROKE} />
+        <Button variant="outline" size={choosing ? "icon-sm" : "sm"} aria-label={choosing ? t("keyboard") : undefined} title={choosing ? t("keyboard") : undefined} aria-expanded={keyboardOpen} onClick={() => setKeyboardOpen((open) => !open)}>
+          {choosing ? <IconKeyboard aria-hidden stroke={STROKE} /> : t("keyboard")}
         </Button>
       ) : null}
     </>
@@ -351,7 +359,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
               <p role="status" className="text-center text-ui-foreground">{status}</p>
             ) : null}
             {inControl ? <p className="text-center text-xs text-ui-muted-foreground">{t("passwordHint")}</p> : null}
-            {showTake || showDone ? <div className="flex flex-wrap items-center justify-center gap-2">{takeoverButtons()}</div> : null}
+            {showTake || showDone ? <div className={cn("flex items-center justify-center gap-2", choosing && "flex-wrap")}>{takeoverButtons()}</div> : null}
           </div>
         </div>,
         document.body,
@@ -402,7 +410,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
         <p className={cn("pb-2 text-xs text-ui-muted-foreground", side)}>{t("passwordHint")}</p>
       ) : null}
       {/* Giving back says nothing in the chat; words for the agent are a choice. */}
-      {inControl && send && !fullscreen && note === null ? (
+      {choosing && !fullscreen && note === null ? (
         <div className={cn("-mt-1 pb-2", side)}>
           <LineButton ref={(button: HTMLElement | null) => {
             // The field that was just closed held the focus.
@@ -414,7 +422,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
           </LineButton>
         </div>
       ) : null}
-      {inControl && send && !fullscreen && note !== null ? (
+      {choosing && !fullscreen && note !== null ? (
         <form className={cn("flex items-center gap-1 pb-2", side)} onSubmit={(e) => {
           e.preventDefault();
           giveBack(true);
@@ -461,13 +469,13 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     <div className="flex w-full flex-col">
       {state?.page ? <AddressLine url={state.page.url} label={t("addressLocked")} notSecure={t("notSecure")} side={side} dimmed={dimmed} /> : null}
       {pictureBox}
-      <div className={cn("flex flex-wrap items-center gap-2 py-2", side, actions && inControl && "gap-x-1")}>
+      <div className={cn("flex flex-wrap items-center gap-2 py-2", side, actions && choosing && "gap-x-1")}>
         {statusLine}
-        {fullscreen || (actions && inControl) ? null : takeoverButtons()}
+        {fullscreen || (actions && choosing) ? null : takeoverButtons()}
         {ownFullscreenButton}
         {actions}
-        {/* In control on the phone: a row of their own, the two ways back do not fit beside the rest. */}
-        {!fullscreen && actions && inControl ? <div className="flex basis-full items-center gap-2">{takeoverButtons()}</div> : null}
+        {/* On the phone the two ways back do not fit beside the rest: a row of their own. */}
+        {!fullscreen && actions && choosing ? <div className="flex basis-full items-center gap-2">{takeoverButtons()}</div> : null}
       </div>
       {below}
       {overlay}

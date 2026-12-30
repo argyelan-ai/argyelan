@@ -16,7 +16,9 @@ export interface ScreenState {
   page: ScreenPage | null;
   control: ScreenControl;
   /** Taking over cut the agent off in the middle of its work: it goes on by
-   *  itself when the browser comes back. Missing = not known, so the person is asked. */
+   *  itself when the browser comes back. Whether the field is there is the
+   *  sign: a server that sends it knows the two ways back (`GiveBack`); one
+   *  that does not sends the person's message as it always did. */
   interrupted?: boolean;
 }
 
@@ -62,26 +64,23 @@ const REFUSED_REASONS: readonly ScreenRefusedReason[] = [
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) => {
-  const own = Object.keys(value);
-  return own.length === keys.length && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
-};
-
 const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isOptionalSize = (value: unknown): value is number | null =>
   value === null || (isFiniteNumber(value) && value > 0);
 
-const validState = ({ interrupted: cut, ...value }: Record<string, unknown>): ScreenState | null => {
-  const interrupted = cut === true ? { interrupted: true } : {};
-  if (!exactKeys(value, ["type", "screen", "reason", "width", "height", "page", "control"])) return null;
-  const { screen, reason, width, height, page, control } = value;
+// What is known is checked strictly. A field nobody knows here is left out and
+// never costs the message: the server may be newer than an open page.
+const validState = (value: Record<string, unknown>): ScreenState | null => {
+  const { screen, reason, width, height, page, control, interrupted } = value;
   if (typeof screen !== "string" || !PHASES.includes(screen as ScreenPhase)) return null;
   if (reason !== null && typeof reason !== "string") return null;
   if (!isOptionalSize(width)) return null;
   if (!isOptionalSize(height)) return null;
   if (typeof control !== "string" || !CONTROLS.includes(control as ScreenControl)) return null;
-  if (page === null) return { screen: screen as ScreenPhase, reason, width, height, page: null, control: control as ScreenControl, ...interrupted };
-  if (!isObject(page) || !exactKeys(page, ["url", "title"])) return null;
+  if (interrupted !== undefined && typeof interrupted !== "boolean") return null;
+  const known = interrupted === undefined ? {} : { interrupted };
+  if (page === null) return { screen: screen as ScreenPhase, reason, width, height, page: null, control: control as ScreenControl, ...known };
+  if (!isObject(page)) return null;
   if (typeof page.url !== "string" || typeof page.title !== "string") return null;
   return {
     screen: screen as ScreenPhase,
@@ -90,12 +89,11 @@ const validState = ({ interrupted: cut, ...value }: Record<string, unknown>): Sc
     height,
     page: { url: page.url, title: page.title },
     control: control as ScreenControl,
-    ...interrupted,
+    ...known,
   };
 };
 
 const validPointer = (value: Record<string, unknown>): ScreenPointer | null => {
-  if (!exactKeys(value, ["type", "x", "y", "click"])) return null;
   const { x, y, click } = value;
   if (!isFiniteNumber(x) || x < 0 || x > 1) return null;
   if (!isFiniteNumber(y) || y < 0 || y > 1) return null;
@@ -104,7 +102,6 @@ const validPointer = (value: Record<string, unknown>): ScreenPointer | null => {
 };
 
 const validRefused = (value: Record<string, unknown>): ScreenRefused | null => {
-  if (!exactKeys(value, ["type", "op", "reason"])) return null;
   const { op, reason } = value;
   if (typeof op !== "string" || !REFUSED_OPS.includes(op as ScreenRefusedOp)) return null;
   if (typeof reason !== "string") return null;

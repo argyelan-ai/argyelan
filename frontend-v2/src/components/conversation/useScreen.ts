@@ -17,14 +17,16 @@ export type ScreenConnection = "connecting" | "open" | "lost" | "closed";
 export type ScreenAsking = "take" | "done" | null;
 
 export interface GiveBack {
+  /** The agent goes on; otherwise it stays where it is. */
   resume: boolean;
+  /** Words for the agent: the person's own message. */
   note?: string;
 }
 
 export interface ScreenSend {
   take: () => void;
-  /** Gives the browser back. `resume`: the agent goes on; without it, it stays where it is. `note`: words for it. */
-  done: (how: GiveBack) => void;
+  /** Gives the browser back. `how` only to a server that knows it (`ScreenState.interrupted` is there). */
+  done: (how?: GiveBack) => void;
   input: (message: ScreenInputMessage) => void;
 }
 
@@ -201,14 +203,14 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
   );
 
   const request = useCallback(
-    (...[kind, how]: ["take"] | ["done", GiveBack]) => {
+    (...[kind, how]: ["take"] | ["done", GiveBack?]) => {
       if (askingRef.current !== null) return;
       if (!socketOpen()) return;
       if (kind === "done") {
         flushMove();
         flushWheel();
       }
-      const payload = kind === "take" ? { type: kind, lang } : { type: kind, resume: how.resume, ...(how.note ? { note: how.note } : {}) };
+      const payload = kind === "take" ? { type: kind, lang } : { type: kind, ...(how && { resume: how.resume, ...(how.note ? { note: how.note } : {}) }) };
       if (!sendJson(payload)) return;
       askingRef.current = kind;
       setAsking(kind);
@@ -228,7 +230,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
   }, [asking]);
 
   const take = useCallback(() => request("take"), [request]);
-  const done = useCallback((how: GiveBack) => request("done", how), [request]);
+  const done = useCallback((how?: GiveBack) => request("done", how), [request]);
   const send = useMemo<ScreenSend>(() => ({ take, done, input }), [take, done, input]);
 
   useEffect(() => {
@@ -372,7 +374,7 @@ export function useScreen(chatId: string, active: boolean): ScreenHook {
             height: message.height,
             page: message.page,
             control: message.control,
-            ...(message.interrupted ? { interrupted: true } : {}),
+            ...(message.interrupted === undefined ? {} : { interrupted: message.interrupted }),
           };
           stateRef.current = nextState;
           setState(nextState);

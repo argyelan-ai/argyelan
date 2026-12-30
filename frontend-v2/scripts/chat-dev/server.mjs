@@ -415,7 +415,7 @@ async function next(chat) {
   sent.state = "handed_over";
   chat.received.push(messageId);
   const word = Object.keys(PLAY).find((w) => sent.text.toLowerCase().includes(w));
-  await runTurn(chat, messageId, word && !(sent.attempt > 1 && word === "fail") ? PLAY[word] : shortTurn);
+  await runTurn(chat, messageId, word && !(sent.attempt > 1 && word === "fail") ? PLAY[word] : (chat.turnScript ?? shortTurn));
 }
 
 // ── chats to look at ──────────────────────────────────────────────────────
@@ -774,7 +774,14 @@ function returned(id, end, en) {
   const say2 = (de, english) => (en ? english : de);
   const c = add(id, say2("Rechnung", "Invoice")); // lang-de-ok
   c.setState({ place: { ...PLACE } });
-  Object.assign(c, { english: en, placeFiles: {}, page: { url: "https://example.org/login", title: "Example" } });
+  Object.assign(c, {
+    placeFiles: {},
+    page: { url: "https://example.org/login", title: "Example" },
+    turnScript: async (a) => {
+      await a.step("fetch", "fetch: example.org/invoices", 1500);
+      await a.grow(say2("Die Rechnung liegt unter Dateien: rechnung-dezember.pdf.", "The invoice is in Files: invoice-december.pdf.")); // lang-de-ok
+    },
+  });
   const start = Date.now() - 600_000;
   const at = (secs, turn) => ({ ts: stamp(start + secs * 1000), turn });
   const begun = (msg, trigger = "message") => ({ kind: "turn", status: "ended", trigger, message: msg, reason: "completed" });
@@ -1044,7 +1051,13 @@ const screenModes = new Map();
 const screenSockets = new Map();
 /** Who has control of a chat's screen, what came in since, and what the next take or done answers. */
 const screenHands = new Map();
-const hand = (chat) => screenHands.get(chat) ?? screenHands.set(chat, { control: "agent", inputs: [], refuse: null }).get(chat);
+const hand = (chat) => screenHands.get(chat) ?? screenHands.set(chat, { control: "agent", inputs: [], dones: [], refuse: null }).get(chat);
+/** Knows the two ways to give the browser back (`__dev/handback`): says `interrupted` in every state. */
+let knowsHandBack = process.argv.includes("--handback");
+const handState = (chat) => {
+  const h = hand(chat);
+  return { control: h.control, ...(knowsHandBack ? { interrupted: h.control === "you" && !!h.interrupted } : {}) };
+};
 const tickets = new Map();
 let screenPointerTick = 0;
 
@@ -1171,21 +1184,21 @@ function screenSeen(conn, n) {
   conn.frameTimer.unref?.();
 }
 
-/** What the backend is to do (the draft's answer, not a rule of its own): no
- *  message in the person's name, one quiet line. The agent goes on when the
- *  person said so (`resume`) or was cut off in its work (`interrupted`). Words
- *  the person adds are their own message, and go in like any other. */
-function giveBack(chatId, h, resume, note) {
+/** Giving back, at a server that knows the two ways (`interrupted` in the
+ *  state): no message in the person's name, one quiet line. The agent goes on
+ *  when the person said so (`resume`) or was cut off in its work. Words the
+ *  person adds are their own message. At a server that does not (`handback`
+ *  off, the default): the person's message, whatever else was sent. */
+function giveBack(chatId, h, message) {
   const c = chats.get(chatId);
   if (!c) return;
-  const resumed = resume || !!h.interrupted || !!note;
-  c.put(`returned:${randomUUID().slice(0, 8)}`, { kind: "notice", code: "browser_returned", text: "", data: { from: h.since ?? stamp(), to: stamp(), resumed, why: "done" } }, { turn: null });
+  if (!knowsHandBack) return void take(c, { messageId: randomUUID(), text: h.lang === "de" ? "Ich bin fertig im Browser." : "I'm done in the browser.", attachments: [] }); // lang-de-ok: what the backend says
+  const note = typeof message.note === "string" ? message.note.trim().slice(0, 2000) : "";
+  const resumed = message.resume === true || !!h.interrupted || !!note;
+  c.put(`returned:${randomUUID()}`, { kind: "notice", code: "browser_returned", text: "", data: { from: h.since ?? stamp(), to: stamp(), resumed, why: "done" } }, { turn: null });
   Object.assign(h, { interrupted: false, since: null });
-  if (note) take(c, { messageId: `note-${randomUUID().slice(0, 8)}`, text: note, attachments: [] });
-  else if (resumed && !c.turn) void runTurn(c, null, async (a) => {
-    await a.step("fetch", "fetch: example.org/invoices", 1500);
-    await a.grow(c.english === false ? "Die Rechnung liegt unter Dateien: rechnung-dezember.pdf." : "The invoice is in Files: invoice-december.pdf."); // lang-de-ok: German sample chat
-  });
+  if (note) take(c, { messageId: randomUUID(), text: note, attachments: [] });
+  else if (resumed && !c.turn) void runTurn(c, null, c.turnScript ?? shortTurn);
 }
 
 /** One message of a person: take, done, or input while they are in control. */
@@ -1194,8 +1207,9 @@ function screenHand(conn, message) {
   const tell = (value) => screenSend(conn, 0x1, Buffer.from(JSON.stringify(value), "utf8"));
   if (message.type === "take" || message.type === "done") {
     if (h.refuse) return tell({ type: "refused", op: message.type, reason: h.refuse });
-    if (message.type === "done" && h.control === "you") giveBack(conn.chatId, h, message.resume === true, typeof message.note === "string" ? message.note.trim().slice(0, 2000) : "");
-    if (message.type === "take") h.since = stamp();
+    if (message.type === "done") h.dones.push(message);
+    if (message.type === "done" && h.control === "you") giveBack(conn.chatId, h, message);
+    if (message.type === "take") Object.assign(h, { since: stamp(), lang: message.lang });
     h.control = message.type === "take" ? "you" : "agent";
     if (message.type === "take" && conn.mode !== "live") screenModes.set(conn.chatId, "live");
     // A moment, as the real one waits for the browser.
@@ -1218,7 +1232,7 @@ function applyScreenMode(conn, mode) {
   if (mode === "drop") return closeScreen(conn, 1011);
   if (mode === "live") {
     conn.n = 0;
-    screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...SCREEN_LIVE, page: chats.get(conn.chatId)?.page ?? SCREEN_LIVE.page, control: hand(conn.chatId).control, ...(hand(conn.chatId).control === "you" && hand(conn.chatId).interrupted ? { interrupted: true } : {}) }), "utf8"));
+    screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...SCREEN_LIVE, page: chats.get(conn.chatId)?.page ?? SCREEN_LIVE.page, ...handState(conn.chatId) }), "utf8"));
     if (hand(conn.chatId).control === "agent") {
       sendScreenPointer(conn);
       conn.pointerTimer = setInterval(() => sendScreenPointer(conn), 250);
@@ -1227,7 +1241,7 @@ function applyScreenMode(conn, mode) {
     sendScreenPicture(conn);
     return;
   }
-  screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...screenState(mode), control: hand(conn.chatId).control }), "utf8"));
+  screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...screenState(mode), ...handState(conn.chatId) }), "utf8"));
 }
 
 function screenSocketData(conn, chunk) {
@@ -1355,6 +1369,12 @@ const dev = {
     if (set) for (const conn of [...set]) applyScreenMode(conn, mode);
     return { chat, mode };
   },
+  /** Which server this is: with (`on`) or without the two ways to give the browser back. Stays over a reset. */
+  handback: ({ on = true }) => {
+    knowsHandBack = !!on;
+    for (const [chat, set] of screenSockets) for (const conn of [...set]) applyScreenMode(conn, screenModes.get(chat) ?? "live");
+    return { on: knowsHandBack };
+  },
   /** Who has control (`control`), what the next take or done is refused with (`refuse`); gives back what a person sent. */
   hand: ({ chat, control, refuse, interrupted }) => {
     const h = hand(chat);
@@ -1366,7 +1386,7 @@ const dev = {
       h.control = control;
       for (const conn of [...(screenSockets.get(chat) ?? [])]) applyScreenMode(conn, screenModes.get(chat) ?? "live");
     }
-    return { control: h.control, inputs: h.inputs };
+    return { control: h.control, inputs: h.inputs, dones: h.dones };
   },
   /** Gives a chat a computer of its own, or changes it; `place: null` takes it away. `files: {}` empties its folder. */
   place: ({ chat, place: change = {}, files, truncated }) => {

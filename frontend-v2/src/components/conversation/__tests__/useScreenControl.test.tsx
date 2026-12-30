@@ -148,7 +148,7 @@ describe("useScreen control", () => {
     expect(result.current.asking).toBe("take");
 
     act(() => result.current.send.take());
-    act(() => result.current.send.done({ resume: true }));
+    act(() => result.current.send.done());
     expect(sentOf(ws)).toEqual([{ type: "take", lang: "en" }]);
 
     await giveControl(ws, "you");
@@ -167,20 +167,37 @@ describe("useScreen control", () => {
     expect(sentOf(ws)).toEqual([{ type: "take", lang: "de" }]);
   });
 
+  it("a server that says `interrupted` hears how the browser comes back; one that does not hears `done` alone", async () => {
+    const { result, ws } = await start();
+    const say = (extra: Record<string, unknown>) => act(async () => ws.onmessage?.(new MessageEvent("message", { data: stateMessage("you", extra) })));
+    await say({ interrupted: false });
+    expect(result.current.state?.interrupted).toBe(false);
+    await say({ interrupted: true });
+    expect(result.current.state?.interrupted).toBe(true);
+    act(() => result.current.send.done({ resume: false }));
+    await giveControl(ws, "agent");
+    // The next state without the field: an older server again, nothing is kept.
+    expect(result.current.state).not.toHaveProperty("interrupted");
+    act(() => result.current.send.done({ resume: true, note: "Take December." }));
+    await giveControl(ws, "you");
+    act(() => result.current.send.done());
+    expect(sentOf(ws)).toEqual([{ type: "done", resume: false }, { type: "done", resume: true, note: "Take December." }, { type: "done" }]);
+  });
+
   it("sends done once until answered", async () => {
     const { result, ws } = await start();
     await giveControl(ws, "you");
 
-    act(() => result.current.send.done({ resume: true }));
-    act(() => result.current.send.done({ resume: true }));
-    expect(sentOf(ws)).toEqual([{ type: "done", resume: true }]);
+    act(() => result.current.send.done());
+    act(() => result.current.send.done());
+    expect(sentOf(ws)).toEqual([{ type: "done" }]);
     expect(result.current.asking).toBe("done");
 
     await giveControl(ws, "agent");
     expect(result.current.asking).toBeNull();
 
-    act(() => result.current.send.done({ resume: true }));
-    expect(sentOf(ws)).toEqual([{ type: "done", resume: true }, { type: "done", resume: true }]);
+    act(() => result.current.send.done());
+    expect(sentOf(ws)).toEqual([{ type: "done" }, { type: "done" }]);
   });
 
   it("stores a refusal, clears asking, and clears refused on the next take/done", async () => {
@@ -213,7 +230,7 @@ describe("useScreen control", () => {
     });
     expect(result.current.refused).toEqual({ op: "input", reason: "too_fast" });
     await giveControl(ws, "you");
-    act(() => result.current.send.done({ resume: true }));
+    act(() => result.current.send.done());
     expect(result.current.refused).toBeNull();
   });
 
@@ -242,7 +259,7 @@ describe("useScreen control", () => {
   it("clears asking and refused when the line drops", async () => {
     const first = await start();
     await giveControl(first.ws, "you");
-    act(() => first.result.current.send.done({ resume: true }));
+    act(() => first.result.current.send.done());
     expect(first.result.current.asking).toBe("done");
     await act(async () => first.ws.drop());
     expect(first.result.current.asking).toBeNull();
@@ -330,7 +347,7 @@ describe("useScreen control", () => {
   it("a refused input does not end the wait for an answer to done", async () => {
     const { result, ws } = await start();
     await giveControl(ws, "you");
-    act(() => result.current.send.done({ resume: true }));
+    act(() => result.current.send.done());
     await act(async () => ws.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "refused", op: "input", reason: "too_fast" }) })));
     expect(result.current.asking).toBe("done");
   });
@@ -340,12 +357,12 @@ describe("useScreen control", () => {
     await giveControl(ws, "you");
 
     act(() => result.current.send.input({ type: "text", text: "first" }));
-    act(() => result.current.send.done({ resume: true }));
+    act(() => result.current.send.done());
     act(() => result.current.send.input({ type: "text", text: "second" }));
     act(() => result.current.send.input(move(0.4, 0.4)));
     expect(sentOf(ws)).toEqual([
       { type: "text", text: "first" },
-      { type: "done", resume: true },
+      { type: "done" },
     ]);
 
     const other = await start();

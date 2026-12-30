@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenState } from "@/lib/chatCore/screen";
 import type { ScreenHook } from "../useScreen";
@@ -71,7 +71,7 @@ const WORDS = {
     take: "Take over",
     taking: "Taking over …",
     you: "You are in control. The agent waits.",
-    done: "Done, keep going",
+    done: "I'm done",
     givingBack: "Giving back …",
     keyboard: "Keyboard",
     passwordHint: "Don't type passwords here yet. Scripts of the page could read them.",
@@ -90,7 +90,7 @@ const WORDS = {
     take: "Übernehmen", // lang-de-ok
     taking: "Übernehme …", // lang-de-ok
     you: "Du steuerst. Der Agent wartet.", // lang-de-ok
-    done: "Fertig, mach weiter", // lang-de-ok
+    done: "Ich bin fertig", // lang-de-ok
     givingBack: "Gebe zurück …", // lang-de-ok
     keyboard: "Tastatur", // lang-de-ok
     passwordHint: "Tippe hier noch keine Passwörter. Skripte der Seite könnten mitlesen.", // lang-de-ok
@@ -158,7 +158,6 @@ describe("ScreenTakeOver states", () => {
       expect(done).toBeEnabled();
       fireEvent.click(done);
       expect(hook.send.done).toHaveBeenCalledTimes(1);
-      expect(hook.send.done).toHaveBeenCalledWith({ resume: true });
       expect(screen.queryByRole("button", { name: words.keyboard })).toBeNull();
       expect(screen.getByTestId("screen-input")).toBeInTheDocument();
       cleanup();
@@ -208,13 +207,30 @@ describe("ScreenTakeOver states", () => {
 });
 
 describe("ScreenTakeOver layer and keyboard", () => {
-  it("two ways back: the agent goes on, or stays; cut off in its work it goes on anyway, so there is one", () => {
+  it.each([false, true])("a server that does not say `interrupted`: one button as before, no note, nothing it does not know (touch %s)", (touch) => {
+    setTouch(touch);
     const words = en.conversation.screen;
     const hook = setScreen({ state: { control: "you", screen: "live" } });
+    renderLive("en");
+    const names = screen.getAllByRole("button").map((b) => b.textContent);
+    expect(names).toEqual([words.done, ...(touch ? [words.keyboard] : []), words.fullscreen]);
+    fireEvent.click(screen.getByRole("button", { name: words.done }));
+    expect(hook.send.done).toHaveBeenLastCalledWith();
+    // Also in full screen.
+    fireEvent.click(screen.getByRole("button", { name: words.fullscreen }));
+    const full = within(screen.getByTestId("screen-fullscreen"));
+    expect(full.getByRole("button", { name: words.done })).toBeEnabled();
+    expect(full.queryByRole("button", { name: words.resume })).toBeNull();
+    expect(full.queryByRole("button", { name: words.onlyBack })).toBeNull();
+  });
+
+  it("two ways back: the agent goes on, or stays; cut off in its work it goes on anyway, so there is one", () => {
+    const words = en.conversation.screen;
+    const hook = setScreen({ state: { control: "you", screen: "live", interrupted: false } });
     const { unmount } = renderLive("en");
     fireEvent.click(screen.getByRole("button", { name: words.onlyBack }));
     expect(hook.send.done).toHaveBeenLastCalledWith({ resume: false });
-    fireEvent.click(screen.getByRole("button", { name: words.done }));
+    fireEvent.click(screen.getByRole("button", { name: words.resume }));
     expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true });
     // Words for the agent start it: then there is nothing to choose.
     fireEvent.click(screen.getByRole("button", { name: words.addNote }));
@@ -229,38 +245,38 @@ describe("ScreenTakeOver layer and keyboard", () => {
     unmount();
     setScreen({ state: { control: "you", screen: "live", interrupted: true } });
     renderLive("en");
-    expect(screen.getByRole("button", { name: words.done })).toBeEnabled();
+    expect(screen.getByRole("button", { name: words.resume })).toBeEnabled();
     expect(screen.queryByRole("button", { name: words.onlyBack })).toBeNull();
   });
 
   it("only the way that was pressed says that it is on its way, and both are off", () => {
     const words = en.conversation.screen;
-    setScreen({ state: { control: "you", screen: "live" } });
+    setScreen({ state: { control: "you", screen: "live", interrupted: false } });
     const { rerender } = renderLive("en");
     fireEvent.click(screen.getByRole("button", { name: words.onlyBack }));
-    setScreen({ state: { control: "you", screen: "live" }, asking: "done" });
+    setScreen({ state: { control: "you", screen: "live", interrupted: false }, asking: "done" });
     rerender(
       <NextIntlClientProvider locale="en" messages={en}>
         <ScreenView chatId="chat-1" active />
       </NextIntlClientProvider>,
     );
     expect(screen.getByRole("button", { name: words.givingBack })).toBeDisabled();
-    expect(screen.getByRole("button", { name: words.done })).toBeDisabled();
+    expect(screen.getByRole("button", { name: words.resume })).toBeDisabled();
   });
 
   it("giving back is quiet; a note is a choice, sent with it, and dropped with the control", () => {
     const words = en.conversation.screen;
-    const hook = setScreen({ state: { control: "you", screen: "live" } });
+    const hook = setScreen({ state: { control: "you", screen: "live", interrupted: false } });
     const { rerender } = renderLive("en");
     expect(screen.queryByRole("textbox", { name: words.note })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: words.addNote }));
     const field = screen.getByRole("textbox", { name: words.note });
     // Blank words are no note.
     fireEvent.change(field, { target: { value: "   " } });
-    fireEvent.click(screen.getByRole("button", { name: words.done }));
+    fireEvent.click(screen.getByRole("button", { name: words.resume }));
     expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true });
     fireEvent.change(field, { target: { value: "  Take December.  " } });
-    fireEvent.click(screen.getByRole("button", { name: words.done }));
+    fireEvent.click(screen.getByRole("button", { name: words.resume }));
     expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true, note: "Take December." });
     // Enter in the field gives back, too.
     fireEvent.submit(field.closest("form")!);
