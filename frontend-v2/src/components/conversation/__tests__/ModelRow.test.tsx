@@ -290,11 +290,32 @@ describe("context", () => {
   });
 
   it("while the agent works it keeps the last split and says what came since", async () => {
-    server.state = doc(1, { context: { ...known, used: 15_000, usedPct: 7.5, breakdown: split } });
+    server.state = doc(1, { working: "yes", context: { ...known, used: 15_000, usedPct: 7.5, breakdown: split } });
     const sheet = await open();
+    expect(sheet).toHaveTextContent(en.conversation.context.working.split("{time}")[1]);
+    expect(sheet).toHaveTextContent(en.conversation.context.noteSince);
     expect(sheet).toHaveTextContent(en.conversation.context.since.replace("{time}", ""));
     expect(within(sheet).getByText((t) => t.startsWith(en.conversation.context.since.split("{time}")[0])).closest("dt")!.parentElement!).toHaveTextContent("2,600");
     expect(row(sheet, en.conversation.context.used)).toHaveTextContent("15,000");
+  });
+
+  it.each(["no", "unknown"] as const)("a split older than the total, and nothing known to run (%s): it does not say that the agent works", async (working) => {
+    server.state = doc(1, { working, context: { ...known, used: 15_000, usedPct: 7.5, breakdown: split } });
+    const sheet = await open();
+    expect(sheet).toHaveTextContent(en.conversation.context.splitAt.split("{time}")[0].trim());
+    expect(sheet).not.toHaveTextContent(en.conversation.context.working.split("{time}")[1]);
+    expect(sheet).not.toHaveTextContent(en.conversation.context.noteSince);
+    expect(row(sheet, en.conversation.context.used)).toHaveTextContent("15,000");
+  });
+
+  it("two parts the page has no words for stand each under its own", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    server.state = doc(1, { context: { ...known, breakdown: { ...split, parts: [...split.parts.slice(0, 1), { id: "other", label: "Plugins", tokens: 400 }, { id: "other", label: "Hooks", tokens: 10_000 }] } } });
+    const sheet = await open();
+    expect(row(sheet, "Plugins")).toHaveTextContent("400");
+    expect(row(sheet, "Hooks")).toHaveTextContent("10,000");
+    expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
+    error.mockRestore();
   });
 
   it("a split that no longer fits is not shown", async () => {

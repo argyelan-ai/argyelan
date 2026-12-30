@@ -7357,6 +7357,7 @@
       },
       "reserve": "Reserve for summarising",
       "since": "Added since {time}",
+      "splitAt": "Split as of {time}",
       "working": "Split as of {time} · the agent is working",
       "noteParts": "In tokens, as the program counted them at {time}.",
       "noteSince": "In tokens, as the program counted them. It splits them only while it is not working."

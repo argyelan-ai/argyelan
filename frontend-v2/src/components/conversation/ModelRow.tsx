@@ -308,6 +308,8 @@ export function Context({ state, header = false }: { state: ChatStateDoc | null 
   const reserve = size != null && parts.reserve ? Math.min(parts.reserve, Math.max(size - used, 0)) : 0;
   const free = size != null ? Math.max(size - used - reserve, 0) : null;
   const counted_at = time(parts.at);
+  // A split can be older than the total while nothing runs: it was not counted anew.
+  const works = state?.working === "yes";
   const label = (p: { id: string; label?: string | null }) => (PARTS.has(p.id) ? t(`context.part.${p.id as "system"}`) : p.label || p.id);
   /** One row: a mark of its tone, its name, the number, its share of the window. */
   const Row = ({ mark, name, tokens, strong, whole }: { mark?: React.ReactNode; name: string; tokens: number; strong?: boolean; /** Its share is said above already, or is all of it. */ whole?: boolean }) => (
@@ -324,16 +326,16 @@ export function Context({ state, header = false }: { state: ChatStateDoc | null 
       <div className="flex flex-col gap-3 pb-2">
         <div className="flex flex-col gap-0.5">
           {head}
-          {since ? <p role="status" className="text-xs text-ui-muted-foreground">{t("context.working", { time: counted_at ?? "" })}</p> : null}
+          {since ? <p role="status" className="text-xs text-ui-muted-foreground">{t(works ? "context.working" : "context.splitAt", { time: counted_at ?? "" })}</p> : null}
         </div>
         {/* The whole window; a part too small to see keeps a sliver. */}
         <div role="meter" aria-label={t("context.title")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(Math.max(pct ?? 0, 0), 100)} className="flex h-2.5 gap-px overflow-hidden rounded-full bg-ui-muted">
-          {parts.parts.map((p, i) => <span key={p.id} className={cn("h-full min-w-1 shrink-0", TONES[Math.min(i, TONES.length - 1)])} style={{ width: width(p.tokens) }} />)}
+          {parts.parts.map((p, i) => <span key={`${p.id}-${i}`} className={cn("h-full min-w-1 shrink-0", TONES[Math.min(i, TONES.length - 1)])} style={{ width: width(p.tokens) }} />)}
           {since ? <span className="h-full min-w-1 shrink-0 hairline border-ui-foreground/50" style={{ width: width(since) }} /> : null}
           {reserve ? <span className="h-full min-w-1 shrink-0 bg-ui-foreground/15" style={{ width: width(reserve) }} /> : null}
         </div>
         <dl className="grid grid-cols-[1fr_auto_auto] gap-x-4 gap-y-1.5 text-sm">
-          {parts.parts.map((p, i) => <Row key={p.id} mark={swatch(TONES[Math.min(i, TONES.length - 1)])} name={label(p)} tokens={p.tokens} />)}
+          {parts.parts.map((p, i) => <Row key={`${p.id}-${i}`} mark={swatch(TONES[Math.min(i, TONES.length - 1)])} name={label(p)} tokens={p.tokens} />)}
           {since ? <Row mark={<span aria-hidden className="size-2.5 shrink-0 rounded-sm hairline border-ui-foreground/50" />} name={t("context.since", { time: counted_at ?? "" })} tokens={since} /> : null}
           <div aria-hidden className="col-span-3 my-0.5 hairline-b" />
           <Row name={t("context.used")} tokens={used} strong whole />
@@ -341,7 +343,7 @@ export function Context({ state, header = false }: { state: ChatStateDoc | null 
           {free != null ? <Row mark={swatch("bg-ui-muted hairline")} name={t("context.free")} tokens={free} /> : null}
           {size != null ? <Row name={t("context.window")} tokens={size} whole /> : null}
         </dl>
-        <p className="text-xs text-ui-muted-foreground">{t(since ? "context.noteSince" : "context.noteParts", { time: counted_at ?? time(context?.at) ?? "" })}</p>
+        <p className="text-xs text-ui-muted-foreground">{t(since && works ? "context.noteSince" : "context.noteParts", { time: counted_at ?? time(context?.at) ?? "" })}</p>
       </div>
     </Popover>
   );
