@@ -86,3 +86,31 @@ def test_the_copy_parser_reads_the_real_lines():
     """Guard for the guard: the parser must see the lines that exist."""
     copied = copied_files()
     assert {"bridge.py", "acp_chat.py", "acp_chat_events.py", "acp_client.py"} <= copied
+
+
+# ── the sealed place's image ──────────────────────────────────────────────
+
+SEALED = ROOT.parent / "mc-sealed" / "omp" / "Dockerfile"
+
+#: What the sealed image takes from the fleet image it is built on. Everything
+#: else its chat needs is copied from the same checkout, because that fleet
+#: image can be older than it. A new module belongs into the COPY line; here
+#: only one that every fleet image in use has had for long.
+FROM_THE_FLEET_IMAGE = {
+    "acp_chat_events", "acp_chat_pool", "acp_chat_title", "acp_model", "bridge", "context_detect",
+    "model_errors", "sink_migration",
+}
+
+
+def sealed_copies() -> set[str]:
+    lines = re.findall(r"^COPY --from=bridge (?:--\S+ )*(.+) /opt/omp-bridge/$", SEALED.read_text(encoding="utf-8"), re.M)
+    return {name for line in lines for name in line.split()}
+
+
+def test_the_sealed_image_copies_every_module_its_fleet_image_may_lack():
+    copied = {name[:-3] for name in sealed_copies() if name.endswith(".py")}
+    assert {"acp_chat", "acp_client"} <= copied, "the parser reads the real line"
+    needed = needed_modules()
+    assert not copied - local_modules()
+    assert sorted(needed - copied) == sorted(FROM_THE_FLEET_IMAGE), (
+        "add the new module to the `COPY --from=bridge` line of docker/mc-sealed/omp/Dockerfile")

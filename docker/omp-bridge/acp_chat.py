@@ -604,7 +604,7 @@ class ChatSession:
         #: over, and the message it began to come in: not the chat's either.
         self._owes_count: Any = None
         self._owed_id: Any = None
-        #: The total is from before a switch, another model or a compaction:
+        #: The total is from before a load, a switch, another model or a compaction:
         #: the next count brings its own.
         self._total_is_old = False
         self._turn = 0
@@ -841,7 +841,8 @@ class ChatSession:
                 now = self._context or {k: v for k, v in fill.items() if k != "breakdown"}
                 self._context = acp_context.with_parts(now, fill) if _is_reading(now) else now
                 if "breakdown" in self._context:
-                    self._journal_do("context_counted", self._context, said_before=True)
+                    self._journal_do("context_counted", self._context,
+                                     said_before=self._context["breakdown"] == fill["breakdown"])
         self._write_state()
         if migration_problem:
             # Visible, not only a log line (F7): old copies still sit where
@@ -1560,6 +1561,8 @@ class ChatSession:
         with self._lock:
             if session_id != stored_id:
                 self._context = None  # that was the other conversation's
+            # Its files, its skills and the model may have changed since.
+            self._total_is_old = session_id == stored_id
             self._session_id = session_id
             self._mapper.set_session_id(session_id)
             self._sink = sink
@@ -3459,8 +3462,8 @@ class ChatSession:
             self._quiet_is, self._quiet_id, self._quiet_early = is_reply, None, []
         answered = False
         try:
-            client.prompt(sid, command, timeout=STOP_COMMAND_TIMEOUT_SECONDS if timeout is None else timeout)
-            answered = True
+            said = client.prompt(sid, command, timeout=STOP_COMMAND_TIMEOUT_SECONDS if timeout is None else timeout)
+            answered = said.stopReason != "cancelled"
         finally:
             with self._lock:
                 if self._quiet_reply is mine:  # else nobody waits for it any more
@@ -3592,8 +3595,10 @@ class ChatSession:
             now, self._total_is_old = _reading(count["used"], count["size"]), False
         if count is None or count["size"] != now["size"]:
             return  # not of the same moment: the total alone is true
-        known = now.get("breakdown") or {}
-        if (known.get("parts"), known.get("reserve")) == (count["parts"], count["reserve"]):
+        before = self._context or {}
+        known = before.get("breakdown") or {}
+        if (before.get("size"), known.get("parts"), known.get("reserve")) == (count["size"], count["parts"], count["reserve"]) \
+                and before["used"] == count["used"]:
             return  # nothing has changed, and a quiet chat writes nothing
         self._context = {**now, "breakdown": {
             "at": _now_iso(), "parts": count["parts"], "reserve": count["reserve"]}}

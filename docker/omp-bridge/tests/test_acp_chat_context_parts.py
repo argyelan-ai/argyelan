@@ -95,7 +95,7 @@ def context(sess) -> dict:
 
 
 def parts(sess) -> dict:
-    return {p["id"]: p["tokens"] for p in context(sess).get("breakdown", {}).get("parts", [])}
+    return {p["id"]: p["tokens"] for p in (context(sess).get("breakdown") or {}).get("parts", [])}
 
 
 def quiet(sess) -> bool:
@@ -194,8 +194,8 @@ def test_a_shorter_conversation_does_not_keep_the_old_parts(tmp_path):
     client.reports({"type": "compaction", "session": "sub", "id": "k0"})
     assert parts(sess), "that was a helper's"
     client.reports({"type": "compaction", "session": "sid-1", "id": "k1", "at": int(time.time() * 1000)})
-    assert "breakdown" not in context(sess) and context(sess)["used"] == BASE + 5000
-    assert "breakdown" not in sess._journal.map._usage_window
+    assert context(sess)["breakdown"] is None and context(sess)["used"] == BASE + 5000
+    assert sess._journal.map._usage_window["breakdown"] is None
     sess.close()
 
 
@@ -204,7 +204,17 @@ def test_a_total_below_the_parts_ends_them_without_the_extension_too(tmp_path):
     sess = start(tmp_path, client)
     ask_first(sess)
     client.says_used(BASE + 10)
-    assert "breakdown" not in context(sess) and "breakdown" not in sess._journal.map._usage_window
+    gone = {"used": BASE + 10, "size": SIZE, "breakdown": None}
+    assert context(sess)["breakdown"] is None
+    assert [x["context"] for x in lines(tmp_path, "state") if "context" in x][-1] == gone, "said at once"
+    client.silent = True
+    client.messages = 2000
+    send(sess, "go on", B)
+    assert quiet(sess)
+    assert lines(tmp_path, "turn_ended")[-1]["context"] == {"used": BASE + 2100, "size": SIZE, "breakdown": None}
+    client.silent = False
+    sess._count_context()
+    assert parts(sess)["messages"] == 2100, "until they are counted anew"
     sess.close()
 
 
@@ -472,6 +482,47 @@ def test_the_limit_is_short_and_a_message_waits_no_longer(tmp_path, monkeypatch)
     assert "Context window" not in shown(sess) + json.dumps(lines(tmp_path))
 
 
+def own_words(sess, tmp_path) -> list[str]:
+    sess._journal.do("flush_loose")
+    return [x["data"]["text"] for x in lines(tmp_path, "entry") if x["kind"] == "notice"]
+
+
+@pytest.mark.parametrize("ends", ["no answer", "refused", "cancelled"])
+def test_what_the_agent_says_beside_a_question_without_an_answer_is_not_lost(tmp_path, ends):
+    client = Counting()
+    ask = client.prompt
+
+    def prompt(sid, text, timeout=600.0):
+        if text != "/context" or client.asked:
+            return ask(sid, text, timeout)
+        client.asked.append(1)
+        client.answers("The job is done.", "own")
+        client.asking.set()
+        if ends == "cancelled":
+            return acp_client.PromptResult(stopReason="cancelled")
+        raise (acp_client.ACPTimeout if ends == "no answer" else acp_client.ACPRefused)("no")
+    client.prompt = prompt
+    sess = start(tmp_path, client)
+    send(sess, "hi", A)
+    assert client.asking.wait(5) and quiet(sess)
+    assert own_words(sess, tmp_path) == ["The job is done."]
+    sess.close()
+
+
+def test_what_the_agent_says_beside_a_question_that_hangs_is_not_lost(tmp_path, monkeypatch):
+    client = Counting()
+    client.on_ask = lambda: len(client.asked) == 1 and client.answers("The job is done.", "own")
+    sess, client = in_question(tmp_path, client)
+    monkeypatch.setattr(sess, "COUNT_OVER_S", 0.1)
+    hangs, client.gate = client.gate, None
+    send(sess, "second", B)
+    assert wait_for(lambda: prompts(client) == ["first", "second"]) and sess.wait_idle(5)
+    assert own_words(sess, tmp_path) == ["The job is done."]
+    hangs.set()
+    assert quiet(sess)
+    sess.close()
+
+
 # ── a restart ─────────────────────────────────────────────────────────────
 
 
@@ -528,7 +579,7 @@ def test_a_mirror_with_nonsense_does_not_stop_the_start(tmp_path, stored):
     kept["context"]["breakdown"] = stored
     mirror.write_text(json.dumps(kept))
     again = start(tmp_path, Counting(offers=False))
-    assert context(again)["used"] == BASE + 1100 and "breakdown" not in context(again)
+    assert context(again)["used"] == BASE + 1100 and context(again)["breakdown"] is None
     again.close()
 
 
@@ -558,7 +609,7 @@ def test_after_a_switch_the_count_brings_its_own_total(tmp_path, session, says_t
         assert new.asking.wait(5) and mc.reports[0][2]["nativeResume"] is True
         now = context(chat)
         if session == "sid-other":
-            assert now == ({"used": 777, "size": 1000, "pct": 77.7} if says_total else {})
+            assert now == ({"used": 777, "size": 1000, "pct": 77.7, "breakdown": None} if says_total else {})
         elif not says_total:
             assert now["used"] == 5 and now["breakdown"] == split
         new.gate.set()
@@ -636,6 +687,144 @@ def test_another_model_is_counted_at_once(tmp_path):
     assert sess.pick_model("model-b")["ok"]
     assert wait_for(lambda: context(sess)["size"] == SIZE // 2) and quiet(sess)
     assert sum(parts(sess).values()) == context(sess)["used"] and len(client.asked) == 2
+    sess.close()
+
+
+# ── what has changed while nobody looked ──────────────────────────────────
+
+
+def woken(tmp_path, messages: int, size: int = SIZE, **kw):
+    """A chat with 1100 in it is left, and opened by another process."""
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    said_before = len([x for x in lines(tmp_path, "state") if "context" in x])
+    kill(sess)
+    after = Counting(**kw)
+    after.messages = messages
+    tell = after.answers
+    after.answers = lambda text, message_id="ctx": tell(report_of(after.messages, size), message_id)
+    return start(tmp_path, after), after, said_before
+
+
+@pytest.mark.parametrize("messages, size", [(1800, SIZE), (300, SIZE), (1100, SIZE // 2)])
+def test_after_a_wake_up_the_fresh_count_counts(tmp_path, messages, size):
+    """Skills, files and the model can change while a chat sleeps."""
+    again, after, _ = woken(tmp_path, messages, size)
+    assert wait_for(lambda: (context(again)["used"], context(again)["size"]) == (BASE + messages, size))
+    assert quiet(again) and sum(parts(again).values()) == BASE + messages
+    assert [x["context"] for x in lines(tmp_path, "state") if "context" in x][-1]["used"] == BASE + messages
+    again.close()
+
+
+def test_a_wake_up_that_changes_nothing_writes_nothing(tmp_path):
+    again, after, before = woken(tmp_path, 1100)
+    assert after.asking.wait(5) and quiet(again)
+    assert parts(again)["messages"] == 1100
+    assert len([x for x in lines(tmp_path, "state") if "context" in x]) == before
+    again.close()
+
+
+def test_a_process_that_was_opened_again_is_counted_by_itself_too(tmp_path):
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    client.messages = 700
+    client._events.clear()  # a new process, and only here the same object
+    sess._restart_child()
+    sess._count_context()
+    assert context(sess)["used"] == BASE + 700 and parts(sess)["messages"] == 700
+    sess.close()
+
+
+def test_a_total_that_a_load_said_lower_ends_the_parts_in_the_record_too(tmp_path):
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    kill(sess)
+    after = Counting(offers=False)
+    after.can_resume = False
+    load = after.load_session
+    after.load_session = lambda *a, **k: (after.says_used(BASE + 10), load(*a, **k))[1]
+    again = start(tmp_path, after)
+    assert context(again)["breakdown"] is None
+    assert [x["context"] for x in lines(tmp_path, "state") if "context" in x][-1] == {
+        "used": BASE + 10, "size": SIZE, "breakdown": None}
+    again.close()
+
+
+def test_a_new_total_ends_the_doubt(tmp_path):
+    """After it a count has to add up to it again."""
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    sess._total_is_old = True
+    client.says_used(BASE + 5000)
+    sess._count_context()
+    assert context(sess)["used"] == BASE + 5000 and parts(sess)["messages"] == 1100
+    sess.close()
+
+
+def test_an_old_total_gives_way_only_to_a_count_that_proves_itself(tmp_path):
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    tell = client.answers
+    client.answers = lambda text, message_id="ctx": tell("\n".join(
+        row for row in report_of(300).splitlines() if "Free" not in row), message_id)
+    sess._total_is_old = True
+    sess._count_context()
+    assert context(sess)["used"] == BASE + 1100
+    sess.close()
+
+
+def test_a_share_of_another_window_is_not_kept(tmp_path):
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    client.says_used(BASE + 1100, SIZE // 2)
+    assert parts(sess)["messages"] == 1100 and context(sess)["breakdown"]["reserve"] is None
+    sess.close()
+
+
+# ── when it may not be asked, or not be believed ──────────────────────────
+
+
+@pytest.mark.parametrize("field, value", [
+    ("_closed", True), ("_held", True), ("_early", []), ("_opening", {"over": False}), ("_moving", {"over": None}),
+    ("_unloaded", "session"), ("_elicitations", {"q": {}}), ("_hold_queue_locked", lambda: True)])
+def test_a_chat_that_is_opened_moved_or_asks_something_is_not_asked(tmp_path, field, value):
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    before = getattr(sess, field)
+    setattr(sess, field, value)
+    sess._count_context()
+    setattr(sess, field, before)
+    assert len(client.asked) == 1
+    sess._count_context()
+    assert len(client.asked) == 2, "and with nothing in the way it is"
+    sess.close()
+
+
+@pytest.mark.parametrize("changed", ["process", "session"])
+def test_an_answer_of_another_process_or_session_is_not_taken(tmp_path, changed):
+    client = Counting()
+    sess = start(tmp_path, client)
+    ask_first(sess)
+    sess._total_is_old = True
+    client.messages = 300
+    mine = sess._client, sess._session_id
+
+    def moves():
+        if changed == "process":
+            sess._client = object()
+        else:
+            sess._session_id = "sid-9"
+    client.on_ask = moves
+    sess._count_context()
+    sess._client, sess._session_id = mine
+    assert context(sess)["used"] == BASE + 1100
     sess.close()
 
 

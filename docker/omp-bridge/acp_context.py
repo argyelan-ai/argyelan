@@ -44,18 +44,22 @@ def _counted(split: object) -> int | None:
 def with_parts(reading: dict, before: object) -> dict:
     """A new total, with the parts of the reading before it: they keep the
     time they were counted at. Not when the total is below them: a context
-    gets smaller only when its history was rewritten, and then they are gone."""
-    split = before.get("breakdown") if isinstance(before, dict) else None
+    gets smaller only when its history was rewritten, and then they are gone.
+    Gone is said as ``None``: who reads it lets them go too. A program that
+    never named any has no such field."""
+    if not isinstance(before, dict) or "breakdown" not in before:
+        return reading
+    split = before["breakdown"]
     counted = _counted(split)
     if counted is None or counted > reading["used"]:
-        return reading
+        return {**reading, "breakdown": None}
     if before.get("size") != reading["size"]:
         split = {**split, "reserve": None}  # it was a share of the other window
     return {**reading, "breakdown": split}
 
 
 def without_parts(reading: dict | None) -> dict | None:
-    return {k: v for k, v in reading.items() if k != "breakdown"} if reading else reading
+    return {**reading, "breakdown": None} if reading and "breakdown" in reading else reading
 
 
 def _parse_int(value: str) -> int | None:

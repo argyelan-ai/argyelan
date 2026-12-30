@@ -307,7 +307,8 @@ class JournalMapper:
             self.journal.write({"type": "state", **changed})
 
     def context_counted(self, reading: dict, said_before: bool = False) -> None:
-        """The agent has said what fills the context: the end of a turn has it
+        """The agent has said what fills the context, or what it had said is
+        not true any more (``breakdown`` None): the end of a turn has it
         from here on. That was asked after the last one, so a line of its own
         says it now; `said_before`: the last process has written that line."""
         self._usage_window = {k: reading[k] for k in ("used", "size", "breakdown")}
@@ -585,7 +586,10 @@ class JournalMapper:
         if kind == "usage_update":
             size, used = update.get("size"), update.get("used")
             if isinstance(size, int) and size > 0 and isinstance(used, int):
-                self._usage_window = acp_context.with_parts({"used": used, "size": size}, self._usage_window)
+                before = self._usage_window or {}
+                self._usage_window = now = acp_context.with_parts({"used": used, "size": size}, before)
+                if before.get("breakdown") and now["breakdown"] is None and not self._turns():
+                    self.state(context=now)  # no end of a turn comes to say it
             self._cost = wire._clean_cost(update.get("cost")) or self._cost
             self._touch(True)
             return
