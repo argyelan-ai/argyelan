@@ -469,6 +469,44 @@ async def test_a_database_that_was_away_before_the_booking_is_no_mark_on_the_fil
     assert _ids(await _events(session)) == ["d0"]
 
 
+async def test_a_database_connection_refused_as_oserror_is_no_mark_on_the_file(session, tmp_path, monkeypatch):
+    root = tmp_path / "places"
+    _place_file(root, FIRST, [_omp("d1")])
+    real, left = token_harvester._harvest_state, [1]
+
+    async def state(*a, **kw):
+        if left:
+            left.pop()
+            raise ConnectionRefusedError(111, "connection refused")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(token_harvester, "_harvest_state", state)
+    assert (await _harvest(session, root))["source_errors"] == 1
+    await _harvest(session, root)  # the file has not changed
+    assert _ids(await _events(session)) == ["d1"]
+
+
+async def test_a_file_oserror_with_a_filename_marks_the_place_file(session, tmp_path, monkeypatch):
+    root = tmp_path / "places"
+    path = _place_file(root, FIRST, [_omp("f1")])
+    real, left = token_harvester.harvest_file, [1]
+
+    def read(p, processed_lines=0, **kw):
+        if left:
+            left.pop()
+            raise PermissionError(13, "permission denied", p)
+        return real(p, processed_lines, **kw)
+
+    monkeypatch.setattr(token_harvester, "harvest_file", read)
+    assert (await _harvest(session, root))["source_errors"] == 1
+    await _harvest(session, root)  # the file has not changed: set aside
+    assert _ids(await _events(session)) == []
+    monkeypatch.setattr(token_harvester, "harvest_file", real)
+    os.utime(path, (path.stat().st_mtime + 5,) * 2)
+    await _harvest(session, root)
+    assert _ids(await _events(session)) == ["f1"]
+
+
 async def test_a_helpers_folder_that_is_a_link_is_not_entered(tmp_path):
     outside = tmp_path / "outside"
     outside.mkdir()

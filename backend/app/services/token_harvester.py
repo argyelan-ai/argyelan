@@ -1780,8 +1780,11 @@ async def run_harvest(
             try:
                 await session.rollback()
                 # A database that was away says nothing about the file: it is
-                # read again the next time.
-                if not isinstance(e, SQLAlchemyError):
+                # read again the next time. An OSError that names a file is
+                # about that file and is marked like any other file failure.
+                if not isinstance(e, SQLAlchemyError) and not (
+                    isinstance(e, OSError) and e.filename is None
+                ):
                     await _mark_place_file_failed(session, jsonl_path, before)
                 await _load_prices_and_state(session, all_prices, state_map)
             except Exception as again:  # noqa: BLE001 — the database is still away: the next pass goes on
