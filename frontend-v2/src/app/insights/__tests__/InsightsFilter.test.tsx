@@ -427,9 +427,9 @@ describe("the numbers of a period", () => {
     expect([isoWeek("2026-12-28"), isoWeek("2025-12-29"), isoWeek("2027-01-04")]).toEqual([53, 1, 1]);
   });
 
-  it("read a recorded answer of today's server, which does not know the parameter yet", () => {
+  it("read a recorded answer of the server: without a choice it names no period", () => {
     const data = recorded.overview_off.answer as unknown as UsageOverview;
-    expect(data.period).toBeUndefined();
+    expect(data.period).toBeNull();
     const last = data.days[data.days.length - 2];
     expect(periodTotals(data.days, day(last.date), null, null).now.cloud.tokens).toBe(last.cloud.tokens);
   });
