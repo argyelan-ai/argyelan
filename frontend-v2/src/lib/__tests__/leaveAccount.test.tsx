@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ts from "typescript";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   AUTH_TOKEN_KEY,
   SessionExpiredError,
@@ -419,21 +419,144 @@ describe("leaveAccount", () => {
   });
 });
 
-function extractPrefix(node: ts.Expression, consts: Map<string, string>): string | null {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
-  if (ts.isTemplateExpression(node)) {
-    if (node.head.text) return node.head.text;
-    const first = node.templateSpans[0]?.expression;
-    if (first && ts.isIdentifier(first)) return consts.get(first.text) ?? null;
-    return null;
+interface FileInfo {
+  path: string;
+  rel: string;
+  sf: ts.SourceFile;
+  consts: Map<string, ts.Expression>;
+  funcs: Map<string, ts.FunctionLikeDeclaration>;
+  calls: Map<string, ts.CallExpression[]>;
+}
+interface GlobalExpr {
+  expr: ts.Expression;
+  info: FileInfo;
+}
+interface Scope {
+  name: string;
+  fn: ts.FunctionLikeDeclaration;
+}
+const ALLOWED_UNRESOLVED: Record<string, true> = {
+  "lib/chatCore/outbox.ts": true, // storage iteration yields runtime keys
+  "lib/leaveAccount.ts": true, // clearing walks every stored key
+  "lib/store.ts": true, // zustand storage adapter receives the persist name
+};
+
+function unwrap(expr: ts.Expression): ts.Expression {
+  let n = expr;
+  for (;;) {
+    if (ts.isParenthesizedExpression(n)) n = n.expression;
+    else if (ts.isAsExpression(n)) n = n.expression;
+    else if (ts.isSatisfiesExpression(n)) n = n.expression;
+    else if (ts.isNonNullExpression(n)) n = n.expression;
+    else if (ts.isTypeAssertionExpression(n)) n = n.expression;
+    else return n;
   }
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    return extractPrefix(node.left, consts);
+}
+
+function propertyName(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNoSubstitutionTemplateLiteral(name)) return name.text;
+  return null;
+}
+
+function resolveObjectLiteral(expr: ts.Expression, info: FileInfo, globals: Map<string, GlobalExpr>, seen: Set<ts.Node>): ts.ObjectLiteralExpression | null {
+  const node = unwrap(expr);
+  if (seen.has(node)) return null;
+  if (ts.isObjectLiteralExpression(node)) return node;
+  if (ts.isIdentifier(node)) {
+    const local = info.consts.get(node.text);
+    if (local) return resolveObjectLiteral(local, info, globals, new Set([...seen, node]));
+    const global = globals.get(node.text);
+    if (global) return resolveObjectLiteral(global.expr, global.info, globals, new Set([...seen, node]));
   }
   return null;
 }
 
-function storageKeysInSource(): string[] {
+function resolveFunctionReturns(fn: ts.FunctionLikeDeclaration, info: FileInfo, globals: Map<string, GlobalExpr>, seen: Set<ts.Node>, scope: Scope | null): Set<string> | null {
+  if (!fn.body) return null;
+  if (!ts.isBlock(fn.body)) return resolveExpression(fn.body, info, globals, new Set(seen), scope);
+  const returns: ts.Expression[] = [];
+  const walk = (node: ts.Node) => {
+    if (node !== fn && (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node))) return;
+    if (ts.isReturnStatement(node) && node.expression) returns.push(node.expression);
+    ts.forEachChild(node, walk);
+  };
+  walk(fn.body);
+  if (!returns.length) return null;
+  const out = new Set<string>();
+  for (const expr of returns) {
+    const r = resolveExpression(expr, info, globals, new Set(seen), scope);
+    if (!r) return null;
+    for (const key of r) out.add(key);
+  }
+  return out;
+}
+
+function resolveWrapperParam(name: string, index: number, info: FileInfo, globals: Map<string, GlobalExpr>, seen: Set<ts.Node>): Set<string> | null {
+  const calls = info.calls.get(name) ?? [];
+  if (!calls.length) return null;
+  const out = new Set<string>();
+  for (const call of calls) {
+    if (call.arguments.length <= index) return null;
+    const r = resolveExpression(call.arguments[index], info, globals, new Set(seen), null);
+    if (!r) return null;
+    for (const key of r) out.add(key);
+  }
+  return out;
+}
+
+function resolveExpression(expr: ts.Expression, info: FileInfo, globals: Map<string, GlobalExpr>, seen: Set<ts.Node>, scope: Scope | null): Set<string> | null {
+  const node = unwrap(expr);
+  if (seen.has(node)) return null;
+  const next = new Set(seen);
+  next.add(node);
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return new Set([node.text]);
+  if (ts.isTemplateExpression(node)) {
+    if (node.head.text) return new Set([node.head.text]);
+    const first = node.templateSpans[0]?.expression;
+    return first ? resolveExpression(first, info, globals, next, scope) : null;
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return resolveExpression(node.left, info, globals, next, scope);
+  }
+  if (ts.isConditionalExpression(node)) {
+    const a = resolveExpression(node.whenTrue, info, globals, next, scope);
+    const b = resolveExpression(node.whenFalse, info, globals, next, scope);
+    if (!a || !b) return null;
+    return new Set([...a, ...b]);
+  }
+  if (ts.isPropertyAccessExpression(node)) {
+    const obj = resolveObjectLiteral(node.expression, info, globals, next);
+    if (!obj) return null;
+    const prop = obj.properties.find((p) => ts.isPropertyAssignment(p) && propertyName(p.name) === node.name.text);
+    return prop && ts.isPropertyAssignment(prop) && prop.initializer ? resolveExpression(prop.initializer, info, globals, next, scope) : null;
+  }
+  if (ts.isElementAccessExpression(node)) {
+    const arg = unwrap(node.argumentExpression);
+    if (!ts.isStringLiteral(arg) && !ts.isNoSubstitutionTemplateLiteral(arg)) return null;
+    const obj = resolveObjectLiteral(node.expression, info, globals, next);
+    if (!obj) return null;
+    const prop = obj.properties.find((p) => ts.isPropertyAssignment(p) && propertyName(p.name) === arg.text);
+    return prop && ts.isPropertyAssignment(prop) && prop.initializer ? resolveExpression(prop.initializer, info, globals, next, scope) : null;
+  }
+  if (ts.isIdentifier(node)) {
+    if (scope) {
+      const idx = scope.fn.parameters.findIndex((p) => ts.isIdentifier(p.name) && p.name.text === node.text);
+      if (idx >= 0) return resolveWrapperParam(scope.name, idx, info, globals, next);
+    }
+    const local = info.consts.get(node.text);
+    if (local) return resolveExpression(local, info, globals, next, scope);
+    const global = globals.get(node.text);
+    if (global) return resolveExpression(global.expr, global.info, globals, next, null);
+    return null;
+  }
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+    const fn = info.funcs.get(node.expression.text);
+    return fn ? resolveFunctionReturns(fn, info, globals, next, null) : null;
+  }
+  return null;
+}
+
+function storageKeysInSource(): { keys: string[]; unresolved: string[] } {
   const root = join(__dirname, "../..");
   const files: string[] = [];
   const walk = (dir: string) => {
@@ -446,62 +569,87 @@ function storageKeysInSource(): string[] {
   };
   walk(root);
 
-  const globalConsts = new Map<string, string>();
-  const parsed: { path: string; sf: ts.SourceFile; consts: Map<string, string>; funcs: Map<string, string> }[] = [];
-  for (const path of files) {
+  const infos: FileInfo[] = files.map((path) => {
     const text = readFileSync(path, "utf8");
     const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
-    const consts = new Map<string, string>();
-    const funcs = new Map<string, string>();
+    const consts = new Map<string, ts.Expression>();
+    const funcs = new Map<string, ts.FunctionLikeDeclaration>();
+    const calls = new Map<string, ts.CallExpression[]>();
     const visit = (node: ts.Node) => {
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-        const value = extractPrefix(node.initializer, consts);
-        if (value !== null) {
-          consts.set(node.name.text, value);
-          if (/^[A-Z][A-Z0-9_]*$/.test(node.name.text)) globalConsts.set(node.name.text, value);
-        }
-        if (ts.isArrowFunction(node.initializer) && /key|storage|slot|prefix/i.test(node.name.text)) {
-          const value = extractPrefix(node.initializer.body, consts);
-          if (value !== null) funcs.set(node.name.text, value);
+        consts.set(node.name.text, node.initializer);
+        if (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) {
+          funcs.set(node.name.text, node.initializer);
         }
       }
-      if (ts.isFunctionDeclaration(node) && node.name) {
-        const body = node.body;
-        if (body) {
-          const ret = body.statements.find((s) => ts.isReturnStatement(s)) as ts.ReturnStatement | undefined;
-          const value = ret?.expression ? extractPrefix(ret.expression, consts) : null;
-          if (value !== null && /key|storage|slot|prefix/i.test(node.name.text)) funcs.set(node.name.text, value);
+      if (ts.isFunctionDeclaration(node) && node.name) funcs.set(node.name.text, node);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return { path, rel: relative(root, path).replace(/\\/g, "/"), sf, consts, funcs, calls };
+  });
+  const globals = new Map<string, GlobalExpr>();
+  for (const info of infos) {
+    for (const [name, expr] of info.consts) if (/^[A-Z][A-Z0-9_]*$/.test(name)) globals.set(name, { expr, info });
+  }
+  for (const info of infos) {
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && info.funcs.has(node.expression.text)) {
+        const list = info.calls.get(node.expression.text) ?? [];
+        list.push(node);
+        info.calls.set(node.expression.text, list);
+      }
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "persist") {
+        const config = node.arguments.find((arg) => ts.isObjectLiteralExpression(unwrap(arg)));
+        if (config && ts.isObjectLiteralExpression(unwrap(config))) {
+          const obj = unwrap(config) as ts.ObjectLiteralExpression;
+          const nameProp = obj.properties.find((p) => ts.isPropertyAssignment(p) && propertyName(p.name) === "name");
+          if (nameProp && ts.isPropertyAssignment(nameProp)) info.consts.set("__persist_name__", nameProp.initializer);
         }
       }
       ts.forEachChild(node, visit);
     };
-    visit(sf);
-    parsed.push({ path, sf, consts, funcs });
+    visit(info.sf);
   }
 
   const found = new Set<string>();
-  for (const { sf, consts, funcs } of parsed) {
-    const lookup = (name: string) => consts.get(name) ?? globalConsts.get(name) ?? null;
-    const visit = (node: ts.Node) => {
-      if (ts.isCallExpression(node)) {
-        const callee = node.expression;
-        if (ts.isPropertyAccessExpression(callee)
-          && ["getItem", "setItem", "removeItem"].includes(callee.name.text)
-          && node.arguments.length) {
-          const arg = node.arguments[0];
-          let value = extractPrefix(arg, consts);
-          if (!value && ts.isIdentifier(arg)) value = lookup(arg.text);
-          if (!value && ts.isCallExpression(arg) && ts.isIdentifier(arg.expression)) {
-            value = lookup(arg.expression.text) ?? funcs.get(arg.expression.text) ?? null;
+  const unresolved: string[] = [];
+  for (const info of infos) {
+    if (info.consts.has("__persist_name__")) {
+      const name = resolveExpression(info.consts.get("__persist_name__")!, info, globals, new Set(), null);
+      if (name) for (const key of name) found.add(key);
+      else unresolved.push(`${info.rel}: persist name`);
+    }
+    const visit = (node: ts.Node, scope: Scope | null) => {
+      let nextScope = scope;
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+        && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) {
+        nextScope = { name: node.name.text, fn: node.initializer };
+      } else if (ts.isFunctionDeclaration(node) && node.name) {
+        nextScope = { name: node.name.text, fn: node };
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+        && ["getItem", "setItem", "removeItem"].includes(node.expression.name.text)
+        && node.arguments.length) {
+        const receiver = node.expression.expression.getText(info.sf);
+        const storageLike = /(?:^|\.)(?:localStorage|sessionStorage)$/.test(receiver)
+          || /^(?:storage|local|session|s)$/.test(receiver)
+          || /^store\(/.test(receiver);
+        if (storageLike) {
+          const keys = resolveExpression(node.arguments[0], info, globals, new Set(), nextScope);
+          if (keys && keys.size) {
+            for (const key of keys) found.add(key);
+          } else if (!(info.rel in ALLOWED_UNRESOLVED)) {
+            const line = info.sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+            unresolved.push(`${info.rel}:${line}: ${node.arguments[0].getText(info.sf)}`);
           }
-          if (value) found.add(value);
         }
       }
-      ts.forEachChild(node, visit);
+      ts.forEachChild(node, (child) => visit(child, nextScope));
     };
-    visit(sf);
+    visit(info.sf, null);
   }
-  return [...found].sort();
+  return { keys: [...found].sort(), unresolved };
 }
 
 function classified(key: string): boolean {
@@ -512,8 +660,34 @@ function classified(key: string): boolean {
 }
 
 describe("storage key guard", () => {
-  it("every storage key in the source is on the device or person list", () => {
-    const unknown = storageKeysInSource().filter((key) => !classified(key));
-    expect(unknown).toEqual([]);
+  it("resolves every storage key expression and checks it against the lists", () => {
+    const { keys, unresolved } = storageKeysInSource();
+    expect(unresolved).toEqual([]);
+    expect(keys).toEqual(expect.arrayContaining([
+      "mc:files:view:",
+      "lms-ctx-",
+      "mc-runtimes-cache:",
+      "mc.browserLive.showAllTabs.",
+      "mc.newChat.",
+      "mc.projectBranch.",
+      "mc-section-",
+      "mc.heads.lastPair",
+      "chat.outbox.",
+      "chat.draft.",
+      "chat.told.",
+      "mc_user",
+      "mc_auth_token",
+      "mc-app-state",
+      "mc_locale",
+      "mc_locale_reload",
+      "mc_locale_none",
+      "mc_locale_picked",
+      "mc-update-reloaded",
+      "mc-recent-chats",
+      "mc-sessions-last-agent",
+      "mc-sessions-last-group",
+      "mc.bench.w1.truncationAck",
+    ]));
+    expect(keys.filter((key) => !classified(key))).toEqual([]);
   });
 });
