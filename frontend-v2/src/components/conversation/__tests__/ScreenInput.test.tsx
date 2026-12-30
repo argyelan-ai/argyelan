@@ -241,7 +241,7 @@ describe("ScreenInput", () => {
 
   it("focuses on take over and on pointer down", () => {
     const input = vi.fn();
-    render(<ScreenInput input={input} rotated={false} width={200} height={100} label="Remote screen" autoFocus />);
+    render(<ScreenInput input={input} rotated={false} width={200} height={100} label="Remote screen" autoFocus={() => true} />);
     const el = screen.getByTestId("screen-input");
     const field = screen.getByRole("textbox");
     expect(field).toHaveFocus();

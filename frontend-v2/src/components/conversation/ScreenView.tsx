@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslations } from "next-intl";
 import { IconKeyboard, IconLock, IconMaximize, IconMessagePlus, IconX } from "@tabler/icons-react";
@@ -102,11 +102,8 @@ interface ScreenSurfaceProps {
  *  memory, never stored. */
 const begunNotes = new Map<string, string>();
 
-/** The focus is on nothing: what held it went away or was switched off. */
-const focusIsNowhere = () => {
-  const active = document.activeElement;
-  return !active || active === document.body || (active instanceof HTMLButtonElement && active.disabled);
-};
+/** Where the person's keys went last. */
+type Place = "picture" | "note" | "elsewhere" | null;
 
 const insideScreenInput = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest('[data-testid="screen-input"]');
@@ -128,7 +125,10 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   };
   const noteField = useRef<HTMLInputElement>(null);
   const openedNote = useRef(false);
-  const mainButton = useRef<HTMLButtonElement>(null);
+  const place = useRef<Place>(null);
+  /** The picture took keys, and stopped to without the browser being given
+   *  back: a lost line, a refusal, another app. */
+  const broken = useRef(false);
   /** Which of the two ways was pressed: only that button says that it is on its way. */
   const [resuming, setResuming] = useState(true);
   const refocusNote = useRef(false);
@@ -165,6 +165,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     // On a new line the server first says "agent" while it starts, before it
     // knows more: that is no giving back, and costs no note.
     if (control === "agent" && (state.screen === "starting" || state.screen === "failed")) return;
+    broken.current = false;
     setNote(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `setNote` only writes
   }, [state, control]);
@@ -209,7 +210,9 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     const trigger = outside?.trigger ?? triggerRef;
     return () => {
       window.removeEventListener("keydown", onKey, true);
+      const was = place.current;
       trigger.current?.focus();
+      if (broken.current) place.current = was; // closed by the break, not by the person
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per opening; the setter may be a new function each render
   }, [fullscreen]);
@@ -307,15 +310,39 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const choosing = showDone && state?.interrupted !== undefined;
   const noteShown = choosing && !fullscreen && note !== null;
   useEffect(() => {
-    // Pressed open, back after a new line, or sent and refused: the words go on
-    // here. A field somebody uses elsewhere keeps the focus.
-    if (noteShown && (openedNote.current || focusIsNowhere())) noteField.current?.focus();
+    // Pressed open, or back after a break the person was typing here in. Never
+    // from the picture: what was meant for the page would go into the chat.
+    const nowhere = !document.activeElement || document.activeElement === document.body;
+    if (noteShown && (openedNote.current || (place.current === "note" && nowhere))) noteField.current?.focus();
     openedNote.current = false;
   }, [noteShown, asking, connection, refused]);
+  // Before the picture asks for the focus itself: that one counts, too.
+  useLayoutEffect(() => {
+    const onFocus = ({ target }: FocusEvent) => {
+      place.current = insideScreenInput(target) ? "picture" : target === noteField.current ? "note" : "elsewhere";
+    };
+    const onBlur = ({ target }: FocusEvent) => {
+      // Left by the person, not taken off the page and not with the whole window.
+      setTimeout(() => {
+        if (target instanceof Element && target.isConnected && document.activeElement === document.body) place.current = null;
+      });
+    };
+    document.addEventListener("focusin", onFocus);
+    document.addEventListener("focusout", onBlur);
+    return () => {
+      document.removeEventListener("focusin", onFocus);
+      document.removeEventListener("focusout", onBlur);
+    };
+  }, []);
+  const takesKeys = canInput && !!picture && showPicture;
   useEffect(() => {
-    if (choosing && focusIsNowhere()) mainButton.current?.focus(); // the pressed or focused one went away
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the buttons change
-  }, [choosing, state?.interrupted]);
+    if (!takesKeys) return;
+    broken.current = false; // after the picture itself has asked (`pictureFocus`)
+    return () => void (broken.current = true);
+  }, [takesKeys]);
+  // After a break only back to where the keys went before. A server without
+  // `interrupted` has no note beside the picture: there it takes them, as always.
+  const pictureFocus = () => !choosing || !broken.current || place.current === "picture";
   const dropNote = () => {
     if (asking === "done") return; // on its way with the browser
     refocusNote.current = true;
@@ -329,14 +356,17 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   // too: only otherwise is there something to choose.
   const mayStay = choosing && !state?.interrupted && !words;
   const back = (resume: boolean) => (
-    <Button key={resume ? "resume" : "stay"} ref={resume ? mainButton : undefined} variant={resume ? "primary" : "outline"} size="sm" disabled={asking === "done" || connection !== "open"} onClick={() => giveBack(resume)}>
+    <Button key={resume ? "resume" : "stay"} variant={resume ? "primary" : "outline"} size="sm" disabled={asking === "done" || connection !== "open"} onClick={() => giveBack(resume)}>
       {asking === "done" && resuming === resume ? t("givingBack") : t(resume ? "resume" : "onlyBack")}
     </Button>
   );
   const takeoverButtons = () => (
     <>
       {showTake && send ? (
-        <Button variant="primary" size="sm" disabled={asking === "take"} onClick={send.take}>
+        <Button variant="primary" size="sm" disabled={asking === "take"} onClick={() => {
+            broken.current = false;
+            send.take();
+          }}>
           {asking === "take" ? t("taking") : t("take")}
         </Button>
       ) : null}
@@ -381,7 +411,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
                   <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-full w-full", dimmed && "opacity-40")} />
                   {pointer && !dimmed && control !== "you" ? <PointerDot pointer={pointer} testId="screen-fullscreen-pointer" /> : null}
                   {canInput && send && picture ? (
-                    <ScreenInput input={send.input} rotated={layout.rotated} width={picture.width} height={picture.height} label={t("control")} autoFocus />
+                    <ScreenInput input={send.input} rotated={layout.rotated} width={picture.width} height={picture.height} label={t("control")} autoFocus={pictureFocus} />
                   ) : null}
                 </div>
               </div>
@@ -430,7 +460,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
       <img src={frame} alt={t("screenAlt")} onLoad={(event) => rememberNatural(event.currentTarget)} className={cn("block h-auto w-full", dimmed && "opacity-40")} />
       {pointer && !dimmed && control !== "you" ? <PointerDot pointer={pointer} testId="screen-pointer" /> : null}
       {canInput && send && picture && !fullscreen ? (
-        <ScreenInput input={send.input} rotated={false} width={picture.width} height={picture.height} label={t("control")} autoFocus={note === null} />
+        <ScreenInput input={send.input} rotated={false} width={picture.width} height={picture.height} label={t("control")} autoFocus={pictureFocus} />
       ) : null}
     </div>
   ) : null;

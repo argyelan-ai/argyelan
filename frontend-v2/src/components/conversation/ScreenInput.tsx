@@ -19,7 +19,8 @@ type ScreenInputProps = {
   width: number;
   height: number;
   label: string;
-  autoFocus?: boolean;
+  /** Asked once, when the layer appears. */
+  autoFocus?: () => boolean;
 };
 
 type TouchState = {
@@ -76,7 +77,7 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
   const composingRef = useRef(false);
 
   useEffect(() => {
-    if (autoFocus) field.current?.focus({ preventScroll: true });
+    if (autoFocus?.()) field.current?.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when it appears: never while somebody types elsewhere
   }, []);
 

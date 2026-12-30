@@ -445,20 +445,122 @@ describe("ScreenTakeOver layer and keyboard", () => {
     });
   });
 
-  it("the focus of a button that goes away moves to the one that stays", () => {
+  describe("the focus after a break goes back to where it was, and nowhere else", () => {
     const words = en.conversation.screen;
-    const at = (interrupted?: boolean) => {
-      setScreen({ state: { control: "you", screen: "live", ...(interrupted === undefined ? {} : { interrupted }) } });
-      return (
-        <NextIntlClientProvider locale="en" messages={en}>
-          <ScreenView chatId="chat-1" active />
-        </NextIntlClientProvider>
-      );
+    const HELD = { control: "you", screen: "live", interrupted: false } as const;
+    const view = (chatId: string) => (
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId={chatId} active />
+        <textarea aria-label="composer" />
+      </NextIntlClientProvider>
+    );
+    type Now = (more: Parameters<typeof setScreen>[0], noState?: boolean) => void;
+    const STARTING = { frame: null, state: { control: "agent", screen: "starting", interrupted: false } } as const;
+    const back = (now: Now) => {
+      now(STARTING);
+      // The state comes before the first picture: nothing may be pressed by the next key.
+      now({ frame: null, state: HELD });
+      press();
+      now({ state: HELD });
     };
-    const { rerender } = render(at(false));
-    screen.getByRole("button", { name: words.onlyBack }).focus();
-    rerender(at(true));
-    expect(screen.getByRole("button", { name: words.resume })).toHaveFocus();
+    const BREAKS: Record<string, (now: Now) => void> = {
+      "a lost line": (now) => {
+        now({ connection: "lost", state: HELD });
+        press();
+        back(now);
+      },
+      "a refusal": (now) => {
+        now({ asking: "done", state: HELD });
+        press();
+        now({ refused: { op: "done", reason: "failed" }, state: HELD });
+      },
+      "another app": (now) => {
+        now({ frame: null, connection: "connecting" }, true);
+        press();
+        back(now);
+      },
+    };
+    const picture = () => screen.getByTestId("screen-input").querySelector("textarea")!;
+    const note = () => screen.getByRole("textbox", { name: words.note });
+    let sent: ReturnType<typeof setScreen>["send"][] = [];
+    /** What the browser does with Space and Enter: a focused button is pressed, a form is sent. */
+    const press = () => {
+      const at = document.activeElement;
+      if (at instanceof HTMLButtonElement && !at.disabled) fireEvent.click(at);
+    };
+    const given = () => sent.flatMap((s) => (s.done as ReturnType<typeof vi.fn>).mock.calls);
+    let chat = 0;
+
+    for (const [name, happens] of Object.entries(BREAKS)) {
+      for (const begun of [false, true]) {
+        for (const where of ["picture", "note", "button", "nowhere", "composer"] as const) {
+          if (where === "note" && !begun) continue;
+          it(`${name}, ${begun ? "with a note" : "no note"}, it was in: ${where}`, async () => {
+            sent = [setScreen({ state: HELD }).send];
+            const id = `focus-${++chat}`;
+            const page = render(view(id));
+            const now: Now = (more, noState) => {
+              const hook = setScreen(more);
+              if (noState) hook.state = null;
+              sent.push(hook.send);
+              page.rerender(view(id));
+            };
+            expect(picture()).toHaveFocus(); // taken over: the picture is what one types into
+            if (begun) {
+              fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+              expect(note()).toHaveFocus();
+              fireEvent.change(note(), { target: { value: "Take December" } });
+            }
+            if (where === "picture") fireEvent.pointerDown(screen.getByTestId("screen-input"), { pointerType: "mouse", button: 0 });
+            if (where === "note") note().focus();
+            if (where === "composer") screen.getByRole("textbox", { name: "composer" }).focus();
+            if (where === "button") screen.getByRole("button", { name: words.resume }).focus();
+            if (where === "nowhere") (document.activeElement as HTMLElement).blur();
+            await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+            happens(now);
+            await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+            const active = document.activeElement;
+            if (where === "picture") expect(active).toBe(picture());
+            else if (where === "note") expect(active).toBe(note());
+            else if (where === "composer") expect(active).toBe(screen.getByRole("textbox", { name: "composer" }));
+            // A browser may leave it on the button the person had chosen; the page never puts it there.
+            else expect([document.body, screen.getByRole("button", { name: words.resume })]).toContain(active);
+            if (where === "nowhere") expect(active).toBe(document.body);
+            if (where !== "button") press();
+            expect(given()).toEqual([]);
+            if (begun) expect(note()).toHaveValue("Take December");
+          });
+        }
+      }
+    }
+
+    it("a button that goes away gives the focus to no other button", () => {
+      setScreen({ state: HELD });
+      const page = render(view("focus-gone"));
+      screen.getByRole("button", { name: words.onlyBack }).focus();
+      setScreen({ state: { ...HELD, interrupted: true } });
+      page.rerender(view("focus-gone"));
+      expect(document.body).toHaveFocus();
+    });
+
+    it("taken over anew the picture has the focus, whatever was before", () => {
+      setScreen({ state: HELD });
+      const page = render(view("focus-anew"));
+      const now = (more: Parameters<typeof setScreen>[0]) => {
+        setScreen(more);
+        page.rerender(view("focus-anew"));
+      };
+      screen.getByRole("button", { name: words.resume }).focus();
+      now({ connection: "lost", state: HELD });
+      now({ state: { control: "agent", screen: "live", interrupted: false } });
+      now({ state: HELD });
+      expect(picture()).toHaveFocus();
+      // Also when the browser only starts for it.
+      now(STARTING);
+      fireEvent.click(screen.getByRole("button", { name: words.take }));
+      now({ state: HELD });
+      expect(picture()).toHaveFocus();
+    });
   });
 
   it("on the phone there is no second row of buttons behind full screen", () => {
