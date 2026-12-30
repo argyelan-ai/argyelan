@@ -1,6 +1,6 @@
 "use client";
 
-import { AUTH_TOKEN_KEY } from "./authToken";
+import { AUTH_TOKEN_KEY, getToken } from "./authToken";
 
 export const USER_INFO_KEY = "mc_user";
 
@@ -174,6 +174,13 @@ function reloadPage(): void {
   } catch {
     /* navigation unavailable */
   }
+}
+
+/** A 401 ends the session only when the request's token is still current. */
+export function handleUnauthorized(token: string, path: string): boolean {
+  if (typeof window === "undefined" || path.includes("/auth/") || getToken() !== token) return false;
+  leaveAccount("/login", { keepUnsent: true });
+  return true;
 }
 
 export type LeaveWhere = string | (() => string | Promise<string>) | null;

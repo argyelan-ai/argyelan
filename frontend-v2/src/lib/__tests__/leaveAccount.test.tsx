@@ -9,6 +9,8 @@ import {
   api,
   clearToken,
   request,
+  requestText,
+  requestWithEtag,
   signOut,
 } from "@/lib/api";
 import {
@@ -21,7 +23,7 @@ import {
   leaveAccount,
   startSessionWatch,
 } from "@/lib/leaveAccount";
-import { call } from "@/lib/chatCore/transport";
+import { call, callBlob } from "@/lib/chatCore/transport";
 
 function freshStorage() {
   const store = new Map<string, string>();
@@ -293,6 +295,63 @@ describe("leaveAccount", () => {
     expect(localStorage.getItem("mc.newChat.project")).toBeNull();
     expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).toBe("keep");
     expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id).toBe("u-member");
+  });
+
+  it("a late 401 for an older token is an ordinary error and keeps the newer session", async () => {
+    const fresh = { id: "u-member", email: "m@example.test", name: "Member", role: "viewer" };
+    const run = async (label: string, invoke: () => Promise<unknown>) => {
+      localStorage.setItem(AUTH_TOKEN_KEY, "token-a");
+      localStorage.setItem(USER_INFO_KEY, JSON.stringify(admin));
+      localStorage.setItem("mc.newChat.project", "kept");
+      const pendingFetch = Promise.withResolvers<Response>();
+      global.fetch = vi.fn(() => pendingFetch.promise);
+      const pending = invoke();
+      localStorage.setItem(AUTH_TOKEN_KEY, "token-b");
+      localStorage.setItem(USER_INFO_KEY, JSON.stringify(fresh));
+      replace.mockClear();
+      reload.mockClear();
+      pendingFetch.resolve({ ok: false, status: 401, text: async () => "late", headers: new Headers() } as unknown as Response);
+      const err = await pending.catch((e: unknown) => e);
+      expect(err, label).not.toBeInstanceOf(SessionExpiredError);
+      expect(localStorage.getItem(AUTH_TOKEN_KEY), label).toBe("token-b");
+      expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id, label).toBe("u-member");
+      expect(localStorage.getItem("mc.newChat.project"), label).toBe("kept");
+      expect(replace, label).not.toHaveBeenCalled();
+      expect(reload, label).not.toHaveBeenCalled();
+    };
+    await run("request", () => request("/api/v1/private"));
+    await run("requestWithEtag", () => requestWithEtag("/api/v1/private"));
+    await run("requestText", () => requestText("/api/v1/private"));
+    await run("heads.history", () => api.heads.history("run-1"));
+    await run("call", () => call("/api/v1/chat-record/chats/c1/entries"));
+    await run("callBlob", () => callBlob("/api/v1/chat-record/audio"));
+  });
+
+  it("callBlob 401 with the current token ends the session", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      text: async () => "signed out",
+      headers: new Headers(),
+    } as unknown as Response);
+    await expect(callBlob("/api/v1/chat-record/audio")).rejects.toThrow(/refused/);
+    expect(replace).toHaveBeenCalledWith("/login");
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+  });
+
+  it("a late profile answer for an older token writes no user and does not reload", async () => {
+    const fresh = { id: "u-admin", email: "admin@example.test", name: "Admin", role: "viewer" };
+    const pendingFetch = Promise.withResolvers<Response>();
+    global.fetch = vi.fn(() => pendingFetch.promise);
+    const pending = api.auth.me();
+    localStorage.setItem(AUTH_TOKEN_KEY, "token-b");
+    localStorage.setItem(USER_INFO_KEY, JSON.stringify({ id: "u-member", email: "m@example.test", name: "Member", role: "viewer" }));
+    pendingFetch.resolve({ ok: true, status: 200, json: async () => fresh } as unknown as Response);
+    await pending;
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe("token-b");
+    expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id).toBe("u-member");
+    expect(replace).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("does not loop on /login and survives blocked storage", async () => {

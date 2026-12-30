@@ -8,7 +8,7 @@
  * (`scripts/chat-dev`) answers all of it.
  */
 import { BASE_URL, getToken } from "@/lib/authToken";
-import { leaveAccount } from "@/lib/leaveAccount";
+import { handleUnauthorized } from "@/lib/leaveAccount";
 import { withStreamTicket } from "@/lib/streamTicket";
 import { attachments, cleanState, whoOf } from "./clean";
 import type { ChatCommandList, ChatEntry, ChatFileList, ChatStateDoc, Delivery, EntriesPage, Known, LivePart, Origin, SentAttachment } from "./types";
@@ -193,6 +193,7 @@ function readClock(date: string | null) {
 }
 
 export async function call<T>(path: string, init: RequestInit = {}, timeout = TIMEOUT_MS): Promise<T> {
+  const token = getToken();
   const limit = AbortSignal.timeout(timeout);
   let res: Response;
   let body: string;
@@ -201,16 +202,14 @@ export async function call<T>(path: string, init: RequestInit = {}, timeout = TI
       ...init,
       cache: "no-store",
       signal: init.signal ? AbortSignal.any([init.signal, limit]) : limit,
-      headers: { Authorization: `Bearer ${getToken()}`, ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}) },
+      headers: { Authorization: `Bearer ${token}`, ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}) },
     });
     readClock(res.headers.get("Date"));
     body = await res.text();
   } catch (e) {
     throw new Unreachable(String(e));
   }
-  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
-    leaveAccount("/login", { keepUnsent: true });
-  }
+  if (res.status === 401) handleUnauthorized(token, path);
   if (!res.ok || res.status >= 500) failed(res, body);
   return (body ? JSON.parse(body) : undefined) as T;
 }
@@ -218,6 +217,7 @@ export async function call<T>(path: string, init: RequestInit = {}, timeout = TI
 /** Like `call`, for an answer that is a file (audio): the bytes come back as a
  *  `Blob`; a "no" is told apart exactly as `call` does it. */
 export async function callBlob(path: string, init: RequestInit = {}, timeout = TIMEOUT_MS): Promise<Blob> {
+  const token = getToken();
   const limit = AbortSignal.timeout(timeout);
   let res: Response;
   let blob: Blob | null = null;
@@ -227,7 +227,7 @@ export async function callBlob(path: string, init: RequestInit = {}, timeout = T
       ...init,
       cache: "no-store",
       signal: init.signal ? AbortSignal.any([init.signal, limit]) : limit,
-      headers: { Authorization: `Bearer ${getToken()}`, ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}) },
+      headers: { Authorization: `Bearer ${token}`, ...(typeof init.body === "string" ? { "Content-Type": "application/json" } : {}) },
     });
     readClock(res.headers.get("Date"));
     if (res.ok) blob = await res.blob();
@@ -235,9 +235,7 @@ export async function callBlob(path: string, init: RequestInit = {}, timeout = T
   } catch (e) {
     throw new Unreachable(String(e));
   }
-  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
-    leaveAccount("/login", { keepUnsent: true });
-  }
+  if (res.status === 401) handleUnauthorized(token, path);
   if (!blob || res.status >= 500) failed(res, body);
   return blob;
 }

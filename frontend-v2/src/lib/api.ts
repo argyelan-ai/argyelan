@@ -127,7 +127,7 @@ import type { ProgressRequest } from "@/components/voice/live/progress";
 import type { LastNight, NightConfig, NightConfigUpdate, NightEntry, NightTonight } from "./nightShift";
 
 import { AUTH_TOKEN_KEY, BASE_URL, getToken } from "./authToken";
-import { leaveAccount, USER_INFO_KEY } from "./leaveAccount";
+import { handleUnauthorized, leaveAccount, USER_INFO_KEY } from "./leaveAccount";
 import { withStreamTicket } from "./streamTicket";
 
 export { AUTH_TOKEN_KEY, BASE_URL, getToken, USER_INFO_KEY };
@@ -199,19 +199,19 @@ export class SessionExpiredError extends Error {
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
     cache: "no-store",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${getToken()}`,
+      Authorization: `Bearer ${token}`,
       ...init?.headers,
     },
   });
 
   // Auto-redirect on 401 (expired JWT or invalid token)
-  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
-    clearToken();
+  if (res.status === 401 && handleUnauthorized(token, path)) {
     throw new SessionExpiredError();
   }
 
@@ -234,16 +234,16 @@ export async function requestWithEtag<T>(
   path: string,
   etag?: string | null,
 ): Promise<{ data: T; etag: string | null } | null> {
+  const token = getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     cache: "no-store",
     headers: {
-      Authorization: `Bearer ${getToken()}`,
+      Authorization: `Bearer ${token}`,
       ...(etag ? { "If-None-Match": etag } : {}),
     },
   });
   if (res.status === 304) return null;
-  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
-    clearToken();
+  if (res.status === 401 && handleUnauthorized(token, path)) {
     throw new SessionExpiredError();
   }
   if (!res.ok) {
@@ -255,13 +255,13 @@ export async function requestWithEtag<T>(
 
 /** Like request(), but returns the raw response body as text (Markdown etc.). */
 export async function requestText(path: string, init?: RequestInit): Promise<string> {
+  const token = getToken();
   const res = await fetch(`${BASE_URL}${path}`, {
     ...init,
     cache: "no-store",
-    headers: { Authorization: `Bearer ${getToken()}`, ...init?.headers },
+    headers: { Authorization: `Bearer ${token}`, ...init?.headers },
   });
-  if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
-    clearToken();
+  if (res.status === 401 && handleUnauthorized(token, path)) {
     throw new SessionExpiredError();
   }
   if (!res.ok) {
@@ -543,8 +543,10 @@ export const api = {
       publicRequest<TokenResponse>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
     register: (email: string, name: string, password: string) =>
       publicRequest<TokenResponse>("/api/v1/auth/register", { method: "POST", body: JSON.stringify({ email, name, password }) }),
-    me: () =>
-      request<AuthUser & { preferred_name?: string; avatar_url?: string; timezone?: string }>("/api/v1/auth/me").then((fresh) => {
+    me: () => {
+      const token = getToken();
+      return request<AuthUser & { preferred_name?: string; avatar_url?: string; timezone?: string }>("/api/v1/auth/me").then((fresh) => {
+        if (getToken() !== token) return fresh;
         const previous = getStoredUser();
         if (previous && (previous.id !== fresh.id || previous.role !== fresh.role)) {
           const next = { id: fresh.id, email: fresh.email, name: fresh.name, role: fresh.role };
@@ -552,7 +554,8 @@ export const api = {
           leaveAccount(null, { keepAuth: true, keepUnsent: true });
         }
         return fresh;
-      }),
+      });
+    },
     /** Is the first-run setup wizard still due for the caller? (admins only;
      *  installs older than the marker are never pending — see lib/firstRun.ts) */
     firstRun: () => request<{ wizard_pending: boolean }>("/api/v1/auth/first-run"),
@@ -2649,16 +2652,17 @@ export const api = {
       if (params.limit != null) q.set("limit", String(params.limit));
       if (params.beforeUuid) q.set("before_uuid", params.beforeUuid);
       const qs = q.toString();
-      const res = await fetch(`${BASE_URL}/api/v1/heads/${encodeURIComponent(runId)}/chat/history${qs ? `?${qs}` : ""}`, {
+      const path = `/api/v1/heads/${encodeURIComponent(runId)}/chat/history${qs ? `?${qs}` : ""}`;
+      const token = getToken();
+      const res = await fetch(`${BASE_URL}${path}`, {
         cache: "no-store",
         headers: {
-          Authorization: `Bearer ${getToken()}`,
+          Authorization: `Bearer ${token}`,
           ...(params.etag ? { "If-None-Match": params.etag } : {}),
         },
       });
       if (res.status === 304) return null;
-      if (res.status === 401 && typeof window !== "undefined") {
-        clearToken();
+      if (res.status === 401 && handleUnauthorized(token, path)) {
         throw new SessionExpiredError();
       }
       if (!res.ok) {
