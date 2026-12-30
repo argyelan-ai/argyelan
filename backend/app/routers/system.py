@@ -1,6 +1,7 @@
 import json
+from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, StrictBool
 from sqlmodel.ext.asyncio.session import AsyncSession
 from sqlalchemy import text
@@ -445,12 +446,19 @@ async def usage_overview(
     days: int = 371,
     weeks: int = 12,
     tz: str | None = None,
+    date_from: date | None = Query(default=None, alias="from"),
+    date_to: date | None = Query(default=None, alias="to"),
     session: AsyncSession = Depends(get_session),
     current_user=Depends(require_user),
 ):
     """The Insights page in one answer: written tokens and list price per day,
     per week, per source, per model; the services and the money they billed.
     Rules: app/services/usage_overview.py.
+
+    ``from`` and ``to`` (calendar days in ``tz``, both included, both or
+    neither, inside the days window and not after today) make ``sources``,
+    ``models``, ``services`` and ``paid_week_usd`` speak of those days;
+    otherwise they speak of the running week. ``period`` names them, or null.
 
     Scope ``machine`` (the operator's terminal sessions and the boxes too)
     only for an admin while the usage-scope switch is on; everyone else gets
@@ -461,11 +469,16 @@ async def usage_overview(
     """
     from app.auth import has_role
     from app.services import usage_scope
-    from app.services.usage_overview import compute_overview
+    from app.services.usage_overview import PeriodError, compute_overview
 
     admin = has_role(current_user, Role.ADMIN)
-    return await compute_overview(session, scope=await usage_scope.scope_for(session, admin=admin),
-                                  days=days, weeks=weeks, tz=_usage_zone(tz), admin=admin)
+    try:
+        return await compute_overview(
+            session, scope=await usage_scope.scope_for(session, admin=admin),
+            days=days, weeks=weeks, tz=_usage_zone(tz),
+            date_from=date_from, date_to=date_to, admin=admin)
+    except PeriodError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/api/v1/admin/usage/backfill-attribution")

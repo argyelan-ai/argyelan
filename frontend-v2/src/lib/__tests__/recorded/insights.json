@@ -60,7 +60,8 @@
     {"model": "DeepSeek-V4.1-Flash", "name": null, "where": "local", "tokens": 1339268, "list_usd": 2.9384, "parts": [{"kind": "answer", "tokens": 1339268, "usd_per_million": null, "list_usd": 2.9384}, {"kind": "fresh", "tokens": 30, "usd_per_million": null, "list_usd": 0.0}]},
     {"model": "claude-opus-5-6", "name": null, "where": "cloud", "tokens": 320466, "list_usd": 44.8652, "parts": [{"kind": "answer", "tokens": 320466, "usd_per_million": null, "list_usd": 44.8652}, {"kind": "fresh", "tokens": 15, "usd_per_million": 0.0, "list_usd": 0.0}]},
     {"model": "new-model-without-price", "name": null, "where": "cloud", "tokens": 63634, "list_usd": null, "parts": [{"kind": "answer", "tokens": 63634, "usd_per_million": null, "list_usd": null}, {"kind": "fresh", "tokens": 15, "usd_per_million": null, "list_usd": null}]}
-   ]
+   ],
+   "period": null
   }
  },
  "switch_on": {
@@ -496,7 +497,8 @@
     {"model": "claude-sonnet-5-5", "name": null, "where": "cloud", "tokens": 1380579, "list_usd": 110.4464, "parts": [{"kind": "answer", "tokens": 1380579, "usd_per_million": 80.000076, "list_usd": 110.4464}, {"kind": "fresh", "tokens": 15, "usd_per_million": 0.0, "list_usd": 0.0}]},
     {"model": "unknown", "name": null, "where": "local", "tokens": 538134, "list_usd": null, "parts": [{"kind": "answer", "tokens": 538134, "usd_per_million": null, "list_usd": null}, {"kind": "fresh", "tokens": 399995, "usd_per_million": null, "list_usd": null}, {"kind": "cache_read", "tokens": 800000, "usd_per_million": null, "list_usd": null}]},
     {"model": "new-model-without-price", "name": null, "where": "cloud", "tokens": 63634, "list_usd": null, "parts": [{"kind": "answer", "tokens": 63634, "usd_per_million": null, "list_usd": null}, {"kind": "fresh", "tokens": 15, "usd_per_million": null, "list_usd": null}]}
-   ]
+   ],
+   "period": null
   }
  },
  "overview_member": {
@@ -543,7 +545,8 @@
     {"model": "DeepSeek-V4.1-Flash", "name": null, "where": "local", "tokens": 1339268, "list_usd": 2.9384, "parts": [{"kind": "answer", "tokens": 1339268, "usd_per_million": null, "list_usd": 2.9384}, {"kind": "fresh", "tokens": 30, "usd_per_million": null, "list_usd": 0.0}]},
     {"model": "claude-opus-5-6", "name": null, "where": "cloud", "tokens": 320466, "list_usd": 44.8652, "parts": [{"kind": "answer", "tokens": 320466, "usd_per_million": null, "list_usd": 44.8652}, {"kind": "fresh", "tokens": 15, "usd_per_million": 0.0, "list_usd": 0.0}]},
     {"model": "new-model-without-price", "name": null, "where": "cloud", "tokens": 63634, "list_usd": null, "parts": [{"kind": "answer", "tokens": 63634, "usd_per_million": null, "list_usd": null}, {"kind": "fresh", "tokens": 15, "usd_per_million": null, "list_usd": null}]}
-   ]
+   ],
+   "period": null
   }
  },
  "home_member": {

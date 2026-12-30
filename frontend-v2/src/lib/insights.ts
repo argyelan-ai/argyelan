@@ -96,6 +96,8 @@ export interface UsageOverview {
   generated_at: string;
   tz: string;
   scope: UsageScope;
+  /** The asked calendar days when `from`/`to` were sent; null for the running week; missing on an old server. */
+  period?: { from: string; to: string } | null;
   /** Days before this one hold only what ran through Argyelan. */
   complete_since: string | null;
   /** The first whole day on which every box hour knows its model; amounts before it are estimated, nothing is promised for the days after. */

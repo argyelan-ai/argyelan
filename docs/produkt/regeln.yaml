@@ -535,8 +535,8 @@ rules:
     checked: 2026-12-28
 
   - id: R-usage-overview-one-answer
-    says: "The Insights page reads one answer (GET /api/v1/intelligence/overview): tokens are written (output) tokens everywhere; list_usd is null when no row has a price and is never added to paid money; paid money and the services set up (voice, dictation, Ollama Cloud) only for an admin; scope machine (terminal rows and the boxes) only for an admin while the usage-scope switch is on, every other account gets argyelan (origin chat and service). The box a row ran on is stored on the row when booked (box_host_id) and is the only thing the box calculation reads; boxes are the box counter minus those rows, per hour, never below 0, an hour's own shortfall used once (back, then forward). Sources (services included) = days of this week = models, cloud and local, tokens and list price; one spelling per model; rows dated in the future in no day. measured_at moves on every successful reading, also an empty one; stale after three of the source's own passes (the median of its last three intervals), never without a known rhythm, never before the first due pass after switching on, never for a box switched off on purpose. No title, folder, session id or source file in the answer. It is the only answer under /api/v1/intelligence/ a member may read; Home's card and the daily digest take their week from it, in the reader's scope."
-    source: "docs/decisions/126-insights-overview-one-answer.md"
+    says: "The Insights page reads one answer (GET /api/v1/intelligence/overview): tokens are written (output) tokens everywhere; list_usd is null when no row has a price and is never added to paid money; paid money and the services set up (voice, dictation, Ollama Cloud) only for an admin; scope machine (terminal rows and the boxes) only for an admin while the usage-scope switch is on, every other account gets argyelan (origin chat and service). The box a row ran on is stored on the row when booked (box_host_id) and is the only thing the box calculation reads; boxes are the box counter minus those rows, per hour, never below 0, an hour's own shortfall used once (back, then forward). Sources (services included) = days of this week (or, with from/to, of the asked period) = models, cloud and local, tokens and list price; one spelling per model; rows dated in the future in no day; period names the asked days or is null, days/weeks/complete_since/box_models_known_since/measured_at/stale speak of now, a bad period is 422, a box day never depends on the asked period, and a period answer costs no more database work than today's. measured_at moves on every successful reading, also an empty one; stale after three of the source's own passes (the median of its last three intervals), never without a known rhythm, never before the first due pass after switching on, never for a box switched off on purpose. No title, folder, session id or source file in the answer. It is the only answer under /api/v1/intelligence/ a member may read; Home's card and the daily digest take their week from it, in the reader's scope."
+    source: "docs/decisions/126-insights-overview-one-answer.md; docs/decisions/128-insights-overview-asked-period.md"
     owner: backend/app/services/usage_overview.py
     applies_to: ["backend/app/services/usage_overview.py", "backend/app/services/daily_metrics_digest.py", "backend/app/services/usage_scope.py", "backend/app/services/token_harvester.py", "backend/app/services/runtime_token_ledger.py", "backend/app/routers/system.py", "backend/app/models/usage_read.py"]
     enforced_by:
@@ -577,8 +577,17 @@ rules:
       - {test: "backend/tests/test_usage_overview.py::test_no_other_usage_answer_is_open_to_a_member"}
       - {test: "backend/tests/test_usage_overview.py::test_home_and_insights_show_the_same_week_to_every_account"}
       - {test: "backend/tests/test_insights_page_contract.py::test_the_page_s_requests_get_the_recorded_answers"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_every_period_adds_up_in_both_scopes"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_an_empty_period_is_empty_and_now_fields_stay"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_seven_single_days_add_up_to_their_week_and_box_days_are_stable"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_a_period_costs_no_more_database_work_than_without"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_without_a_period_the_answer_is_todays_plus_period_null"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_an_impossible_period_is_refused"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_the_endpoint_answers_422_for_a_bad_period_and_names_a_good_one"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_a_member_gets_no_money_or_hidden_services_for_a_period"}
+      - {test: "backend/tests/test_usage_overview_period.py::test_the_machine_switch_works_for_a_period"}
     status: active
-    checked: 2026-12-28
+    checked: 2026-12-30
 
   - id: R-cost-and-split-together
     says: "Every place that writes cost_usd of a usage row writes its split by kind of token (cost_fresh_usd, cost_cache_read_usd, cost_cache_write_5m_usd, cost_cache_write_1h_usd) with it, through token_harvester.cost_columns; the written answer is cost_usd minus the four. Without a price all are NULL. Filling in the split of older rows never changes cost_usd and leaves a row alone whose kinds do not add up to it. models[].parts of the Insights overview adds up to list_usd, shows a price only when all rows paid the same, and is left out when the split of a priced row is not known."
