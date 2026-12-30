@@ -127,7 +127,7 @@ import type { ProgressRequest } from "@/components/voice/live/progress";
 import type { LastNight, NightConfig, NightConfigUpdate, NightEntry, NightTonight } from "./nightShift";
 
 import { AUTH_TOKEN_KEY, BASE_URL, getToken } from "./authToken";
-import { handleUnauthorized, leaveAccount, USER_INFO_KEY } from "./leaveAccount";
+import { handleUnauthorized, leaveAccount, leaveExpiredAccount, USER_INFO_KEY } from "./leaveAccount";
 import { withStreamTicket } from "./streamTicket";
 
 export { AUTH_TOKEN_KEY, BASE_URL, getToken, USER_INFO_KEY };
@@ -136,7 +136,7 @@ export { AUTH_TOKEN_KEY, BASE_URL, getToken, USER_INFO_KEY };
 const DELIVERABLE_VIEW_PREFIX = "/api/v1/deliverable-view/";
 
 export function clearToken() {
-  if (typeof window !== "undefined") leaveAccount("/login", { keepUnsent: true });
+  if (typeof window !== "undefined") leaveExpiredAccount();
 }
 
 /** The operator signs out on this device: with the session goes every chat

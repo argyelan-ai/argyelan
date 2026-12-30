@@ -21,6 +21,7 @@ import {
   SESSION_DEVICE_KEYS,
   SESSION_PERSON_KEYS,
   leaveAccount,
+  resetLeaving,
   startSessionWatch,
 } from "@/lib/leaveAccount";
 import { call, callBlob } from "@/lib/chatCore/transport";
@@ -42,16 +43,17 @@ function freshStorage() {
 const admin = { id: "u-admin", email: "admin@example.test", name: "Admin", role: "admin" };
 const replace = vi.fn();
 const reload = vi.fn();
-let fakeLocation: { pathname: string; href: string; replace: (url: string) => void; reload: () => void };
+let fakeLocation: { pathname: string; search: string; href: string; replace: (url: string) => void; reload: () => void };
 let stopWatch: (() => void) | null = null;
 const realFetch = global.fetch;
 
 beforeEach(() => {
+  resetLeaving();
   vi.stubGlobal("localStorage", freshStorage());
   vi.stubGlobal("sessionStorage", freshStorage());
   replace.mockClear();
   reload.mockClear();
-  fakeLocation = { pathname: "/", href: "http://localhost/", replace, reload };
+  fakeLocation = { pathname: "/", search: "", href: "http://localhost/", replace, reload };
   Object.defineProperty(window, "location", { value: fakeLocation, configurable: true });
   localStorage.setItem(AUTH_TOKEN_KEY, "admin-token");
   localStorage.setItem(USER_INFO_KEY, JSON.stringify(admin));
@@ -352,6 +354,19 @@ describe("leaveAccount", () => {
     expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id).toBe("u-member");
     expect(replace).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("leaving the account deletes the last-page cookie", () => {
+    document.cookie = "mc_last_page=1%7C%2Fchat%3Fid%3Dc1; path=/";
+    signOut();
+    expect(document.cookie).not.toContain("mc_last_page=");
+  });
+
+  it("an expired session goes to login with the current page as its return address", () => {
+    fakeLocation.pathname = "/chat";
+    fakeLocation.search = "?id=c1";
+    clearToken();
+    expect(replace).toHaveBeenCalledWith(`/login?next=${encodeURIComponent("/chat?id=c1")}`);
   });
 
   it("does not loop on /login and survives blocked storage", async () => {

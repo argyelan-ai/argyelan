@@ -71,6 +71,7 @@ describe("sign in", () => {
     localStorage.setItem("chat.draft.u-admin.c1.tab", JSON.stringify({ text: "unsent", files: [], at: 1 }));
     localStorage.setItem("mc_theme", "light");
     localStorage.setItem("mc_locale", "de");
+    document.cookie = "mc_last_page=1%7C%2Fchat%3Fid%3Dc1; path=/";
     const removeItem = vi.spyOn(localStorage, "removeItem");
     vi.spyOn(api.auth, "login").mockResolvedValue({ access_token: "member-token", user: { id: "member", email: "m@example.test", name: "Member", role: "viewer" } } as never);
     vi.spyOn(api.auth, "firstRun").mockResolvedValue({ wizard_pending: false } as never);
@@ -87,6 +88,7 @@ describe("sign in", () => {
     expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).not.toBeNull();
     expect(localStorage.getItem("mc_theme")).toBe("light");
     expect(localStorage.getItem("mc_locale")).toBe("de");
+    expect(document.cookie).not.toContain("mc_last_page=");
     const removed = removeItem.mock.calls.map(([key]) => key);
     expect(removed).not.toContain("mc_auth_token");
     expect(removed).not.toContain("mc_user");

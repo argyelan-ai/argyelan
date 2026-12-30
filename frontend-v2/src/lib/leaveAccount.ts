@@ -1,8 +1,25 @@
 "use client";
 
 import { AUTH_TOKEN_KEY, getToken } from "./authToken";
+import { forgetPage } from "./appStart";
+import { loginHref } from "./loginReturn";
 
 export const USER_INFO_KEY = "mc_user";
+
+let leaving = false;
+
+/** True from the moment the current page is being left until the next load. */
+export function isLeaving(): boolean {
+  return leaving;
+}
+
+export function markLeaving(): void {
+  leaving = true;
+}
+
+export function resetLeaving(): void {
+  leaving = false;
+}
 
 /** Browser preferences that belong to the device, not an account. */
 export const DEVICE_STORAGE_KEYS: Record<string, true> = {
@@ -176,10 +193,21 @@ function reloadPage(): void {
   }
 }
 
+function expiredLoginWhere(): string {
+  if (typeof window === "undefined") return "/login";
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  return path === "/" || path === "/login" ? "/login" : loginHref();
+}
+
+/** An expired session returns to its page through the login return address. */
+export function leaveExpiredAccount(): void {
+  leaveAccount(expiredLoginWhere(), { keepUnsent: true });
+}
+
 /** A 401 ends the session only when the request's token is still current. */
 export function handleUnauthorized(token: string, path: string): boolean {
   if (typeof window === "undefined" || path.includes("/auth/") || getToken() !== token) return false;
-  leaveAccount("/login", { keepUnsent: true });
+  leaveExpiredAccount();
   return true;
 }
 
@@ -202,6 +230,12 @@ export interface LeaveAccountOptions {
  * `null` reloads the current page in place (safe with a URL hash).
  */
 export function leaveAccount(where: LeaveWhere, options: LeaveAccountOptions = {}): Promise<void> {
+  markLeaving();
+  try {
+    if (typeof document !== "undefined") forgetPage();
+  } catch {
+    /* cookie unavailable: still leave */
+  }
   if (options.next) {
     const local = safeStorage("localStorage");
     if (local) {
@@ -300,12 +334,14 @@ export function startSessionWatch(): () => void {
     if (next.token && !next.user) return; // login writes token first; wait for user
     if (!next.token) {
       if (prevToken) {
+        markLeaving();
         clearSessionTabStorage();
         reloadPage();
       }
       return;
     }
     if (prevOwner && prevOwner === nextOwner) return; // same person, new token
+    markLeaving();
     clearSessionTabStorage();
     reloadPage();
   };

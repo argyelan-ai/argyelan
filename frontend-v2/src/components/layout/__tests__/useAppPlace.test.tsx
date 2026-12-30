@@ -8,6 +8,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => router }));
 import { useAppPlace } from "../useAppPlace";
 import { LAST_PAGE_COOKIE, startTarget } from "@/lib/appStart";
 import { LIST_BEHIND } from "@/lib/chatHistory";
+import { leaveAccount, resetLeaving } from "@/lib/leaveAccount";
 
 const last = () => {
   const raw = document.cookie.split("; ").find((c) => c.startsWith(`${LAST_PAGE_COOKIE}=`));
@@ -15,6 +16,7 @@ const last = () => {
 };
 
 afterEach(() => {
+  resetLeaving();
   document.cookie = `${LAST_PAGE_COOKIE}=; path=/; max-age=0`;
   window.history.replaceState(null, "", "/");
   router.replace.mockClear();
@@ -49,5 +51,14 @@ describe("useAppPlace", () => {
     renderHook(() => useAppPlace("/chat"));
     window.dispatchEvent(new PopStateEvent("popstate", { state: { __NA: true, [LIST_BEHIND]: true } }));
     expect(router.replace).toHaveBeenCalledWith("/chats", { scroll: false });
+  });
+
+  it("does not remember the page once the account is being left", () => {
+    window.history.replaceState(null, "", "/runtimes");
+    leaveAccount("/login", { keepUnsent: true });
+    renderHook(() => useAppPlace("/runtimes"));
+    expect(last()).toBeUndefined();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(last()).toBeUndefined();
   });
 });
