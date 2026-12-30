@@ -108,6 +108,7 @@ _TASK_ID_RE = re.compile(r"task_id=([0-9a-f-]{36})")
 _TASK_WINDOW_GRACE = timedelta(hours=1)
 
 logger = logging.getLogger("mc.token_harvester")
+_warned_read_errors: set[str] = set()
 
 # Harness tag for the operator's own interactive Claude Code sessions on the
 # host (agent_id NULL). They share ~/.claude/projects with the lead agent but
@@ -495,7 +496,7 @@ def _open_place_text(root: Path, path: str) -> io.TextIOWrapper | None:
 
 
 def harvest_file(
-    path: str, processed_lines: int = 0, *, root: Path | None = None
+    path: str, processed_lines: int = 0, *, root: Path | None = None, stopped: list[int] | None = None
 ) -> list[dict[str, Any]]:
     """Reads a JSONL file from `processed_lines` onward and returns parsed records.
 
@@ -543,6 +544,7 @@ def harvest_file(
     # (split_omp_context), INCLUDING lines before the offset-resume point.
     omp_prev_input = 0
     omp_prev_reported = False
+    lines_seen = 0
     try:
         if root is not None:
             f = _open_place_text(root, path)
@@ -552,6 +554,7 @@ def harvest_file(
             f = open(path, "r", encoding="utf-8", errors="replace")
         with f:
             for i, line in enumerate(f):
+                lines_seen = i + 1
                 line = line.strip()
                 if not line:
                     continue
@@ -601,8 +604,14 @@ def harvest_file(
                 except Exception:  # noqa: BLE001 — one hostile line never stops the file
                     continue
     except OSError as e:
+        if stopped is not None:
+            stopped.append(max(processed_lines, lines_seen))
         # No path: it may name a folder outside Argyelan (usage_scope).
-        logger.warning("harvest_file: OS error: %s", e.strerror)
+        if path not in _warned_read_errors:
+            _warned_read_errors.add(path)
+            logger.warning("harvest_file: OS error: %s", e.strerror)
+    else:
+        _warned_read_errors.discard(path)
     return records
 
 
@@ -705,13 +714,15 @@ def parse_grok_line(line: str) -> dict[str, Any] | None:
     }
 
 
-def harvest_grok_file(path: str, processed_lines: int = 0) -> list[dict[str, Any]]:
+def harvest_grok_file(path: str, processed_lines: int = 0, *, stopped: list[int] | None = None) -> list[dict[str, Any]]:
     """Reads unified.jsonl from `processed_lines` onward (offset resume,
     same convention as harvest_file — reuses model_usage_harvest_state)."""
     records: list[dict[str, Any]] = []
+    lines_seen = 0
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             for i, line in enumerate(f):
+                lines_seen = i + 1
                 if i < processed_lines:
                     continue
                 line = line.strip()
@@ -721,7 +732,14 @@ def harvest_grok_file(path: str, processed_lines: int = 0) -> list[dict[str, Any
                 if rec is not None:
                     records.append(rec)
     except OSError as e:
-        logger.warning("harvest_grok_file: OS error: %s", e.strerror)
+        if stopped is not None:
+            stopped.append(max(processed_lines, lines_seen))
+        key = f"grok:{path}"
+        if key not in _warned_read_errors:
+            _warned_read_errors.add(key)
+            logger.warning("harvest_grok_file: OS error: %s", e.strerror)
+    else:
+        _warned_read_errors.discard(f"grok:{path}")
     return records
 
 
@@ -1711,7 +1729,7 @@ async def run_harvest(
     # ── Hermes source: ~/.hermes/state.db (sqlite) — outside Argyelan ───────
     try:
         if machine and Path(hermes_state_db_path).exists():
-            await _harvest_hermes(
+            if not await _harvest_hermes(
                 session=session,
                 state_db_path=hermes_state_db_path,
                 agent_id=hermes_agent_id,
@@ -1719,7 +1737,9 @@ async def run_harvest(
                 stats=stats,
                 state_map=state_map,
                 task_workspace_map=task_workspace_map,
-            )
+            ):
+                stats["source_errors"] += 1
+                outside_read = False
         await session.commit()
     except Exception as e:
         logger.error("run_harvest: hermes source failed: %s", type(e).__name__)
@@ -1778,8 +1798,11 @@ async def run_harvest(
             try:
                 await session.rollback()
                 # A database that was away says nothing about the file: it is
-                # read again the next time.
-                if not isinstance(e, SQLAlchemyError):
+                # read again the next time. An OSError that names a file is
+                # about that file and is marked like any other file failure.
+                if not isinstance(e, SQLAlchemyError) and not (
+                    isinstance(e, OSError) and e.filename is None
+                ):
                     await _mark_place_file_failed(session, jsonl_path, before)
                 await _load_prices_and_state(session, all_prices, state_map)
             except Exception as again:  # noqa: BLE001 — the database is still away: the next pass goes on
@@ -1904,17 +1927,21 @@ async def _process_jsonl_file(
     total_lines = _count_lines(path, root=root) if root is not None else _count_lines(path)
 
     # Read lines (from offset)
+    stopped: list[int] = []
     records = (
-        harvest_file(path, processed_lines, root=root)
+        harvest_file(path, processed_lines, root=root, stopped=stopped)
         if root is not None
-        else harvest_file(path, processed_lines)
+        else harvest_file(path, processed_lines, stopped=stopped)
     )
     if cwd_translate_slug:
         for rec in records:
             rec["cwd"] = _translate_agent_cwd(rec.get("cwd", ""), cwd_translate_slug)
     if not records:
-        # File changed but no new valid lines → update state
-        await _update_harvest_state(session, state_map, key, current_mtime, total_lines)
+        if stopped:
+            await _note_failed_read(session, state_map, key, stopped[0])
+        else:
+            # File changed but no new valid lines → update state
+            await _update_harvest_state(session, state_map, key, current_mtime, total_lines)
         return
 
     # An omp line's key is "<file stem>:<id>": outside Argyelan it would name
@@ -2049,7 +2076,10 @@ async def _process_jsonl_file(
             stats["reattributed_task_id"] += 1
 
     # Update harvest state
-    await _update_harvest_state(session, state_map, key, current_mtime, total_lines)
+    if stopped:
+        await _note_failed_read(session, state_map, key, stopped[0])
+    else:
+        await _update_harvest_state(session, state_map, key, current_mtime, total_lines)
 
 
 _LOOKUP_CHUNK = 5_000  # a statement takes at most 32,767 parameters (asyncpg)
@@ -2392,6 +2422,32 @@ async def _update_harvest_state(
         session.add(state)
 
 
+async def _note_failed_read(
+    session: AsyncSession,
+    state_map: dict[str, ModelUsageHarvestState],
+    path: str,
+    processed_lines: int,
+) -> None:
+    """Keeps the first unread line and leaves mtime untouched, so the next pass
+    goes on from there."""
+    from app.utils import utcnow
+
+    state = state_map.get(path)
+    if state is None:
+        state = ModelUsageHarvestState(
+            file_path=path,
+            mtime=0.0,
+            processed_lines=processed_lines,
+            updated_at=utcnow(),
+        )
+        session.add(state)
+        state_map[path] = state
+    else:
+        state.processed_lines = max(state.processed_lines or 0, processed_lines)
+        state.updated_at = utcnow()
+        session.add(state)
+
+
 def _count_lines(path: str, *, root: Path | None = None) -> int:
     """Counts the finished lines of a file (for offset state). A last line
     without a line break may still be in the middle of being written: it is
@@ -2652,9 +2708,13 @@ async def _process_grok_file(
 
     # Blocking file read offloaded to a thread — unified.jsonl only grows,
     # but the watchdog's event loop must never stall on synchronous file I/O.
-    records = await asyncio.to_thread(harvest_grok_file, path, processed_lines)
+    stopped: list[int] = []
+    records = await asyncio.to_thread(harvest_grok_file, path, processed_lines, stopped=stopped)
     if not records:
-        await _update_harvest_state(session, state_map, key, current_mtime, current_total_lines)
+        if stopped:
+            await _note_failed_read(session, state_map, key, stopped[0])
+        else:
+            await _update_harvest_state(session, state_map, key, current_mtime, current_total_lines)
         return
 
     # Batch dedup (same pattern as _process_jsonl_file). The plain line key
@@ -2723,7 +2783,10 @@ async def _process_grok_file(
 
     # Reuse the line count taken before the read (no second blocking pass —
     # the truncation guard above already needed it).
-    await _update_harvest_state(session, state_map, key, current_mtime, current_total_lines)
+    if stopped:
+        await _note_failed_read(session, state_map, key, stopped[0])
+    else:
+        await _update_harvest_state(session, state_map, key, current_mtime, current_total_lines)
 
 
 # Hermes source: below this point the state.db is throttled the same way a
@@ -2839,7 +2902,7 @@ async def _harvest_hermes(
     *,
     cutoff_days: int = 30,
     throttle_seconds: int = _HERMES_THROTTLE_SECONDS,
-) -> None:
+) -> bool:
     """Reads Hermes' sqlite session ledger and inserts one ModelUsageEvent
     per finished session. No file-offset state in the JSONL sense (the DB
     mutates continuously) — dedup is purely message_uuid-based, so a re-run
@@ -2858,17 +2921,17 @@ async def _harvest_hermes(
     try:
         current_mtime = os.path.getmtime(state_db_path)
     except OSError:
-        return
+        return False
 
     key = usage_scope.file_key(state_db_path)
     state = await _harvest_state(session, state_map, key, legacy=state_db_path)
     now_ts = datetime.now(timezone.utc).timestamp()
     if state:
         if state.mtime == current_mtime:
-            return  # nothing written to state.db since the last read
+            return True  # nothing written to state.db since the last read
         last_run_ts = state.processed_lines or 0
         if now_ts - last_run_ts < throttle_seconds:
-            return  # changed, but we copied+read this recently — wait it out
+            return True  # changed, but we copied+read this recently — wait it out
 
     task_workspace_map = task_workspace_map or {}
     cutoff_ts = (datetime.now(timezone.utc) - timedelta(days=cutoff_days)).timestamp()
@@ -2877,12 +2940,12 @@ async def _harvest_hermes(
     if rows is None:
         # Torn/corrupt copy — deliberately do NOT persist state here so the
         # next cycle retries without waiting out the mtime/throttle gate.
-        return
+        return False
 
     stats["hermes_sessions_scanned"] += len(rows)
     if not rows:
         await _update_harvest_state(session, state_map, key, current_mtime, int(now_ts))
-        return
+        return True
 
     # A row booked before the keys were hashed carries the plain key.
     candidate_uuids = [
@@ -2961,3 +3024,4 @@ async def _harvest_hermes(
     stats["new_events"] += new_events_count
 
     await _update_harvest_state(session, state_map, key, current_mtime, int(now_ts))
+    return True

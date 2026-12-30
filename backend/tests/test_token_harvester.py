@@ -2495,6 +2495,26 @@ class TestHermesHarvestIntegration:
         assert stats["new_events"] == 1
 
 
+    async def test_a_damaged_copy_is_not_counted_as_read(self, tmp_path, async_db_session):
+        from app.models.usage_read import UsageRead
+        from app.services.token_harvester import run_harvest
+
+        db_path = tmp_path / "state.db"
+        db_path.write_text("not a sqlite database")
+
+        stats = await run_harvest(
+            async_db_session,
+            agent_base_paths=[],
+            boss_base_paths=[],
+            agent_slug_map={},
+            grok_log_path=str(tmp_path / "nonexistent_unified.jsonl"),
+            grok_sessions_path=str(tmp_path / "nonexistent_sessions"),
+            hermes_state_db_path=str(db_path),
+        )
+        assert stats["source_errors"] == 1
+        assert await async_db_session.get(UsageRead, "terminal") is None
+
+
 class TestHermesMtimeSkipAndThrottle:
     """Review fix (21.07.): the Hermes source copies+reads the whole
     state.db on every read — an unconditional per-tick copy would churn

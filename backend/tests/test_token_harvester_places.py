@@ -20,7 +20,7 @@ from sqlmodel import select
 
 from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
-from app.models.model_usage import ModelUsageEvent
+from app.models.model_usage import ModelUsageEvent, ModelUsageHarvestState
 from app.models.usage_read import UsageRead
 from app.services import token_harvester
 from app.services.token_harvester import _count_lines, _place_omp_session_files, harvest_file, run_harvest
@@ -287,11 +287,11 @@ async def test_a_file_error_is_isolated_logged_without_content_and_not_reread(se
     original = token_harvester.harvest_file
     calls = []
 
-    def flaky(path, processed_lines=0, *, root=None):
+    def flaky(path, processed_lines=0, *, root=None, **kw):
         calls.append(path)
         if "bad.jsonl" in path:
             raise RuntimeError("secret-content " + str(path))
-        return original(path, processed_lines, root=root)
+        return original(path, processed_lines, root=root, **kw)
 
     monkeypatch.setattr(token_harvester, "harvest_file", flaky)
     with caplog.at_level("ERROR"):
@@ -467,6 +467,139 @@ async def test_a_database_that_was_away_before_the_booking_is_no_mark_on_the_fil
     assert (await _harvest(session, root))["source_errors"] == 1
     await _harvest(session, root)  # the file has not changed
     assert _ids(await _events(session)) == ["d0"]
+
+
+async def test_a_database_connection_refused_as_oserror_is_no_mark_on_the_file(session, tmp_path, monkeypatch):
+    root = tmp_path / "places"
+    _place_file(root, FIRST, [_omp("d1")])
+    real, left = token_harvester._harvest_state, [1]
+
+    async def state(*a, **kw):
+        if left:
+            left.pop()
+            raise ConnectionRefusedError(111, "connection refused")
+        return await real(*a, **kw)
+
+    monkeypatch.setattr(token_harvester, "_harvest_state", state)
+    assert (await _harvest(session, root))["source_errors"] == 1
+    await _harvest(session, root)  # the file has not changed
+    assert _ids(await _events(session)) == ["d1"]
+
+
+async def test_a_file_oserror_with_a_filename_marks_the_place_file(session, tmp_path, monkeypatch):
+    root = tmp_path / "places"
+    path = _place_file(root, FIRST, [_omp("f1")])
+    real, left = token_harvester.harvest_file, [1]
+
+    def read(p, processed_lines=0, **kw):
+        if left:
+            left.pop()
+            raise PermissionError(13, "permission denied", p)
+        return real(p, processed_lines, **kw)
+
+    monkeypatch.setattr(token_harvester, "harvest_file", read)
+    assert (await _harvest(session, root))["source_errors"] == 1
+    await _harvest(session, root)  # the file has not changed: set aside
+    assert _ids(await _events(session)) == []
+    monkeypatch.setattr(token_harvester, "harvest_file", real)
+    os.utime(path, (path.stat().st_mtime + 5,) * 2)
+    await _harvest(session, root)
+    assert _ids(await _events(session)) == ["f1"]
+
+
+class _BreakingFile:
+    """A readable file that raises an OSError after a few lines."""
+
+    def __init__(self, inner, after: int):
+        self.inner, self.after, self.seen = inner, after, 0
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self.seen >= self.after:
+            raise OSError(5, "input/output error")
+        line = next(self.inner)
+        self.seen += 1
+        return line
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.inner.close()
+
+
+async def test_a_read_error_in_the_middle_is_read_again_from_that_line(session, tmp_path, monkeypatch):
+    root = tmp_path / "places"
+    _place_file(root, FIRST, [_omp("r1"), _omp("r2"), _omp("r3")])
+    real, left = token_harvester._open_place_text, [2]
+
+    def open_text(*a, **kw):
+        handle = real(*a, **kw)
+        if handle is not None and left[0]:
+            left[0] -= 1
+            if not left[0]:
+                return _BreakingFile(handle, 1)
+        return handle
+
+    monkeypatch.setattr(token_harvester, "_open_place_text", open_text)
+    await _harvest(session, root)
+    assert _ids(await _events(session)) == ["r1"]
+    await _harvest(session, root)
+    rows = await _events(session)
+    assert sorted(_ids(rows)) == ["r1", "r2", "r3"]
+    assert sum(e.input_tokens + e.cache_read_tokens for e in rows) == 3 * 28848
+    assert sum(e.output_tokens for e in rows) == 3 * 135
+    first = await _numbers(session)
+    await _harvest(session, root)
+    assert await _numbers(session) == first
+
+
+async def test_an_error_every_time_over_three_rounds_keeps_the_first_unread_line(
+    session, tmp_path, monkeypatch, caplog
+):
+    root = tmp_path / "places"
+    _place_file(root, FIRST, [_omp("r1"), _omp("r2"), _omp("r3")])
+    real = token_harvester._open_place_text
+    calls = []
+
+    def open_text(*a, **kw):
+        handle = real(*a, **kw)
+        calls.append(1)
+        if handle is not None and len(calls) % 2 == 0:
+            return _BreakingFile(handle, 1)
+        return handle
+
+    monkeypatch.setattr(token_harvester, "_open_place_text", open_text)
+    with caplog.at_level("WARNING", logger="mc.token_harvester"):
+        for _ in range(3):
+            await _harvest(session, root)
+    assert _ids(await _events(session)) == ["r1"]
+    assert len([r for r in caplog.records if "OS error" in r.getMessage()]) == 1
+    assert (await session.exec(select(ModelUsageHarvestState))).one().processed_lines == 1
+    monkeypatch.setattr(token_harvester, "_open_place_text", real)
+    await _harvest(session, root)
+    rows = await _events(session)
+    assert sorted(_ids(rows)) == ["r1", "r2", "r3"]
+    assert sum(e.input_tokens + e.cache_read_tokens for e in rows) == 3 * 28848
+    assert sum(e.output_tokens for e in rows) == 3 * 135
+
+
+async def test_a_finished_broken_line_in_the_middle_is_skipped_once_and_never_reread(session, tmp_path):
+    root = tmp_path / "places"
+    path = _place_file(root, FIRST, [_omp("first"), "{not json", _omp("last")])
+    await _harvest(session, root)
+    assert sorted(_ids(await _events(session))) == ["first", "last"]
+    assert (await session.exec(select(ModelUsageHarvestState))).one().processed_lines == 3
+    await _harvest(session, root)
+    assert sorted(_ids(await _events(session))) == ["first", "last"]
+    with path.open("a") as fh:
+        fh.write(_omp("next") + "\n")
+    os.utime(path, (path.stat().st_mtime + 5,) * 2)
+    await _harvest(session, root)
+    assert sorted(_ids(await _events(session))) == ["first", "last", "next"]
+    assert (await session.exec(select(ModelUsageHarvestState))).one().processed_lines == 4
 
 
 async def test_a_helpers_folder_that_is_a_link_is_not_entered(tmp_path):

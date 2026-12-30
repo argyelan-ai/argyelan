@@ -954,6 +954,28 @@ async def test_a_prefixed_model_name_finds_its_price(session):
     assert _source(await _overview(session, "machine"), "boxes")["local"]["list_usd"] == pytest.approx(1.0)
 
 
+async def test_a_windows_path_model_name_finds_its_price(session):
+    host = await _boxes(session, first_seen=NOW - timedelta(days=30))
+    _price(session, LOCAL_MODEL, out=1.0)
+    _box_hour(session, host, NOW - timedelta(hours=2), model="C:\\models\\" + LOCAL_MODEL, generated=1_000_000)
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "boxes")["local"]["list_usd"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("host_enabled, runtime_enabled, readable", [
+    (True, True, True), (True, False, False), (False, True, False), (False, False, False)])
+async def test_boxes_reader_requires_an_enabled_host_and_slot_runtime(session, host_enabled, runtime_enabled, readable):
+    host = Host(slug="box-read", display_name="Box read", kind="agent", enabled=host_enabled)
+    session.add(host)
+    await session.flush()
+    session.add(Runtime(slug="rt-a", display_name="A", runtime_type="openai_compatible",
+                        endpoint="http://box-a.invalid:8000/v1", model_identifier=LOCAL_MODEL,
+                        host_id=host.id, enabled=runtime_enabled, is_slot=True))
+    await session.commit()
+    readers = await usage_scope.readers(session)
+    assert next(r for r in readers if r["id"] == "boxes")["readable"] is readable
+
+
 # Around midnight and a week change in Berlin, on the autumn clock change
 # (Sunday 2026-10-25, 03:00 CEST -> 02:00 CET) and the spring one (2026-03-29).
 _NOWS = [
