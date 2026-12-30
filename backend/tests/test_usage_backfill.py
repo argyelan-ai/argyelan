@@ -805,6 +805,13 @@ async def test_collector_and_script_agree_field_by_field_and_are_idempotent_both
     )
     script_rows = await all_rows()
     script_snap = snapshot(script_rows)
+
+    # Alone, each books the same rows. Only the name kept for the answer may
+    # differ (the best line's or the first line's): message_id is the key.
+    def unnamed(rows):
+        return sorted(({k: v for k, v in r.items() if k != "message_uuid"} for r in rows), key=str)
+
+    assert unnamed(script_snap) == unnamed(collector_snap)
     collector2 = await run_harvest(session, **harvest_kwargs)
     assert collector2.get("new_events", 0) == 0
     assert collector2.get("raised_events", 0) == 0

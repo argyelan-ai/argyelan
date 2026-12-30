@@ -923,7 +923,7 @@ async def _aggregate(
                 elif old_cost is None and new_cost is not None:
                     for store, k in ((report.rows, key), (report.models, mkey)):
                         store[k].price_filled_rows += 1
-                if (old_cost is not None and "cost_usd" not in update_fields
+                if (old_cost is not None and "cost_usd" not in update_fields and "cost_fresh_usd" in update_fields
                         and all(update_fields.get(name) is None for name in COST_COLUMNS[1:])):
                     for store, k in ((report.rows, key), (report.models, mkey)):
                         store[k].kept_old_cost_rows += 1
