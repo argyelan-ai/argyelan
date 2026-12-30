@@ -158,11 +158,12 @@ def test_the_record_says_them_and_the_next_end_has_them_with_their_own_time(tmp_
     sess.close()
 
 
-def test_the_same_count_again_writes_nothing(tmp_path):
+def test_the_same_count_again_writes_nothing(tmp_path, monkeypatch):
     client = Counting()
     sess = start(tmp_path, client)
     ask_first(sess)
     before = context(sess), len(lines(tmp_path))
+    monkeypatch.setattr(acp_chat, "_now_iso", lambda: "2099-01-01T00:00:00Z")
     sess._count_context()
     assert len(client.asked) == 2 and (context(sess), len(lines(tmp_path))) == before
     sess.close()
@@ -520,3 +521,23 @@ def test_a_mirror_with_nonsense_does_not_stop_the_start(tmp_path, stored):
     again = start(tmp_path, Counting(offers=False))
     assert context(again)["used"] == BASE + 1100 and "breakdown" not in context(again)
     again.close()
+
+
+@pytest.mark.parametrize("session, keeps", [("sid-old", True), ("sid-other", False)])
+def test_a_switch_takes_the_parts_only_within_the_same_session(tmp_path, session, keeps):
+    from test_acp_chat_switch import A as CHAT, EV1, FakeMc, Pool, _client, _open
+
+    mc = FakeMc()
+    p = Pool(tmp_path, mc, [_client(), _client(sid=session)])
+    try:
+        chat = _open(p)
+        assert chat.wait_idle(5)
+        split = {"at": None, "parts": [{"id": "other", "label": "x", "tokens": 5}], "reserve": 1}
+        chat._context = {"used": 5, "size": 10, "pct": 50.0, "breakdown": split}
+        p.send({"op": "switch", "chatId": CHAT, "switchEventId": EV1, "action": "resume",
+                "nativeSessionId": session, "tryNativeLoad": True})
+        assert wait_for(lambda: mc.reports) and chat.wait_idle(5)
+        assert mc.reports[0][2]["nativeSessionId"] == session and mc.reports[0][2]["nativeResume"] is True
+        assert ("breakdown" in chat.state()["context"]) is keeps
+    finally:
+        p.close()
