@@ -8,7 +8,7 @@
  * (`scripts/chat-dev`) answers all of it.
  */
 import { BASE_URL, getToken } from "@/lib/authToken";
-import { endSession } from "@/lib/endSession";
+import { leaveAccount } from "@/lib/leaveAccount";
 import { withStreamTicket } from "@/lib/streamTicket";
 import { attachments, cleanState, whoOf } from "./clean";
 import type { ChatCommandList, ChatEntry, ChatFileList, ChatStateDoc, Delivery, EntriesPage, Known, LivePart, Origin, SentAttachment } from "./types";
@@ -209,7 +209,7 @@ export async function call<T>(path: string, init: RequestInit = {}, timeout = TI
     throw new Unreachable(String(e));
   }
   if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
-    endSession("/login", { keepUnsent: true });
+    leaveAccount("/login", { keepUnsent: true });
   }
   if (!res.ok || res.status >= 500) failed(res, body);
   return (body ? JSON.parse(body) : undefined) as T;
@@ -236,7 +236,7 @@ export async function callBlob(path: string, init: RequestInit = {}, timeout = T
     throw new Unreachable(String(e));
   }
   if (res.status === 401 && typeof window !== "undefined" && !path.includes("/auth/")) {
-    endSession("/login", { keepUnsent: true });
+    leaveAccount("/login", { keepUnsent: true });
   }
   if (!blob || res.status >= 500) failed(res, body);
   return blob;

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { useKeyboardInset } from "@/hooks/useKeyboardInset";
 import { usePageBeacon } from "@/hooks/usePageBeacon";
 import { startThemeSync } from "@/lib/theme";
-import { startSessionWatch } from "@/lib/endSession";
+import { startSessionWatch } from "@/lib/leaveAccount";
 import { VoiceCallRoot } from "@/components/voice/live/VoiceLiveCall";
 
 export function Providers({ children }: { children: React.ReactNode }) {

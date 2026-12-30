@@ -127,7 +127,7 @@ import type { ProgressRequest } from "@/components/voice/live/progress";
 import type { LastNight, NightConfig, NightConfigUpdate, NightEntry, NightTonight } from "./nightShift";
 
 import { AUTH_TOKEN_KEY, BASE_URL, getToken } from "./authToken";
-import { endSession, USER_INFO_KEY } from "./endSession";
+import { leaveAccount, USER_INFO_KEY } from "./leaveAccount";
 import { withStreamTicket } from "./streamTicket";
 
 export { AUTH_TOKEN_KEY, BASE_URL, getToken, USER_INFO_KEY };
@@ -136,7 +136,7 @@ export { AUTH_TOKEN_KEY, BASE_URL, getToken, USER_INFO_KEY };
 const DELIVERABLE_VIEW_PREFIX = "/api/v1/deliverable-view/";
 
 export function clearToken() {
-  if (typeof window !== "undefined") endSession("/login", { keepUnsent: true });
+  if (typeof window !== "undefined") leaveAccount("/login", { keepUnsent: true });
 }
 
 /** The operator signs out on this device: with the session goes every chat
@@ -147,9 +147,9 @@ export function signOut() {
   try {
     forgetUnsent(localStorage);
   } catch {
-    /* blocked storage: endSession still reloads */
+    /* blocked storage: leaveAccount still reloads */
   }
-  endSession("/login");
+  leaveAccount("/login");
 }
 
 /** A password change signs out every other session; the backend hands the
@@ -549,7 +549,7 @@ export const api = {
         if (previous && (previous.id !== fresh.id || previous.role !== fresh.role)) {
           const next = { id: fresh.id, email: fresh.email, name: fresh.name, role: fresh.role };
           setStoredUser(next);
-          endSession(window.location.href, { keepAuth: true, keepUnsent: previous.id === next.id });
+          leaveAccount(null, { keepAuth: true, keepUnsent: true });
         }
         return fresh;
       }),

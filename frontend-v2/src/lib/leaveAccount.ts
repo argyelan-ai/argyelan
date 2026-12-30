@@ -31,6 +31,7 @@ export const SESSION_DEVICE_KEYS: Record<string, true> = {
   mc_locale_reload: true,
   mc_locale_none: true,
   mc_locale_picked: true,
+  "mc-update-reloaded": true,
   "chat.tab": true,
   "mc-app-in-tab": true,
 };
@@ -58,7 +59,6 @@ export const PERSON_STORAGE_PREFIXES = [
   "chat.resent.",
 ];
 export const SESSION_PERSON_KEYS: Record<string, true> = {
-  "mc-update-reloaded": true,
   "mc.bench.w1.truncationAck": true,
 };
 
@@ -101,6 +101,19 @@ function isUnsentKey(key: string): boolean {
   return UNSENT_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
+function clearSessionTabStorage(): void {
+  const session = safeStorage("sessionStorage");
+  if (!session) return;
+  for (const key of storageKeys(session)) {
+    if (key in SESSION_DEVICE_KEYS) continue;
+    try {
+      session.removeItem(key);
+    } catch {
+      /* blocked storage */
+    }
+  }
+}
+
 function sanitizeAppState(storage: Storage): void {
   try {
     const raw = storage.getItem("mc-app-state");
@@ -140,17 +153,7 @@ function clearPersonStorage(options: { keepUnsent?: boolean; keepAuth?: boolean 
     }
     sanitizeAppState(local);
   }
-  const session = safeStorage("sessionStorage");
-  if (session) {
-    for (const key of storageKeys(session)) {
-      if (key in SESSION_DEVICE_KEYS) continue;
-      try {
-        session.removeItem(key);
-      } catch {
-        /* blocked storage */
-      }
-    }
-  }
+  clearSessionTabStorage();
 }
 
 function replace(where: string): void {
@@ -164,12 +167,23 @@ function replace(where: string): void {
   }
 }
 
-export interface EndSessionOptions {
+function reloadPage(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.location.reload();
+  } catch {
+    /* navigation unavailable */
+  }
+}
+
+export type LeaveWhere = string | (() => string | Promise<string>) | null;
+
+export interface LeaveAccountOptions {
   /** Keep unsent chat messages/drafts (expired session: same person returns). */
   keepUnsent?: boolean;
   /** Keep the auth pair already in storage (role change / new token same person). */
   keepAuth?: boolean;
-  /** New credentials to write after clearing (login / register). */
+  /** New credentials to overwrite the old pair with (login / register). */
   next?: { token: string; user: unknown };
   /** Work that needs the new token before the reload (locale lookup). */
   beforeReplace?: () => void | Promise<void>;
@@ -178,17 +192,9 @@ export interface EndSessionOptions {
 /**
  * Clear everything that belongs to a person, then load the page anew. One
  * place for sign-out, 401, login over an old session and account changes.
- * `where` may resolve late (login needs first-run/locale server answers).
+ * `null` reloads the current page in place (safe with a URL hash).
  */
-export function endSession(
-  where: string | (() => string | Promise<string>),
-  options: EndSessionOptions = {},
-): Promise<void> {
-  try {
-    clearPersonStorage(options);
-  } catch {
-    /* storage blocked: still reload */
-  }
+export function leaveAccount(where: LeaveWhere, options: LeaveAccountOptions = {}): Promise<void> {
   if (options.next) {
     const local = safeStorage("localStorage");
     if (local) {
@@ -200,7 +206,15 @@ export function endSession(
       }
     }
   }
-  const resolveWhere = async (): Promise<string> => {
+  try {
+    clearPersonStorage({
+      keepUnsent: options.keepUnsent,
+      keepAuth: options.keepAuth || !!options.next,
+    });
+  } catch {
+    /* storage blocked: still reload */
+  }
+  const resolveWhere = async (): Promise<void> => {
     if (options.beforeReplace) {
       try {
         await options.beforeReplace();
@@ -208,13 +222,19 @@ export function endSession(
         /* locale lookup failure must not prevent navigation */
       }
     }
-    return typeof where === "string" ? where : await where();
+    if (where === null) {
+      reloadPage();
+      return;
+    }
+    const target = typeof where === "string" ? where : await where();
+    replace(target);
   };
-  if (typeof where === "string" && !options.beforeReplace) {
-    replace(where);
+  if ((typeof where === "string" || where === null) && !options.beforeReplace) {
+    if (where === null) reloadPage();
+    else replace(where);
     return Promise.resolve();
   }
-  return resolveWhere().then(replace);
+  return resolveWhere();
 }
 
 function readStoredUser(): { id: string; email: string; name: string; role: string } | null {
@@ -240,8 +260,13 @@ interface SessionSnapshot {
   user: { id: string; email: string; name: string; role: string } | null;
 }
 
-/** Watch another tab's sign-out or account/role change; a new token for the
- *  same person is not an account change. Mounted once in Providers. */
+/**
+ * Watch another tab's sign-out or account/role change; a new token for the
+ * same person is not an account change. The changing tab owns localStorage,
+ * so this clears only its own tab storage and reloads — it never writes or
+ * removes a local key. A token before its user is written waits for the next
+ * event. Mounted once in Providers.
+ */
 export function startSessionWatch(): () => void {
   if (typeof window === "undefined") return () => {};
   const local = safeStorage("localStorage");
@@ -263,15 +288,19 @@ export function startSessionWatch(): () => void {
     const next = snapshot();
     const prevOwner = owner(seen);
     const nextOwner = owner(next);
-    const samePerson = prevOwner !== "" && seen.user?.id === next.user?.id;
-    const hadToken = seen.token !== "";
+    const prevToken = seen.token;
     seen = next;
+    if (next.token && !next.user) return; // login writes token first; wait for user
     if (!next.token) {
-      if (hadToken) endSession("/login", { keepUnsent: true });
+      if (prevToken) {
+        clearSessionTabStorage();
+        reloadPage();
+      }
       return;
     }
     if (prevOwner && prevOwner === nextOwner) return; // same person, new token
-    endSession(window.location.href, { keepAuth: true, keepUnsent: samePerson });
+    clearSessionTabStorage();
+    reloadPage();
   };
   window.addEventListener("storage", onStorage);
   return () => window.removeEventListener("storage", onStorage);

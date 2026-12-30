@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
@@ -28,7 +27,6 @@ export default function SidebarFooter({
 }) {
   const t = useTranslations("shell");
   const tNav = useTranslations("nav");
-  const router = useRouter();
   const { currentUser, sidebarCollapsed, toggleSidebar } = useAppStore();
 
   const { data: status, isError } = useQuery({
@@ -68,7 +66,6 @@ export default function SidebarFooter({
 
   function handleLogout() {
     signOut();
-    router.replace("/login");
   }
 
   if (collapsed) {

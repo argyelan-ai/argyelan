@@ -18,9 +18,9 @@ import {
   PERSON_STORAGE_PREFIXES,
   SESSION_DEVICE_KEYS,
   SESSION_PERSON_KEYS,
-  endSession,
+  leaveAccount,
   startSessionWatch,
-} from "@/lib/endSession";
+} from "@/lib/leaveAccount";
 import { call } from "@/lib/chatCore/transport";
 
 function freshStorage() {
@@ -39,7 +39,8 @@ function freshStorage() {
 
 const admin = { id: "u-admin", email: "admin@example.test", name: "Admin", role: "admin" };
 const replace = vi.fn();
-let fakeLocation: { pathname: string; href: string; replace: (url: string) => void };
+const reload = vi.fn();
+let fakeLocation: { pathname: string; href: string; replace: (url: string) => void; reload: () => void };
 let stopWatch: (() => void) | null = null;
 const realFetch = global.fetch;
 
@@ -47,7 +48,8 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", freshStorage());
   vi.stubGlobal("sessionStorage", freshStorage());
   replace.mockClear();
-  fakeLocation = { pathname: "/", href: "http://localhost/", replace };
+  reload.mockClear();
+  fakeLocation = { pathname: "/", href: "http://localhost/", replace, reload };
   Object.defineProperty(window, "location", { value: fakeLocation, configurable: true });
   localStorage.setItem(AUTH_TOKEN_KEY, "admin-token");
   localStorage.setItem(USER_INFO_KEY, JSON.stringify(admin));
@@ -61,7 +63,7 @@ afterEach(() => {
   global.fetch = realFetch;
 });
 
-describe("endSession", () => {
+describe("leaveAccount", () => {
   it("sign-out clears every person key, keeps device prefs, and reloads /login", () => {
     localStorage.setItem("mc_theme", "light");
     localStorage.setItem("mc_locale", "de");
@@ -75,6 +77,7 @@ describe("endSession", () => {
     localStorage.setItem("chat.outbox.u-admin.c1.m1", "{}");
     localStorage.setItem("chat.written..c1", "[]");
     sessionStorage.setItem("mc_locale_reload", "de");
+    sessionStorage.setItem("mc-update-reloaded", "run-1");
     sessionStorage.setItem("mc.bench.w1.truncationAck", "[]");
 
     signOut();
@@ -84,6 +87,7 @@ describe("endSession", () => {
     expect(localStorage.getItem("mc_locale")).toBe("de");
     expect(localStorage.getItem("mc.sidebar.width")).toBe("240");
     expect(sessionStorage.getItem("mc_locale_reload")).toBe("de");
+    expect(sessionStorage.getItem("mc-update-reloaded")).toBe("run-1");
     const appState = JSON.parse(localStorage.getItem("mc-app-state")!);
     expect(appState.state.activeBoardId).toBeNull();
     expect(appState.state.sidebarCollapsed).toBe(true);
@@ -184,31 +188,80 @@ describe("endSession", () => {
     localStorage.setItem(AUTH_TOKEN_KEY, "new-token-same-person");
     window.dispatchEvent(new StorageEvent("storage", { key: AUTH_TOKEN_KEY, newValue: "new-token-same-person" }));
     expect(replace).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
     expect(localStorage.getItem("mc.newChat.project")).toBe("kept");
   });
 
-  it("an owner or role change from another tab clears and reloads", () => {
+  it("an owner or role change from another tab reloads without touching localStorage", () => {
+    fakeLocation.pathname = "/settings";
+    fakeLocation.href = "http://localhost/settings#role";
     stopWatch = startSessionWatch();
     localStorage.setItem("mc.newChat.project", "old");
-    localStorage.setItem(USER_INFO_KEY, JSON.stringify({ ...admin, role: "viewer" }));
-    window.dispatchEvent(new StorageEvent("storage", { key: USER_INFO_KEY, newValue: JSON.stringify({ ...admin, role: "viewer" }) }));
-    expect(replace).toHaveBeenCalledWith(window.location.href);
-    expect(localStorage.getItem("mc.newChat.project")).toBeNull();
+    sessionStorage.setItem("mc.bench.w1.truncationAck", "[]");
+    sessionStorage.setItem("mc-update-reloaded", "run-1");
+    const nextUser = JSON.stringify({ ...admin, role: "viewer" });
+    localStorage.setItem(USER_INFO_KEY, nextUser);
+    const setItem = vi.spyOn(localStorage, "setItem");
+    const removeItem = vi.spyOn(localStorage, "removeItem");
+    window.dispatchEvent(new StorageEvent("storage", { key: USER_INFO_KEY, newValue: nextUser }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(localStorage.getItem("mc.newChat.project")).toBe("old");
     expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe("admin-token");
+    expect(localStorage.getItem(USER_INFO_KEY)).toBe(nextUser);
+    expect(sessionStorage.getItem("mc.bench.w1.truncationAck")).toBeNull();
+    expect(sessionStorage.getItem("mc-update-reloaded")).toBe("run-1");
   });
 
-  it("a cross-tab sign-out clears token/user and reloads /login", () => {
+  it("a cross-tab sign-out reloads without touching localStorage", () => {
     stopWatch = startSessionWatch();
     localStorage.setItem("mc.newChat.project", "old");
     localStorage.removeItem(AUTH_TOKEN_KEY);
+    const setItem = vi.spyOn(localStorage, "setItem");
+    const removeItem = vi.spyOn(localStorage, "removeItem");
     window.dispatchEvent(new StorageEvent("storage", { key: AUTH_TOKEN_KEY, newValue: null }));
-    expect(replace).toHaveBeenCalledWith("/login");
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
     expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
-    expect(localStorage.getItem(USER_INFO_KEY)).toBeNull();
-    expect(localStorage.getItem("mc.newChat.project")).toBeNull();
+    expect(localStorage.getItem(USER_INFO_KEY)).not.toBeNull();
+    expect(localStorage.getItem("mc.newChat.project")).toBe("old");
   });
 
-  it("a profile answer with another role clears and reloads, keeping drafts", async () => {
+  it("waits when the new token is present before the user, without touching localStorage", () => {
+    stopWatch = startSessionWatch();
+    localStorage.setItem("chat.draft.u-admin.c1.tab", "keep");
+    localStorage.setItem("mc.newChat.project", "old");
+    localStorage.removeItem(USER_INFO_KEY);
+    localStorage.setItem(AUTH_TOKEN_KEY, "member-token");
+    const setItem = vi.spyOn(localStorage, "setItem");
+    const removeItem = vi.spyOn(localStorage, "removeItem");
+    window.dispatchEvent(new StorageEvent("storage", { key: AUTH_TOKEN_KEY, newValue: "member-token" }));
+    expect(reload).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).toBe("keep");
+
+    const memberUser = JSON.stringify({ id: "u-member", email: "m@example.test", name: "Member", role: "viewer" });
+    localStorage.setItem(USER_INFO_KEY, memberUser);
+    setItem.mockClear();
+    removeItem.mockClear();
+    window.dispatchEvent(new StorageEvent("storage", { key: USER_INFO_KEY, newValue: memberUser }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBe("member-token");
+    expect(localStorage.getItem(USER_INFO_KEY)).toBe(memberUser);
+    expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).toBe("keep");
+  });
+
+  it("a profile answer with another role reloads in place even with a hash, keeping drafts", async () => {
+    fakeLocation.pathname = "/settings";
+    fakeLocation.href = "http://localhost/settings#role";
     localStorage.setItem("mc.newChat.project", "old");
     localStorage.setItem("chat.draft.u-admin.c1.tab", "keep");
     global.fetch = vi.fn().mockResolvedValue({
@@ -217,10 +270,29 @@ describe("endSession", () => {
       json: async () => ({ ...admin, role: "viewer" }),
     } as unknown as Response);
     await api.auth.me();
-    expect(replace).toHaveBeenCalledWith(window.location.href);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
     expect(localStorage.getItem("mc.newChat.project")).toBeNull();
     expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).toBe("keep");
     expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).role).toBe("viewer");
+  });
+
+  it("a profile answer for another owner reloads in place and keeps drafts", async () => {
+    fakeLocation.pathname = "/settings";
+    fakeLocation.href = "http://localhost/settings#profile";
+    localStorage.setItem("mc.newChat.project", "old");
+    localStorage.setItem("chat.draft.u-admin.c1.tab", "keep");
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: "u-member", email: "m@example.test", name: "Member", role: "viewer" }),
+    } as unknown as Response);
+    await api.auth.me();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replace).not.toHaveBeenCalled();
+    expect(localStorage.getItem("mc.newChat.project")).toBeNull();
+    expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).toBe("keep");
+    expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id).toBe("u-member");
   });
 
   it("does not loop on /login and survives blocked storage", async () => {
@@ -233,9 +305,9 @@ describe("endSession", () => {
       removeItem: () => { throw new Error("blocked"); },
       clear: () => { throw new Error("blocked"); },
     });
-    await expect(endSession("/login")).resolves.toBeUndefined();
+    await expect(leaveAccount("/login")).resolves.toBeUndefined();
     expect(replace).not.toHaveBeenCalled();
-    await expect(endSession("/")).resolves.toBeUndefined();
+    await expect(leaveAccount("/")).resolves.toBeUndefined();
     expect(replace).toHaveBeenCalledWith("/");
   });
 

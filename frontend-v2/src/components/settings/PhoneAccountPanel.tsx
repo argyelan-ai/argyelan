@@ -10,7 +10,6 @@
  * sidebar keeps its board picker and account footer, unchanged.
  */
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, LogOut } from "lucide-react";
@@ -44,7 +43,6 @@ function BoardMark({ board }: { board: Board | null }) {
 export function PhoneAccountPanel() {
   const t = useTranslations("settings.phoneAccount");
   const tNav = useTranslations("nav");
-  const router = useRouter();
   const { currentUser, activeBoardId, setActiveBoardId } = useAppStore();
   const [boardsOpen, setBoardsOpen] = useState(false);
   const health = useSystemHealth();
@@ -57,7 +55,6 @@ export function PhoneAccountPanel() {
 
   function logout() {
     signOut();
-    router.replace("/login");
   }
 
   const initial = (currentUser?.name?.[0] ?? "?").toUpperCase();

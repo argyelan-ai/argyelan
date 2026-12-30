@@ -7,9 +7,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { setTheme } from "@/lib/theme";
 
+const nav = vi.hoisted(() => ({ replace: vi.fn() }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
-  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useRouter: () => ({ replace: nav.replace, push: vi.fn() }),
 }));
 vi.mock("@/lib/api", () => ({
   api: { system: { status: () => Promise.resolve({ components: { database: { status: "ok" }, redis: { status: "ok" } } }) } },
@@ -31,6 +32,7 @@ function renderFooter(collapsed: boolean) {
 }
 
 beforeEach(() => {
+  nav.replace.mockClear();
   const m = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (k: string) => m.get(k) ?? null,
@@ -48,5 +50,11 @@ describe("SidebarFooter theme switch", () => {
     expect(btn).toHaveAttribute("aria-label", "Theme: Dark — switch to Light");
     fireEvent.click(btn);
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+  });
+
+  it("logs out without a router navigation", () => {
+    renderFooter(false);
+    fireEvent.click(screen.getByRole("button", { name: /log out/i }));
+    expect(nav.replace).not.toHaveBeenCalled();
   });
 });

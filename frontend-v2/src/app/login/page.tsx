@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
-import { endSession } from "@/lib/endSession";
+import { leaveAccount } from "@/lib/leaveAccount";
 import { apiErrorStatus } from "@/lib/apiStatus";
 import { postLoginPath } from "@/lib/firstRun";
 import { nextPath } from "@/lib/loginReturn";
@@ -94,7 +94,7 @@ export default function LoginPage() {
           ? await api.auth.register(email.trim(), name.trim(), password)
           : await api.auth.login(email.trim(), password);
 
-      await endSession(
+      await leaveAccount(
         async () => {
           // First registration -> setup wizard; a later login goes there too
           // while the wizard is still pending (lib/firstRun.ts).
@@ -103,6 +103,7 @@ export default function LoginPage() {
           return (landing === "/" && nextPath(window.location.search, window.location.origin)) || landing;
         },
         {
+          keepUnsent: true,
           next: { token: res.access_token, user: res.user },
           beforeReplace: async () => {
             await adoptSavedLocaleAfterLogin();
