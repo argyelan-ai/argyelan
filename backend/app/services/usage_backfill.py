@@ -44,6 +44,7 @@ from app.models.model_usage import (
 from app.models.runtime import Runtime
 from app.models.task import Task
 from app.services import token_harvester, usage_scope
+from app.services.harness_compat import usage_keyed_by_session_file, usage_program
 from app.services.token_harvester import (
     _HEAD_TRANSCRIPT_GLOBS,
     _RUN_ID_RE,
@@ -491,13 +492,7 @@ def _scan_file(source: SourceFile) -> tuple[bool, int]:
 
 
 def _program_of_row(row: ModelUsageEvent) -> str:
-    harness = row.harness or ""
-    source = row.source_file or ""
-    if harness in ("omp", "head-omp") or "/omp-sessions/" in source:
-        return "omp"
-    if harness in (OPERATOR_SESSION_HARNESS, HOST_CLI_HARNESS, "head-claude") or "claude-config" in source:
-        return "claude"
-    return harness or "unknown"
+    return usage_program(row.harness, row.source_file)
 
 
 def _model_label(model: Any) -> str:
@@ -641,7 +636,7 @@ async def _build_answers(
             if ts < since:
                 continue
             raw_uuid = rec["uuid"]
-            if source.outside and rec.get("harness") == "omp":
+            if source.outside and usage_keyed_by_session_file(rec.get("harness")):
                 event_uuid = usage_scope.line_key(raw_uuid)
                 legacy = [raw_uuid]
             else:
