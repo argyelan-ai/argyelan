@@ -5,6 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { call } from "./transport";
+import { isLeaving } from "../leaveAccount";
 
 export interface ProjectBranch {
   name: string;
@@ -51,8 +52,6 @@ export function newerBranch(project: Project): ProjectBranch | null {
 }
 
 // ── what "New chat" begins with ───────────────────────────────────────────
-
-import { isLeaving } from "../leaveAccount";
 
 const CHOICE = "mc.newChat.project";
 const branchKey = (id: string) => `mc.projectBranch.${id}`;

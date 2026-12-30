@@ -16,6 +16,7 @@
 
 import { formatAgeRounded, formatDuration } from "./taskDetail/format";
 import type { ChatEvent } from "./chatTypes";
+import { isLeaving } from "./leaveAccount";
 
 export type HeadPairStatus = "ok" | "experimental" | "blocked";
 export type HeadLocality = "local" | "cloud";
@@ -354,8 +355,6 @@ export function isHeadsDisabled(err: unknown): boolean {
 }
 
 // ── Remembered pair (per viewer, convenience only) ──────────────────────────
-
-import { isLeaving } from "./leaveAccount";
 
 const REMEMBER_KEY = "mc.heads.lastPair";
 
