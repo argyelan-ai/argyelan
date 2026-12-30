@@ -297,13 +297,22 @@ async def readers(session: AsyncSession) -> list[dict[str, object]]:
     ``readable`` is false when the folder is not mounted into the backend —
     the normal case on a fresh install; a switch that is on would then count
     nothing from that source, and the page must say so."""
+    from app.models.host import Host
     from app.models.runtime import Runtime
     from app.services.token_harvester import outside_source_paths
 
     paths = outside_source_paths()
     boxes = (
         await session.exec(
-            select(Runtime.id).where(Runtime.is_slot.is_(True), Runtime.host_id.isnot(None)).limit(1)
+            select(Runtime.id)
+            .join(Host, Host.id == Runtime.host_id)
+            .where(
+                Runtime.is_slot.is_(True),
+                Runtime.host_id.isnot(None),
+                Runtime.enabled.is_(True),
+                Host.enabled.is_(True),
+            )
+            .limit(1)
         )
     ).first()
     return [
