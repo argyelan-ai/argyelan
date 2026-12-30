@@ -5,6 +5,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { call } from "./transport";
+import { isLeaving } from "../leaveAccount";
 
 export interface ProjectBranch {
   name: string;
@@ -62,6 +63,7 @@ const stored = (key: string): string | null => {
   }
 };
 const store = (key: string, value: string | null) => {
+  if (isLeaving()) return;
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);

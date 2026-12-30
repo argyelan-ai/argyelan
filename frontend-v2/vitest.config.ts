@@ -11,6 +11,8 @@ import path from "path";
 // reason — never to hide a failure.
 const NEEDS_NODE_GLOBALS = [
   "src/lib/__tests__/chatHistory.test.ts", // spies on performance.getEntriesByType
+  "src/lib/__tests__/leaveAccount.test.tsx", // stubs window.location.replace
+  "src/app/login/__tests__/signIn.test.tsx", // stubs window.location.replace
   "src/verticals/bench_studio/__tests__/ChallengeDetail.test.tsx", // redefines window.location
 ];
 

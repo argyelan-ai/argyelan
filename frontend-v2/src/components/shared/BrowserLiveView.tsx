@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
+import { isLeaving } from "@/lib/leaveAccount";
 import { Filter, Maximize2, Minimize2, MonitorOff, RefreshCw, RotateCcw, Loader2, X } from "lucide-react";
 import { api, browserLiveWsUrl } from "@/lib/api";
 import { C, STATUS_TEXT, alpha } from "@/lib/colors";
@@ -283,6 +284,7 @@ function readShowAllTabs(agentId: string): boolean {
 }
 
 function writeShowAllTabs(agentId: string, value: boolean): void {
+  if (isLeaving()) return;
   try {
     if (value) localStorage.setItem(`mc.browserLive.showAllTabs.${agentId}`, "1");
     else localStorage.removeItem(`mc.browserLive.showAllTabs.${agentId}`);

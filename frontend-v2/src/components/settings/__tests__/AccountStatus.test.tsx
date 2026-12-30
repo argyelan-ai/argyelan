@@ -45,11 +45,11 @@ describe("Settings account status", () => {
     await waitFor(() => expect(screen.getByTestId("account-health")).toHaveTextContent("Database struggling"));
   });
 
-  it("logs out and goes to the sign-in page", async () => {
+  it("logs out without a router navigation", async () => {
     api.status.mockResolvedValue({ components: {} });
     wrap();
     fireEvent.click(screen.getByRole("button", { name: "Log out" }));
     expect(api.signOut).toHaveBeenCalled();
-    expect(nav.replace).toHaveBeenCalledWith("/login");
+    expect(nav.replace).not.toHaveBeenCalled();
   });
 });

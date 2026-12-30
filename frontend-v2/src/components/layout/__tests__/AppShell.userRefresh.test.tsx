@@ -7,11 +7,12 @@
  * /auth/me once and stores the answer.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 
 const setCurrentUser = vi.fn();
 const me = vi.fn();
 const setStoredUser = vi.fn();
+let token = "t";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
@@ -19,7 +20,7 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 vi.mock("@/lib/api", () => ({
-  getToken: () => "t",
+  getToken: () => token,
   getStoredUser: () => null,
   setStoredUser: (u: unknown) => setStoredUser(u),
   api: { auth: { me: () => me() } },
@@ -45,16 +46,38 @@ vi.mock("@/lib/boards", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/boards")>()),
   useBoardsBootstrap: () => {},
 }));
-import AppShell from "../AppShell";
+async function renderShell() {
+  // Fresh module resets AppShell's once-per-page-load userRefreshed guard.
+  vi.resetModules();
+  const { default: AppShell } = await import("../AppShell");
+  return render(<AppShell>content</AppShell>);
+}
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  token = "t";
+});
 
 describe("AppShell user refresh", () => {
   it("loads /auth/me when no user is stored and keeps the answer", async () => {
     const user = { id: "u1", email: "op@example.com", name: "Operator", role: "admin" };
     me.mockResolvedValue(user);
-    render(<AppShell>content</AppShell>);
+    await renderShell();
     await waitFor(() => expect(setCurrentUser).toHaveBeenCalledWith(user));
     expect(setStoredUser).toHaveBeenCalledWith(user);
+  });
+
+  it("does not store a profile answer after the token changed", async () => {
+    const user = { id: "u1", email: "op@example.com", name: "Operator", role: "admin" };
+    const pending = Promise.withResolvers<typeof user>();
+    me.mockReturnValue(pending.promise);
+    await renderShell();
+    await waitFor(() => expect(me).toHaveBeenCalled());
+    token = "other";
+    await act(async () => {
+      pending.resolve(user);
+    });
+    expect(setStoredUser).not.toHaveBeenCalled();
+    expect(setCurrentUser).not.toHaveBeenCalled();
   });
 });

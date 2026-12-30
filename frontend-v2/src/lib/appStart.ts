@@ -83,3 +83,8 @@ export function rememberPage(url: string, now: number = Date.now()): void {
   const value = keep ? lastPageCookie(keep, now) : "";
   document.cookie = `${LAST_PAGE_COOKIE}=${value}; path=/; max-age=${life}; samesite=lax`;
 }
+
+/** Forget the page when the account on this device changes. */
+export function forgetPage(): void {
+  document.cookie = `${LAST_PAGE_COOKIE}=; path=/; max-age=0; samesite=lax`;
+}

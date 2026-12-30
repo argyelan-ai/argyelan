@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { rememberPage } from "@/lib/appStart";
+import { isLeaving } from "@/lib/leaveAccount";
 import { CHATS_HREF, CHAT_ENTRY_PARAM, isPhoneViewport, onListBehind, standOnList, takeDirectLoad } from "@/lib/chatHistory";
 
 /** Pages that are no place to stand on the list from: the list itself, and
@@ -39,14 +40,16 @@ export function useAppPlace(pathname: string | null): void {
   }, [pathname]);
 
   useEffect(() => {
-    if (pathname) rememberPage(here());
+    if (pathname && !isLeaving()) rememberPage(here());
   }, [pathname]);
 
   useEffect(() => {
     const leave = () => {
-      if (document.visibilityState === "hidden") rememberPage(here());
+      if (!isLeaving() && document.visibilityState === "hidden") rememberPage(here());
     };
-    const hide = () => rememberPage(here());
+    const hide = () => {
+      if (!isLeaving()) rememberPage(here());
+    };
     document.addEventListener("visibilitychange", leave);
     window.addEventListener("pagehide", hide);
     return () => {

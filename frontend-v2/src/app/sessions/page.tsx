@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { X } from "lucide-react";
 import { api, type RecordChat, type RecordChatList } from "@/lib/api";
+import { isLeaving } from "@/lib/leaveAccount";
 import { useAppStore, useNotificationStore } from "@/lib/store";
 import { C, STATUS_TEXT, alpha } from "@/lib/colors";
 import { SessionSidebar } from "@/components/chat/SessionSidebar";
@@ -71,6 +72,7 @@ function loadLastAgentId(): string | null {
 }
 
 function saveLastAgentId(id: string) {
+  if (isLeaving()) return;
   try {
     localStorage.setItem(LAST_AGENT_STORAGE_KEY, id);
   } catch {}
@@ -90,6 +92,7 @@ function loadLastGroupId(): string | null {
 }
 
 function saveLastGroupId(id: string | null) {
+  if (isLeaving()) return;
   try {
     if (id) localStorage.setItem(LAST_GROUP_STORAGE_KEY, id);
     else localStorage.removeItem(LAST_GROUP_STORAGE_KEY);

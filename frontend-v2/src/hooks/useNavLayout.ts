@@ -24,6 +24,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { api } from "@/lib/api";
 import { useAppStore } from "@/lib/store";
+import { isLeaving } from "@/lib/leaveAccount";
 import { notify } from "@/lib/notify";
 import { resolveLayout, type ResolvedNavLayout, type StoredNavLayout } from "@/lib/navLayout";
 
@@ -45,7 +46,7 @@ function readCache(userId: string | null): unknown {
 }
 
 function writeCache(userId: string | null, value: unknown) {
-  if (!userId) return;
+  if (!userId || isLeaving()) return;
   try {
     if (value === null || value === undefined) localStorage.removeItem(navLayoutCacheKey(userId));
     else localStorage.setItem(navLayoutCacheKey(userId), JSON.stringify(value));

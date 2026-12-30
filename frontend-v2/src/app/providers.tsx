@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { useKeyboardInset } from "@/hooks/useKeyboardInset";
 import { usePageBeacon } from "@/hooks/usePageBeacon";
 import { startThemeSync } from "@/lib/theme";
+import { startSessionWatch } from "@/lib/leaveAccount";
 import { VoiceCallRoot } from "@/components/voice/live/VoiceLiveCall";
 
 export function Providers({ children }: { children: React.ReactNode }) {
@@ -12,6 +13,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
   useKeyboardInset();
   // Theme (ADR-087): follow OS switches ("system") and other tabs.
   useEffect(() => startThemeSync(), []);
+  // Another tab's sign-out or account/role change reloads this page too.
+  useEffect(() => startSessionWatch(), []);
   // E0 page usage: one counter per route pattern and day, no user data.
   usePageBeacon();
   const [queryClient] = useState(
