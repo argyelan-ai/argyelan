@@ -29,9 +29,9 @@ def test_recorded_answer_exact_values():
         "size": 1048576,
         "used": 7938,
         "parts": [
-            {"id": "system_prompt", "label": "System prompt", "tokens": 2612},
-            {"id": "system_tools", "label": "System tools", "tokens": 4092},
-            {"id": "system_context", "label": "System context", "tokens": 120},
+            {"id": "system", "label": "System prompt", "tokens": 2612},
+            {"id": "tools", "label": "System tools", "tokens": 4092},
+            {"id": "memory", "label": "System context", "tokens": 120},
             {"id": "messages", "label": "Messages", "tokens": 1114},
         ],
         "reserve": 157286,
@@ -51,7 +51,7 @@ def test_skills_label_and_missing_zero_part():
         "size": 1000,
         "used": 150,
         "parts": [
-            {"id": "system_prompt", "label": "System prompt", "tokens": 100},
+            {"id": "system", "label": "System prompt", "tokens": 100},
             {"id": "skills", "label": "Skills", "tokens": 50},
         ],
         "reserve": 300,
@@ -71,7 +71,7 @@ def test_unknown_label_is_other_and_counts_as_used():
         "size": 1000,
         "used": 200,
         "parts": [
-            {"id": "system_prompt", "label": "System prompt", "tokens": 100},
+            {"id": "system", "label": "System prompt", "tokens": 100},
             {"id": "other", "label": "Tool memory", "tokens": 100},
         ],
         "reserve": 300,
@@ -135,8 +135,8 @@ def test_thousands_separators():
         "size": 1048576,
         "used": 6704,
         "parts": [
-            {"id": "system_prompt", "label": "System prompt", "tokens": 2612},
-            {"id": "system_tools", "label": "System tools", "tokens": 4092},
+            {"id": "system", "label": "System prompt", "tokens": 2612},
+            {"id": "tools", "label": "System tools", "tokens": 4092},
         ],
         "reserve": 157286,
         "free": 884586,

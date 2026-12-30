@@ -11,9 +11,9 @@ _PART_RE = re.compile(
     r"[0-9]+(?:\.[0-9]+)?%\s+(?P<tokens>\d[\d.,_]*)\s+tokens\s*$"
 )
 _IDS = {
-    "System prompt": "system_prompt",
-    "System tools": "system_tools",
-    "System context": "system_context",
+    "System prompt": "system",
+    "System tools": "tools",
+    "System context": "memory",
     "Skills": "skills",
     "Messages": "messages",
 }
