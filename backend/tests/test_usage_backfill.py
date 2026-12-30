@@ -316,6 +316,85 @@ async def test_dry_run_apply_and_second_run_are_the_same_and_idempotent(
 
 
 @pytest.mark.asyncio
+async def test_worker_changing_or_inserting_between_plan_and_apply_is_not_overwritten_or_doubled(
+    session, tmp_path, make_agent, make_board, make_task,
+):
+    agent = await make_agent(name="Rex")
+    board = await make_board()
+    task = await make_task(board.id, workspace_path=CWD)
+    p = price("claude-sonnet-4-*", 3.0, 15.0, 0.3, 3.75, 10.0)
+    session.add(p)
+    agents = tmp_path / "agents"
+    claude_dir = agents / "rex" / "claude-config" / "projects" / "proj"
+    claude_dir.mkdir(parents=True)
+    ts = "2026-12-22T10:00:00Z"
+    f = claude_dir / "a.jsonl"
+    f.write_text(
+        cline("u1", "m1", out=80, ts=ts, rid="req_1") + "\n"
+        + cline("u2", "m2", out=50, ts="2026-12-22T10:01:00Z", rid="req_2") + "\n"
+    )
+    mid1, mid2 = message_key("m1", "req_1"), message_key("m2", "req_2")
+    row1 = ModelUsageEvent(
+        id=uuid.uuid4(), agent_id=agent.id, task_id=task.id, harness="cli-bridge",
+        model=OPUS, provider="anthropic", session_id="s1", message_uuid="u1",
+        message_id=mid1, input_tokens=10, output_tokens=5, cache_read_tokens=100,
+        cache_write_tokens=5_000, cache_write_1h_tokens=0,
+        **row_cost([p], OPUS, datetime(2026, 12, 22, 10, tzinfo=UTC), 10, 5, 100, 5000, 0),
+        ts=datetime(2026, 12, 22, 10, tzinfo=UTC), source_file=str(f), origin="chat",
+    )
+    session.add(row1)
+    await session.commit()
+    row1_id = row1.id
+    worker_cost = row_cost([p], OPUS, datetime(2026, 12, 22, 10, 1, tzinfo=UTC), 10, 60, 100, 5000, 0)
+
+    real_aggregate = usage_backfill._aggregate
+    calls = 0
+
+    async def with_worker(*args, **kwargs):
+        nonlocal calls
+        result = await real_aggregate(*args, **kwargs)
+        calls += 1
+        if calls == 1:
+            # The worker raises row1 above our line and books m2 above ours
+            # between planning and apply.
+            cur = await session.get(ModelUsageEvent, row1_id)
+            cur.output_tokens = 120
+            cur.cost_usd = 99.0
+            session.add(ModelUsageEvent(
+                id=uuid.uuid4(), agent_id=agent.id, task_id=task.id, harness="cli-bridge",
+                model=OPUS, provider="anthropic", session_id="s1", message_uuid="u2-worker",
+                message_id=mid2, input_tokens=10, output_tokens=60, cache_read_tokens=100,
+                cache_write_tokens=5_000, cache_write_1h_tokens=0,
+                **worker_cost,
+                ts=datetime(2026, 12, 22, 10, 1, tzinfo=UTC), source_file=str(f), origin="chat",
+            ))
+            await session.commit()
+        return result
+
+    original = usage_backfill._aggregate
+    usage_backfill._aggregate = with_worker
+    try:
+        backup = make_backup(tmp_path)
+        run = await usage_backfill.run_backfill(
+            session, apply=True, backup=backup, since=datetime(2026, 10, 12, tzinfo=UTC),
+            agent_base_paths=[str(agents)], boss_base_paths=[],
+            heads_root=str(tmp_path / "h"), places_root=str(tmp_path / "p"),
+            agent_slug_map={"rex": agent.id},
+            task_workspace_map={},
+        )
+    finally:
+        usage_backfill._aggregate = original
+    session.expire_all()
+    rows = list((await session.exec(select(ModelUsageEvent))).all())
+    assert len(rows) == 2
+    by_mid = {r.message_id: r for r in rows}
+    assert by_mid[mid1].output_tokens == 120 and by_mid[mid1].cost_usd == 99.0
+    assert by_mid[mid2].output_tokens == 60
+    assert by_mid[mid2].message_uuid == "u2-worker"
+    assert run.applied["inserted"] == 0
+
+
+@pytest.mark.asyncio
 async def test_backup_validation_lock_unknown_model_and_uncertain_note(session, tmp_path):
     p = price("claude-sonnet-4-*", 3.0, 15.0, 0.3, 3.75, 10.0)
     session.add(p)

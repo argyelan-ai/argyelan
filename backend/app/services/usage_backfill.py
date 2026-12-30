@@ -27,6 +27,7 @@ from typing import Any
 
 from sqlalchemy import or_, text, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -100,6 +101,7 @@ class SourceFile:
     expect_agent: bool = False
     cwd_translate_slug: str | None = None
     head: dict[str, Any] | None = None
+    program: str = "claude"
 
 
 @dataclass(slots=True)
@@ -228,25 +230,38 @@ async def _exclusive(session: AsyncSession):
     if _local_lock.locked():
         raise BackfillBusy("another backfill run is active")
     await _local_lock.acquire()
-    lock_conn = None
+    lock_conn: AsyncConnection | None = None
+    close_lock_conn = False
     try:
-        bind = session.get_bind()
+        bind = getattr(session, "bind", None)
         dialect = getattr(getattr(bind, "dialect", None), "name", None)
+        if dialect is None:
+            dialect = getattr(getattr(session.get_bind(), "dialect", None), "name", None)
         if dialect == "postgresql":
-            lock_conn = await bind.connect()
+            if isinstance(bind, AsyncEngine):
+                lock_conn = await bind.connect()
+                close_lock_conn = True
+            elif isinstance(bind, AsyncConnection):
+                lock_conn = bind
+            else:
+                lock_conn = await session.connection()
             got = (await lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": _LOCK_KEY})).scalar()
             if not got:
-                await lock_conn.close()
+                if close_lock_conn and lock_conn is not None:
+                    await lock_conn.close()
                 lock_conn = None
+                close_lock_conn = False
                 raise BackfillBusy("another backfill run is active")
         yield
     finally:
         if lock_conn is not None:
             try:
                 await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": _LOCK_KEY})
-                await lock_conn.commit()
+                if close_lock_conn:
+                    await lock_conn.commit()
             finally:
-                await lock_conn.close()
+                if close_lock_conn:
+                    await lock_conn.close()
         _local_lock.release()
 
 
@@ -297,10 +312,10 @@ async def _sources(
         base = Path(base_str)
         if not base.exists():
             continue
-        for pattern in (
-            "*/claude-config/projects/**/*.jsonl",
-            "*/claude-config/chats/*/projects/**/*.jsonl",
-            "*/omp-sessions/**/*.jsonl",
+        for pattern, program in (
+            ("*/claude-config/projects/**/*.jsonl", "claude"),
+            ("*/claude-config/chats/*/projects/**/*.jsonl", "claude"),
+            ("*/omp-sessions/**/*.jsonl", "omp"),
         ):
             for path in sorted(base.glob(pattern)):
                 try:
@@ -310,7 +325,7 @@ async def _sources(
                 found.append(SourceFile(
                     path=path, root=None, agent_id=agent_slug_map.get(slug),
                     harness=_harness_from_slug(slug), outside=False, expect_agent=True,
-                    cwd_translate_slug=slug,
+                    cwd_translate_slug=slug, program=program,
                 ))
     boss_agent_id = next(iter(lead_agent_ids(agent_slug_map)), None)
     for base_str in boss_base_paths:
@@ -366,12 +381,13 @@ async def _sources(
             for path in sorted(run_dir.glob(_HEAD_TRANSCRIPT_GLOBS[spec["harness"]])):
                 found.append(SourceFile(
                     path=path, root=None, agent_id=None, harness=harness, outside=False, head=head,
+                    program=spec["harness"],
                 ))
     try:
         for place_id, place_dir, path in _place_omp_session_files(Path(places_root)):
             found.append(SourceFile(
                 path=path, root=place_dir, agent_id=place_agents.get(place_id),
-                harness="omp", outside=False, expect_agent=True,
+                harness="omp", outside=False, expect_agent=True, program="omp",
             ))
     except Exception as exc:  # noqa: BLE001 — missing/hostile places root is no source
         logger.debug("places root skipped: %s", type(exc).__name__)
@@ -618,7 +634,6 @@ async def _resolve(
         if mids:
             conds.append(ModelUsageEvent.message_id.in_(mids))
         rows = list((await session.exec(select(ModelUsageEvent).where(or_(*conds)))).all()) if conds else []
-        await session.commit()
         by_mid = {r.message_id: r for r in rows if r.message_id}
         by_uuid = {r.message_uuid: r for r in rows}
         used_rows: set[uuid.UUID] = set()
@@ -682,6 +697,7 @@ async def _resolve(
                 stats["missing_no_box"] += 1
             if not answer.session_id:
                 stats["missing_no_session"] += 1
+        await session.commit()
     stats["planned_updates"] = len(updates)
     return updates, missing, matched_program, stats
 
@@ -1000,7 +1016,7 @@ async def run_backfill(
             agent_slug_map=agent_slug_map, task_workspace_map=task_workspace_map,
         )
         if programs is not None:
-            sources = [s for s in sources if (s.harness.replace("head-", "") in programs)]
+            sources = [s for s in sources if s.program in programs]
         prices = list((await session.exec(select(ModelPrice))).all())
         box_map = await usage_scope.box_map(session)
         answers, plan_stats = await _build_answers(
