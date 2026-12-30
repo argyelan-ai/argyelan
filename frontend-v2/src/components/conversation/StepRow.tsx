@@ -3,6 +3,7 @@
 /** One step of the chain: icon on the line, what it did, what came of it. */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import { IconPlugConnectedX, IconPointer } from "@tabler/icons-react";
 import { Spinner } from "@/components/foundation/Indicators";
 import type { LineDiff } from "@/lib/chatCore/lineDiff";
 import { exact, plain, stepDiffs, testSummary, type Note, type Step, type StepKind } from "@/lib/chatCore/steps";
@@ -144,6 +145,29 @@ function Compacted({ before, after }: { before: number; after: number }) {
   return <span className="tabular-nums">{t("step.compacted", { before: number.format(before), after: number.format(after) })}</span>;
 }
 
+/** The person had the browser and gave it back: one quiet line instead of a
+ *  message in their name. That the agent goes on shows in the turn below it.
+ *  `left`: nobody gave it back, the line to the person was gone too long. */
+function BrowserReturned({ data }: { data: Record<string, string | number | boolean> }) {
+  const t = useTranslations("conversation.returned");
+  const locale = useLocale();
+  const time = (v: unknown) => {
+    const at = typeof v === "string" ? Date.parse(v) : NaN;
+    return Number.isNaN(at) ? null : new Intl.DateTimeFormat(locale === "de" ? "de-CH" : "en-GB", { timeStyle: "short" }).format(at);
+  };
+  const [from, to] = [time(data.from), time(data.to)];
+  const left = data.why === "left";
+  const Icon = left ? IconPlugConnectedX : IconPointer;
+  return (
+    <span data-returned className="inline-flex items-start gap-2 text-xs">
+      <Icon aria-hidden className="mt-px size-3.5 shrink-0" stroke={1.75} />
+      <span>
+        {left ? (to ? t("lostAt", { at: to }) : t("lost")) : from && to ? t("span", { from, to }) : t("had")}
+      </span>
+    </span>
+  );
+}
+
 /** One quiet sentence for what is neither a message nor a step. */
 export function NoteText({ note }: { note: Note }) {
   const t = useTranslations("conversation");
@@ -165,6 +189,7 @@ export function NoteText({ note }: { note: Note }) {
       return <Foreign origin={note.origin} text={note.text} differs={note.differs} withdrawn={note.withdrawn} />;
     case "error":
     case "notice": {
+      if (note.kind === "notice" && note.code === "browser_returned") return <BrowserReturned data={note.data ?? {}} />;
       const words = wordOf(t, "code", note.code);
       // Without a code of the list these are somebody else's words: they are
       // marked as such and never look like the app speaking.

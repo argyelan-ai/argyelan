@@ -18,7 +18,8 @@
  *
  * Chats: `weather-running`, `weather-done`, `project` (works on a GitHub project, see `__dev/project`), `result` and `result-long` (pages
  * the agent made), `rec-result` (a recording with a computer), `steer-<moment>`
- * (a message sent while the agent works), `playground` (a made-up agent
+ * (a message sent while the agent works), `returned-<end>` (the person holds
+ * the browser, and after it was given back), `playground` (a made-up agent
  * answers; see `play`), `empty`, `long`, and every recorded conversation as
  * `rec-<name>`. `POST /__dev/<what>` causes trouble on purpose (see `dev`).
  */
@@ -766,6 +767,37 @@ function projectChat(id, name) {
   return c;
 }
 
+/** The person holds the browser: the agent had asked for it (`held`) or was cut
+ *  off in its work (`cut`, see `__dev/hand`). The others: after it was given
+ *  back, at each of its ends (lang-de-ok: German sample chats). */
+function returned(id, end, en) {
+  const say2 = (de, english) => (en ? english : de);
+  const c = add(id, say2("Rechnung", "Invoice")); // lang-de-ok
+  c.setState({ place: { ...PLACE } });
+  Object.assign(c, { english: en, placeFiles: {}, page: { url: "https://example.org/login", title: "Example" } });
+  const start = Date.now() - 600_000;
+  const at = (secs, turn) => ({ ts: stamp(start + secs * 1000), turn });
+  const begun = (msg, trigger = "message") => ({ kind: "turn", status: "ended", trigger, message: msg, reason: "completed" });
+  c.put("turn:r1", { ...begun("r1"), ended_at: stamp(start + 60_000) }, at(0, "r1"));
+  c.put("msg:r1", userMessage("r1", say2("Lade die Rechnung von example.org herunter.", "Download the invoice from example.org."), []), at(0.001, "r1")); // lang-de-ok
+  c.put("r1:s1", tool("fetch", "fetch: example.org/login", { status: "done", result: "ok" }), at(10, "r1"));
+  c.put("r1:a", say(
+    end === "quiet" ? say2("Die Rechnung liegt unter Dateien: rechnung-dezember.pdf.", "The invoice is in Files: invoice-december.pdf.") // lang-de-ok
+      : end === "cut" ? say2("Du hast gerade den Browser. Ich warte.", "You have the browser right now. I wait.") // lang-de-ok
+        : say2("Die Seite will eine Anmeldung. Bitte übernimm kurz den Browser und melde dich an.", "The page wants a sign-in. Please take over the browser and sign in."), // lang-de-ok
+  ), at(55, "r1"));
+  if (end === "held" || end === "cut") return c;
+  const goes = end === "resumed" || end === "note";
+  const to = stamp(start + (end === "left" ? 540_000 : 250_000));
+  c.put("returned:1", { kind: "notice", code: "browser_returned", text: "", data: { from: stamp(start + 120_000), to, resumed: goes, why: end === "left" ? "left" : "done" } }, { ts: to, turn: null });
+  if (!goes) return c;
+  if (end === "note") c.put("msg:r2", userMessage("r2", say2("Nimm bitte die vom Dezember.", "Please take the one from December."), []), at(251, "r2")); // lang-de-ok
+  c.put("turn:r2", { ...begun(end === "note" ? "r2" : null, end === "note" ? "message" : "harness"), ended_at: stamp(start + 300_000) }, at(252, "r2"));
+  c.put("r2:s1", tool("fetch", "fetch: example.org/invoices", { status: "done", result: "ok" }), at(262, "r2"));
+  c.put("r2:a", say(say2("Die Rechnung liegt unter Dateien: rechnung-dezember.pdf.", "The invoice is in Files: invoice-december.pdf.")), at(290, "r2")); // lang-de-ok
+  return c;
+}
+
 function reset() {
   for (const set of screenSockets.values()) for (const conn of [...set]) closeScreen(conn, 1000);
   screenSockets.clear();
@@ -785,6 +817,7 @@ function reset() {
   steering("steer-held-en", "held", true);
   resultFromCommands("result-cmd");
   resultMany("result-many");
+  for (const end of ["held", "cut", "quiet", "resumed", "note", "left"]) for (const en of [false, true]) returned(`returned-${end}${en ? "-en" : ""}`, end, en);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
@@ -1138,12 +1171,31 @@ function screenSeen(conn, n) {
   conn.frameTimer.unref?.();
 }
 
+/** What the backend is to do (the draft's answer, not a rule of its own): no
+ *  message in the person's name, one quiet line. The agent goes on when the
+ *  person said so (`resume`) or was cut off in its work (`interrupted`). Words
+ *  the person adds are their own message, and go in like any other. */
+function giveBack(chatId, h, resume, note) {
+  const c = chats.get(chatId);
+  if (!c) return;
+  const resumed = resume || !!h.interrupted || !!note;
+  c.put(`returned:${randomUUID().slice(0, 8)}`, { kind: "notice", code: "browser_returned", text: "", data: { from: h.since ?? stamp(), to: stamp(), resumed, why: "done" } }, { turn: null });
+  Object.assign(h, { interrupted: false, since: null });
+  if (note) take(c, { messageId: `note-${randomUUID().slice(0, 8)}`, text: note, attachments: [] });
+  else if (resumed && !c.turn) void runTurn(c, null, async (a) => {
+    await a.step("fetch", "fetch: example.org/invoices", 1500);
+    await a.grow(c.english === false ? "Die Rechnung liegt unter Dateien: rechnung-dezember.pdf." : "The invoice is in Files: invoice-december.pdf."); // lang-de-ok: German sample chat
+  });
+}
+
 /** One message of a person: take, done, or input while they are in control. */
 function screenHand(conn, message) {
   const h = hand(conn.chatId);
   const tell = (value) => screenSend(conn, 0x1, Buffer.from(JSON.stringify(value), "utf8"));
   if (message.type === "take" || message.type === "done") {
     if (h.refuse) return tell({ type: "refused", op: message.type, reason: h.refuse });
+    if (message.type === "done" && h.control === "you") giveBack(conn.chatId, h, message.resume === true, typeof message.note === "string" ? message.note.trim().slice(0, 2000) : "");
+    if (message.type === "take") h.since = stamp();
     h.control = message.type === "take" ? "you" : "agent";
     if (message.type === "take" && conn.mode !== "live") screenModes.set(conn.chatId, "live");
     // A moment, as the real one waits for the browser.
@@ -1166,7 +1218,7 @@ function applyScreenMode(conn, mode) {
   if (mode === "drop") return closeScreen(conn, 1011);
   if (mode === "live") {
     conn.n = 0;
-    screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...SCREEN_LIVE, control: hand(conn.chatId).control }), "utf8"));
+    screenSend(conn, 0x1, Buffer.from(JSON.stringify({ ...SCREEN_LIVE, page: chats.get(conn.chatId)?.page ?? SCREEN_LIVE.page, control: hand(conn.chatId).control, ...(hand(conn.chatId).control === "you" && hand(conn.chatId).interrupted ? { interrupted: true } : {}) }), "utf8"));
     if (hand(conn.chatId).control === "agent") {
       sendScreenPointer(conn);
       conn.pointerTimer = setInterval(() => sendScreenPointer(conn), 250);
@@ -1304,9 +1356,12 @@ const dev = {
     return { chat, mode };
   },
   /** Who has control (`control`), what the next take or done is refused with (`refuse`); gives back what a person sent. */
-  hand: ({ chat, control, refuse }) => {
+  hand: ({ chat, control, refuse, interrupted }) => {
     const h = hand(chat);
     if (refuse !== undefined) h.refuse = refuse;
+    // Taking over cut the agent off in its work: it goes on by itself afterwards.
+    if (interrupted !== undefined) h.interrupted = interrupted;
+    if (control === "you") h.since ??= stamp(Date.now() - 120_000);
     if (control) {
       h.control = control;
       for (const conn of [...(screenSockets.get(chat) ?? [])]) applyScreenMode(conn, screenModes.get(chat) ?? "live");

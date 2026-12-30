@@ -55,6 +55,10 @@ const AHEAD = 2_000;
 /** This device's copy of a message that stands in the chat already: shown once. */
 const HIDDEN = new Set(["sending", "unconfirmed", "failed", "accepted", "unreturned"]);
 
+/** The person gave the browser back and the agent goes on: its turn needs no line of its own about that. */
+const isHandBack = (item: ReturnType<typeof placeAfter>[number] | undefined) =>
+  !!item && "type" in item && item.type === "note" && item.note.kind === "notice" && item.note.code === "browser_returned" && item.note.data?.resumed === true;
+
 const Centered = ({ children }: { children: React.ReactNode }) => <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-center text-sm text-ui-muted-foreground">{children}</div>;
 
 /** What a chat on a project says in its thread. */
@@ -159,14 +163,14 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen, proje
   else if (!isForThisView(store.state)) body = <Centered><p>{t("notHere")}</p><OtherViewLink /></Centered>;
   else if (!items.length) body = <><p className="flex min-h-[50vh] items-center justify-center text-center text-2xl font-semibold tracking-tight md:min-h-0 md:pt-20">{t("empty")}</p>{project?.note}</>;
   else {
-    const rows = items.map((item) => {
+    const rows = items.map((item, n) => {
       if (!("type" in item)) return <Guard key={item.messageId} of={item} instead={part}><LocalMessage item={item} onRetry={item.phase === "unreturned" || item.phase === "doubtful" ? session.returnAgain : session.retryLocal} onDiscard={session.discard} onEdit={session.edit} onDismiss={session.dismiss} /></Guard>;
       if (item.type === "turn") {
         const mine = away && (item.steps.some((s) => s.key === away.firstKey) || item.answers.some((a) => a.key === away.firstKey));
         const runs = item.turn?.status === "running";
         // A helper can work on after its turn: its clock must stand still as well.
         const moves = runs || item.steps.some((s) => s.status === "running" || s.helpers?.some((h) => h.status === "running"));
-        return <Guard key={item.key} of={item} instead={part}><Turn item={item} frozen={moves && frozen} lost={runs && chat.rereading ? "signIn" : runs && chat.link.kind !== "ok" && chat.link.kind !== "back" ? (chat.link.kind === "lost" ? "connection" : "signIn") : null} stopping={!!chat.stopping?.split(" ").includes(item.turnId ?? "")} stopOpen={!!chat.stopOpen?.split(" ").includes(item.turnId ?? "")} silent={runs && silent} away={mine ? away : null} isReading={isReading} onAnswer={session.answer} fieldQuestion={item.waiting.some((w) => w.key === fieldQuestion) ? fieldQuestion : null} latest={item.key === newestAnswer} screen={item.key === lastTurn?.key ? screen : undefined} results={results?.get(item.key)} /></Guard>;
+        return <Guard key={item.key} of={item} instead={part}><Turn item={item} frozen={moves && frozen} lost={runs && chat.rereading ? "signIn" : runs && chat.link.kind !== "ok" && chat.link.kind !== "back" ? (chat.link.kind === "lost" ? "connection" : "signIn") : null} stopping={!!chat.stopping?.split(" ").includes(item.turnId ?? "")} stopOpen={!!chat.stopOpen?.split(" ").includes(item.turnId ?? "")} silent={runs && silent} away={mine ? away : null} isReading={isReading} onAnswer={session.answer} fieldQuestion={item.waiting.some((w) => w.key === fieldQuestion) ? fieldQuestion : null} latest={item.key === newestAnswer} screen={item.key === lastTurn?.key ? screen : undefined} handedBack={isHandBack(items[n - 1])} results={results?.get(item.key)} /></Guard>;
       }
       const divider = away?.firstKey === item.key ? <Divider>{away.label}</Divider> : null;
       if (item.type === "note") return <Fragment key={item.key}>{divider}<Guard of={item} instead={part}>{"code" in item.note && item.note.code === "no_record" ? <Foreign origin="none" text={item.note.text} /> : item.note.kind === "message" ? <Foreign origin={item.note.origin} text={item.note.text} cut={item.waits?.cut} waits={item.waits?.state} differs={item.note.differs} withdrawn={item.note.withdrawn}><TakeBack item={item} onTakeBack={session.retract} /></Foreign> : <p className="text-sm text-ui-muted-foreground wrap-anywhere"><NoteText note={item.note} /></p>}</Guard></Fragment>;

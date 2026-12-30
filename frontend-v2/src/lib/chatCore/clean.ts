@@ -29,6 +29,9 @@ const PLAN_STATUS = ["pending", "in_progress", "completed"] as const;
 const REQUEST_STATUS = ["open", "answered", "declined", "cancelled", "expired"] as const satisfies readonly RequestEvent["status"][];
 const KNOWN = ["yes", "no", "unknown"] as const satisfies readonly Known[];
 
+/** Only plain values: a notice's figures and times, never anything to run. */
+const flat = (v: Raw): Record<string, string | number | boolean> => Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x)))) as Record<string, string | number | boolean>;
+
 export const attachments = (v: unknown): SentAttachment[] =>
   objects(v).flatMap((a) => (str(a.id) && str(a.name) !== null ? [{ id: a.id as string, name: a.name as string, size: num(a.size), mime: str(a.mime) }] : []));
 
@@ -107,7 +110,7 @@ function cleaned(raw: unknown): EntryEvent {
       return { ...base, kind, items: objects(raw.items).flatMap((i): PlanEvent["items"] => (str(i.content) !== null ? [{ content: i.content as string, status: oneOf(i.status, PLAN_STATUS, "pending") }] : [])) };
     case "error":
     case "notice":
-      return { ...base, kind, code: str(raw.code), text: text ?? "" };
+      return { ...base, kind, code: str(raw.code), text: text ?? "", ...(isObject(raw.data) ? { data: flat(raw.data) } : {}) };
     case "turn":
       if (raw.status !== "running" && raw.status !== "ended") break;
       return {

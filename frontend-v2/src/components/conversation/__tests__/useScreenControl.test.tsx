@@ -148,7 +148,7 @@ describe("useScreen control", () => {
     expect(result.current.asking).toBe("take");
 
     act(() => result.current.send.take());
-    act(() => result.current.send.done());
+    act(() => result.current.send.done({ resume: true }));
     expect(sentOf(ws)).toEqual([{ type: "take", lang: "en" }]);
 
     await giveControl(ws, "you");
@@ -171,16 +171,16 @@ describe("useScreen control", () => {
     const { result, ws } = await start();
     await giveControl(ws, "you");
 
-    act(() => result.current.send.done());
-    act(() => result.current.send.done());
-    expect(sentOf(ws)).toEqual([{ type: "done" }]);
+    act(() => result.current.send.done({ resume: true }));
+    act(() => result.current.send.done({ resume: true }));
+    expect(sentOf(ws)).toEqual([{ type: "done", resume: true }]);
     expect(result.current.asking).toBe("done");
 
     await giveControl(ws, "agent");
     expect(result.current.asking).toBeNull();
 
-    act(() => result.current.send.done());
-    expect(sentOf(ws)).toEqual([{ type: "done" }, { type: "done" }]);
+    act(() => result.current.send.done({ resume: true }));
+    expect(sentOf(ws)).toEqual([{ type: "done", resume: true }, { type: "done", resume: true }]);
   });
 
   it("stores a refusal, clears asking, and clears refused on the next take/done", async () => {
@@ -213,7 +213,7 @@ describe("useScreen control", () => {
     });
     expect(result.current.refused).toEqual({ op: "input", reason: "too_fast" });
     await giveControl(ws, "you");
-    act(() => result.current.send.done());
+    act(() => result.current.send.done({ resume: true }));
     expect(result.current.refused).toBeNull();
   });
 
@@ -242,7 +242,7 @@ describe("useScreen control", () => {
   it("clears asking and refused when the line drops", async () => {
     const first = await start();
     await giveControl(first.ws, "you");
-    act(() => first.result.current.send.done());
+    act(() => first.result.current.send.done({ resume: true }));
     expect(first.result.current.asking).toBe("done");
     await act(async () => first.ws.drop());
     expect(first.result.current.asking).toBeNull();
@@ -330,7 +330,7 @@ describe("useScreen control", () => {
   it("a refused input does not end the wait for an answer to done", async () => {
     const { result, ws } = await start();
     await giveControl(ws, "you");
-    act(() => result.current.send.done());
+    act(() => result.current.send.done({ resume: true }));
     await act(async () => ws.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ type: "refused", op: "input", reason: "too_fast" }) })));
     expect(result.current.asking).toBe("done");
   });
@@ -340,12 +340,12 @@ describe("useScreen control", () => {
     await giveControl(ws, "you");
 
     act(() => result.current.send.input({ type: "text", text: "first" }));
-    act(() => result.current.send.done());
+    act(() => result.current.send.done({ resume: true }));
     act(() => result.current.send.input({ type: "text", text: "second" }));
     act(() => result.current.send.input(move(0.4, 0.4)));
     expect(sentOf(ws)).toEqual([
       { type: "text", text: "first" },
-      { type: "done" },
+      { type: "done", resume: true },
     ]);
 
     const other = await start();

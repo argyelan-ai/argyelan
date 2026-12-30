@@ -33,6 +33,11 @@ describe("parseScreenText", () => {
     expect(parseScreenText(JSON.stringify(pointer()))).toEqual(pointer());
   });
 
+  it("hears that the agent was cut off in its work; anything but `true` says nothing", () => {
+    expect(parseScreenText(JSON.stringify(state({ control: "you", interrupted: true })))).toEqual(state({ control: "you", interrupted: true }));
+    for (const interrupted of [false, null, "yes"]) expect(parseScreenText(JSON.stringify(state({ interrupted })))).toEqual(state());
+  });
+
   it("accepts null page and null reason and every screen and control value", () => {
     for (const screen of ["off", "starting", "live", "failed"]) {
       expect(parseScreenText(JSON.stringify(state({ screen, page: null, reason: null })))?.type).toBe("state");

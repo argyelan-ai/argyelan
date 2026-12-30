@@ -7425,7 +7425,8 @@
       "take": "Take over",
       "taking": "Taking over …",
       "you": "You are in control. The agent waits.",
-      "done": "I'm done",
+      "done": "Done, keep going",
+      "onlyBack": "Just give it back",
       "givingBack": "Giving back …",
       "keyboard": "Keyboard",
       "keyboardText": "Text for the browser",
@@ -7452,7 +7453,10 @@
       "keyUp": "Up arrow",
       "keyDown": "Down arrow",
       "keyRight": "Right arrow",
-      "asleep": "The computer is asleep. Your next message wakes it."
+      "asleep": "The computer is asleep. Your next message wakes it.",
+      "addNote": "Add a note",
+      "note": "For the agent, if you like",
+      "noteCancel": "Without a note"
     },
     "result": {
       "open": "Open",
@@ -7488,6 +7492,12 @@
       "pickNameTruncated": "{name}. Switch result",
       "pickPosition": "{at} of {count}",
       "andMore": "and {count} more"
+    },
+    "returned": {
+      "span": "You had the browser · {from} to {to}",
+      "had": "You had the browser",
+      "lostAt": "Connection lost, browser given back · {at}",
+      "lost": "Connection lost, browser given back"
     }
   },
   "errorPage": {

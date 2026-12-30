@@ -15,6 +15,9 @@ export interface ScreenState {
   height: number | null;
   page: ScreenPage | null;
   control: ScreenControl;
+  /** Taking over cut the agent off in the middle of its work: it goes on by
+   *  itself when the browser comes back. Missing = not known, so the person is asked. */
+  interrupted?: boolean;
 }
 
 export interface ScreenPointer {
@@ -68,7 +71,8 @@ const isFiniteNumber = (value: unknown): value is number => typeof value === "nu
 const isOptionalSize = (value: unknown): value is number | null =>
   value === null || (isFiniteNumber(value) && value > 0);
 
-const validState = (value: Record<string, unknown>): ScreenState | null => {
+const validState = ({ interrupted: cut, ...value }: Record<string, unknown>): ScreenState | null => {
+  const interrupted = cut === true ? { interrupted: true } : {};
   if (!exactKeys(value, ["type", "screen", "reason", "width", "height", "page", "control"])) return null;
   const { screen, reason, width, height, page, control } = value;
   if (typeof screen !== "string" || !PHASES.includes(screen as ScreenPhase)) return null;
@@ -76,7 +80,7 @@ const validState = (value: Record<string, unknown>): ScreenState | null => {
   if (!isOptionalSize(width)) return null;
   if (!isOptionalSize(height)) return null;
   if (typeof control !== "string" || !CONTROLS.includes(control as ScreenControl)) return null;
-  if (page === null) return { screen: screen as ScreenPhase, reason, width, height, page: null, control: control as ScreenControl };
+  if (page === null) return { screen: screen as ScreenPhase, reason, width, height, page: null, control: control as ScreenControl, ...interrupted };
   if (!isObject(page) || !exactKeys(page, ["url", "title"])) return null;
   if (typeof page.url !== "string" || typeof page.title !== "string") return null;
   return {
@@ -86,6 +90,7 @@ const validState = (value: Record<string, unknown>): ScreenState | null => {
     height,
     page: { url: page.url, title: page.title },
     control: control as ScreenControl,
+    ...interrupted,
   };
 };
 

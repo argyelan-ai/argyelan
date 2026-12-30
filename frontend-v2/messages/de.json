@@ -7425,7 +7425,8 @@
       "take": "Übernehmen",
       "taking": "Übernehme …",
       "you": "Du steuerst. Der Agent wartet.",
-      "done": "Ich bin fertig",
+      "done": "Fertig, mach weiter",
+      "onlyBack": "Nur zurückgeben",
       "givingBack": "Gebe zurück …",
       "keyboard": "Tastatur",
       "keyboardText": "Text für den Browser",
@@ -7452,7 +7453,10 @@
       "keyUp": "Pfeil oben",
       "keyDown": "Pfeil unten",
       "keyRight": "Pfeil rechts",
-      "asleep": "Der Computer schläft. Deine nächste Nachricht weckt ihn."
+      "asleep": "Der Computer schläft. Deine nächste Nachricht weckt ihn.",
+      "addNote": "Etwas dazu sagen",
+      "note": "Für den Agenten, wenn du willst",
+      "noteCancel": "Ohne Notiz"
     },
     "result": {
       "open": "Öffnen",
@@ -7488,6 +7492,12 @@
       "pickNameTruncated": "{name}. Ergebnis wechseln",
       "pickPosition": "{at} von {count}",
       "andMore": "und {count} weitere"
+    },
+    "returned": {
+      "span": "Du hattest den Browser · {from} bis {to}",
+      "had": "Du hattest den Browser",
+      "lostAt": "Verbindung verloren, Browser zurückgegeben · {at}",
+      "lost": "Verbindung verloren, Browser zurückgegeben"
     }
   },
   "errorPage": {
