@@ -430,8 +430,11 @@ describe("ScreenTakeOver layer and keyboard", () => {
       const hook = now({ state: HELD });
       fireEvent.click(full().getByRole("button", { name: words.resume }));
       expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true, note: "Take December." });
+      const height = () => parseFloat(screen.getByTestId("screen-fullscreen-picture").style.height);
+      const beside = height();
       fireEvent.click(full().getByRole("button", { name: words.noteCancel }));
       expect(full().queryByText("Take December.")).toBeNull();
+      expect(height()).toBeGreaterThan(beside); // the picture made room, nothing lies on it
       fireEvent.click(full().getByRole("button", { name: words.onlyBack }));
       expect(hook.send.done).toHaveBeenLastCalledWith({ resume: false });
     });

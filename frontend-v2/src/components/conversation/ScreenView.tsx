@@ -19,6 +19,8 @@ const STROKE = 1.75;
 const FULLSCREEN_PADDING = 32;
 /** Free above and below the picture in full screen: the cross; two lines and the buttons. */
 const FULLSCREEN_BARS = 160;
+/** The begun note between them: two lines, or a finger's button, and the gap. */
+const FULLSCREEN_NOTE = 56;
 
 export type ScreenViewProps =
   | ({ chatId: string; active: boolean } & Placed)
@@ -230,6 +232,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   }, [frame]);
 
   const phase = state?.screen ?? null;
+  const words = state?.interrupted !== undefined ? note?.trim() : undefined;
   const showPicture = !!frame && (phase === null || phase === "live");
   const dimmed = connection === "lost" || connection === "closed";
   useEffect(() => {
@@ -246,7 +249,7 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
   const layout = picture
     ? fullscreenLayout(
         Math.max(1, viewport.width - FULLSCREEN_PADDING),
-        Math.max(1, viewport.height - FULLSCREEN_BARS),
+        Math.max(1, viewport.height - FULLSCREEN_BARS - (words ? FULLSCREEN_NOTE : 0)),
         picture.width,
         picture.height,
         handheld,
@@ -318,7 +321,6 @@ function ScreenSurface({ frame, state, pointer, connection, refused, asking, sen
     refocusNote.current = true;
     setNote(null);
   };
-  const words = note?.trim();
   const giveBack = (resume: boolean) => {
     setResuming(resume);
     send?.done(words ? { resume, note: words } : { resume });
