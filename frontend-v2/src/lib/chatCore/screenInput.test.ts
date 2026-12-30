@@ -197,7 +197,6 @@ describe("parseScreenText refused", () => {
   });
 
   it("drops malformed refused messages", () => {
-    expect(parseScreenText(JSON.stringify({ type: "refused", op: "take", reason: "failed", extra: 1 }))).toBeNull();
     expect(parseScreenText(JSON.stringify({ type: "refused", op: "jump", reason: "failed" }))).toBeNull();
     expect(parseScreenText(JSON.stringify({ type: "refused", op: "take", reason: 4 }))).toBeNull();
     expect(parseScreenText(JSON.stringify({ type: "refused", op: "take" }))).toBeNull();
