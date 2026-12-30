@@ -1,5 +1,5 @@
 /** Sign-in still works with the scene behind it: fields, order, refusal, busy state. */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api, clearToken } from "@/lib/api";
 
@@ -20,6 +20,8 @@ Object.defineProperty(window, "location", {
 import LoginPage from "../page";
 
 const type = (label: RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("sign in", () => {
   beforeEach(() => {
@@ -72,7 +74,16 @@ describe("sign in", () => {
     localStorage.setItem("mc_theme", "light");
     localStorage.setItem("mc_locale", "de");
     document.cookie = "mc_last_page=1%7C%2Fchat%3Fid%3Dc1; path=/";
-    const removeItem = vi.spyOn(localStorage, "removeItem");
+    const real = localStorage;
+    const ops: string[] = [];
+    vi.stubGlobal("localStorage", {
+      get length() { return real.length; },
+      key: (i: number) => real.key(i),
+      getItem: (key: string) => real.getItem(key),
+      clear: () => real.clear(),
+      removeItem: (key: string) => { ops.push(`remove:${key}`); real.removeItem(key); },
+      setItem: (key: string, value: string) => { ops.push(`set:${key}`); real.setItem(key, value); },
+    });
     vi.spyOn(api.auth, "login").mockResolvedValue({ access_token: "member-token", user: { id: "member", email: "m@example.test", name: "Member", role: "viewer" } } as never);
     vi.spyOn(api.auth, "firstRun").mockResolvedValue({ wizard_pending: false } as never);
     render(<LoginPage />);
@@ -89,9 +100,40 @@ describe("sign in", () => {
     expect(localStorage.getItem("mc_theme")).toBe("light");
     expect(localStorage.getItem("mc_locale")).toBe("de");
     expect(document.cookie).not.toContain("mc_last_page=");
-    const removed = removeItem.mock.calls.map(([key]) => key);
-    expect(removed).not.toContain("mc_auth_token");
-    expect(removed).not.toContain("mc_user");
+    expect(ops.indexOf("remove:mc_auth_token")).toBeGreaterThanOrEqual(0);
+    expect(ops.indexOf("remove:mc_auth_token")).toBeLessThan(ops.indexOf("set:mc_auth_token"));
+    expect(ops.indexOf("remove:mc_user")).toBeGreaterThanOrEqual(0);
+    expect(ops.indexOf("remove:mc_user")).toBeLessThan(ops.indexOf("set:mc_user"));
+  });
+
+  it.each(["mc_auth_token", "mc_user"])("a failed sign-in storage write for %s clears both and shows the ordinary error", async (failingKey) => {
+    localStorage.setItem("mc_auth_token", "old-token");
+    localStorage.setItem("mc_user", JSON.stringify({ id: "admin", email: "a@example.test", name: "Admin", role: "admin" }));
+    localStorage.setItem("chat.draft.u-admin.c1.tab", "keep");
+    const real = localStorage;
+    vi.stubGlobal("localStorage", {
+      get length() { return real.length; },
+      key: (i: number) => real.key(i),
+      getItem: (key: string) => real.getItem(key),
+      clear: () => real.clear(),
+      removeItem: (key: string) => real.removeItem(key),
+      setItem: (key: string, value: string) => {
+        if (key === failingKey) throw new Error("quota");
+        real.setItem(key, value);
+      },
+    });
+    vi.spyOn(api.auth, "login").mockResolvedValue({ access_token: "member-token", user: { id: "member", email: "m@example.test", name: "Member", role: "viewer" } } as never);
+    vi.spyOn(api.auth, "firstRun").mockResolvedValue({ wizard_pending: false } as never);
+    render(<LoginPage />);
+    const button = await screen.findByRole("button", { name: /^sign in$/i });
+    type(/email/i, "m@example.test");
+    type(/^password$/i, "secret");
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Connection failed\.$/);
+    expect(replace).not.toHaveBeenCalled();
+    expect(localStorage.getItem("mc_auth_token")).toBeNull();
+    expect(localStorage.getItem("mc_user")).toBeNull();
+    expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).toBe("keep");
   });
 
   it("a draft survives an expired session and the same person's next sign-in", async () => {

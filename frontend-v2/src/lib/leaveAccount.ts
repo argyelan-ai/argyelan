@@ -229,31 +229,40 @@ export interface LeaveAccountOptions {
  * place for sign-out, 401, login over an old session and account changes.
  * `null` reloads the current page in place (safe with a URL hash).
  */
-export function leaveAccount(where: LeaveWhere, options: LeaveAccountOptions = {}): Promise<void> {
+export async function leaveAccount(where: LeaveWhere, options: LeaveAccountOptions = {}): Promise<void> {
   markLeaving();
   try {
     if (typeof document !== "undefined") forgetPage();
   } catch {
     /* cookie unavailable: still leave */
   }
-  if (options.next) {
-    const local = safeStorage("localStorage");
-    if (local) {
-      try {
-        local.setItem(AUTH_TOKEN_KEY, options.next.token);
-        local.setItem(USER_INFO_KEY, JSON.stringify(options.next.user));
-      } catch {
-        /* storage blocked: login cannot persist, reload page anyway */
-      }
-    }
-  }
   try {
     clearPersonStorage({
       keepUnsent: options.keepUnsent,
-      keepAuth: options.keepAuth || !!options.next,
+      keepAuth: options.next ? false : options.keepAuth,
     });
   } catch {
-    /* storage blocked: still reload */
+    /* storage blocked: still clear what is reachable */
+  }
+  if (options.next) {
+    const local = safeStorage("localStorage");
+    if (!local) {
+      resetLeaving();
+      throw new Error("storage_unavailable");
+    }
+    try {
+      local.setItem(AUTH_TOKEN_KEY, options.next.token);
+      local.setItem(USER_INFO_KEY, JSON.stringify(options.next.user));
+    } catch {
+      try {
+        local.removeItem(AUTH_TOKEN_KEY);
+        local.removeItem(USER_INFO_KEY);
+      } catch {
+        /* storage blocked */
+      }
+      resetLeaving();
+      throw new Error("storage_unavailable");
+    }
   }
   const resolveWhere = async (): Promise<void> => {
     if (options.beforeReplace) {
@@ -273,9 +282,9 @@ export function leaveAccount(where: LeaveWhere, options: LeaveAccountOptions = {
   if ((typeof where === "string" || where === null) && !options.beforeReplace) {
     if (where === null) reloadPage();
     else replace(where);
-    return Promise.resolve();
+    return;
   }
-  return resolveWhere();
+  await resolveWhere();
 }
 
 function readStoredUser(): { id: string; email: string; name: string; role: string } | null {
