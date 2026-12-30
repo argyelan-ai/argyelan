@@ -1172,6 +1172,8 @@ async def run_backfill(
         if programs is not None:
             sources = [s for s in sources if s.program in programs]
         prices = list((await session.exec(select(ModelPrice))).all())
+        for one in prices:
+            session.expunge(one)  # read after the writes too, when the session has let go of its rows
         box_map = await usage_scope.box_map(session)
         answers, plan_stats = await _build_answers(
             session, sources, since=since, agent_slug_map=slug_map, task_workspace_map=workspace_map,

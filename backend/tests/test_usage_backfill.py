@@ -888,3 +888,23 @@ async def test_broken_off_apply_prints_state(session, tmp_path, monkeypatch, cap
             machine=False,
         )
     assert "backfill stopped: updated=1" in capsys.readouterr().err
+
+
+@pytest.mark.asyncio
+async def test_the_report_after_writing_can_still_read_the_prices(session, tmp_path):
+    """Seen on a real database: everything was written, then the report ended
+    with an error. A row whose 1-hour share nobody knows needs a price again."""
+    ts = datetime(2026, 12, 22, 10, tzinfo=UTC)
+    p = price("claude-sonnet-4-*", 3.0, 15.0, 0.3, 3.75, 6.0)
+    session.add(p)
+    session.add(ModelUsageEvent(
+        harness="cli-bridge", model=OPUS, provider="anthropic", session_id="s", message_uuid="u-gone",
+        input_tokens=10, output_tokens=5, cache_read_tokens=100, cache_write_tokens=1_000,
+        **row_cost([p], OPUS, ts, 10, 5, 100, 1_000, None), ts=ts, source_file="gone.jsonl", origin="chat",
+    ))
+    await session.commit()
+    run = await usage_backfill.run_backfill(
+        session, apply=True, backup=make_backup(tmp_path, content=dump_sql(usage_rows=1)), machine=False,
+        agent_base_paths=[], boss_base_paths=[], heads_root=str(tmp_path / "h"), places_root=str(tmp_path / "p"),
+    )
+    assert "1h share unknown" in usage_backfill.format_report(run, "UTC")
