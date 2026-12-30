@@ -454,10 +454,14 @@ def test_the_limit_is_short_and_a_message_waits_no_longer(tmp_path, monkeypatch)
     sess, client = in_question(tmp_path, client)
     assert seen == [0.2]
     monkeypatch.setattr(sess, "COUNT_OVER_S", 0.1)
-    client.turns.append({"chunks": ["the second answer"]})
+    turn = threading.Event()
+    client.turns.append({"chunks": ["the second answer"], "gate": turn})
     send(sess, "second", B)  # the question hangs, whatever its limit says
-    assert wait_for(lambda: prompts(client) == ["first", "second"]) and sess.wait_idle(5)
-    client.gate.set()
+    assert wait_for(lambda: prompts(client) == ["first", "second"])
+    client.gate.set()  # its answer comes while that turn runs: one after the other
+    assert wait_for(lambda: sess._owed_id == "ctx")
+    turn.set()
+    assert quiet(sess)
     assert "the second answer" in json.dumps(lines(tmp_path, "entry"))
     sess.close()
     assert "Context window" not in shown(sess) + json.dumps(lines(tmp_path))
