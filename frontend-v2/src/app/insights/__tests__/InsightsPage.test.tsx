@@ -65,6 +65,7 @@ function show(data: UsageOverview | Error) {
 }
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/insights");
   vi.restoreAllMocks();
   useAppStore.setState({ currentUser: null });
 });
@@ -121,10 +122,11 @@ describe("InsightsPage", () => {
     show(overview({ complete_since: "2026-12-21" }));
     const day = await screen.findByTestId("heatmap-day");
     expect(day).not.toHaveTextContent("incomplete");
-    for (let i = 0; i < 7; i++) fireEvent.click(screen.getByRole("button", { name: "Day before" }));
-    expect(day).toHaveTextContent("Dec 20");
-    expect(day).toHaveTextContent("incomplete");
     // Last week was counted differently: no comparison with it.
+    expect(screen.queryByTestId("hero-change")).toBeNull();
+    for (let i = 0; i < 7; i++) fireEvent.click(screen.getByRole("button", { name: /^Day before/ }));
+    expect(screen.getByRole("heading", { name: "Sun, Dec 20" })).toBeInTheDocument();
+    expect(screen.getByTestId("hero-incomplete")).toHaveTextContent("incomplete");
     expect(screen.queryByTestId("hero-change")).toBeNull();
   });
 

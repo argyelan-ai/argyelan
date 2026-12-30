@@ -2325,8 +2325,20 @@
       "tokens": "Antwort-Tokens",
       "localPriceAria": "Listenpreis {usd}",
       "share": "{share} von allem",
-      "weeksAria": "Anteil der eigenen Boxen, ein Balken pro Woche",
-      "weekNo": "KW {week}"
+      "weeksAria": "Anteil der eigenen Boxen, ein Balken pro Woche. Eine Woche wählen zeigt ihre Zahlen.",
+      "weekNo": "KW {week}",
+      "downDay": "−{pct} zum Vortag",
+      "upDay": "+{pct} zum Vortag",
+      "timesDay": "{times}× Vortag",
+      "sameDay": "wie Vortag",
+      "downBefore": "−{pct} zur Vorwoche",
+      "upBefore": "+{pct} zur Vorwoche",
+      "timesBefore": "{times}× Vorwoche",
+      "sameBefore": "wie Vorwoche",
+      "weekDates": "KW {week} · {dates}",
+      "today": "Heute",
+      "none": "Nichts gezählt",
+      "incomplete": "unvollständig"
     },
     "split": {
       "aria": "Woraus der Listenpreis besteht",
@@ -2342,7 +2354,7 @@
     },
     "heatmap": {
       "title": "Aktivität",
-      "gridAria": "Geschriebene Tokens pro Tag der letzten {weeks} Wochen. Den Tag mit den Pfeilen darunter wählen.",
+      "gridAria": "Geschriebene Tokens pro Tag der letzten {weeks} Wochen. Einen Tag wählen zeigt seine Zahlen.",
       "less": "weniger",
       "more": "mehr",
       "prev": "Tag davor",
@@ -2350,7 +2362,9 @@
       "dayTokens": "{tokens} Antwort-Tokens",
       "dayEmpty": "nichts gezählt",
       "dayPartial": "unvollständig",
-      "dayStale": "unvollständig"
+      "dayStale": "unvollständig",
+      "prevWeek": "Woche davor",
+      "nextWeek": "Woche danach"
     },
     "sources": {
       "title": "Woher",

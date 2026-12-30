@@ -1,0 +1,379 @@
+/** Insights: a click on a day or a week filters the whole page (made-up numbers, today is Wed 2026-12-30). */
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+import { useAppStore } from "@/lib/store";
+import { formatMoney, isoWeek, knownPeriod, periodTotals, pick, sourceRows, modelRows, sum, type Period, type UsageOverview } from "@/lib/insights";
+import { mkAnswer } from "@/lib/__tests__/usageFixtures";
+import recorded from "@/lib/__tests__/recorded/insights.json";
+
+vi.mock("@/components/layout/AppShell", () => ({ default: ({ children }: { children: React.ReactNode }) => <main>{children}</main> }));
+
+import InsightsPage from "../page";
+
+type Range = { from: string; to: string } | undefined;
+let answer: (range: Range) => Promise<UsageOverview>;
+
+/** The periods asked for so far, in order; undefined: this week. */
+const asked = () => vi.mocked(api.intelligence.overview).mock.calls.map((c) => c[3]);
+
+async function show(url = "/insights", queries: object = { retry: false }) {
+  window.history.replaceState(null, "", url);
+  vi.spyOn(api.intelligence, "overview").mockImplementation((_d, _w, _tz, range) => answer(range));
+  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1, ...queries } } });
+  render(<QueryClientProvider client={client}><InsightsPage /></QueryClientProvider>);
+  await screen.findByTestId("period-head");
+}
+const cell = (date: string) => screen.getByTestId("heatmap-grid-52").querySelector(`[data-date="${date}"]`)!;
+const bar = (week: number) => screen.getByRole("button", { name: new RegExp(`^Week ${week}: \\d`) });
+const heading = () => within(screen.getByTestId("period-head")).getByRole("heading").textContent;
+const price = () => screen.getByTestId("hero-list").querySelector("p")!.textContent;
+const lists = () => screen.getByTestId("insights-lists");
+const money = (range: Range) => formatMoney(pick(sum(mkAnswer(range).sources), "all").list_usd!, "en");
+const DAY = { from: "2026-12-17", to: "2026-12-17" };
+const WEEK = { from: "2026-12-14", to: "2026-12-20" };
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  useAppStore.setState({ currentUser: null });
+  answer = async (range) => mkAnswer(range);
+});
+
+describe("picking a day or a week", () => {
+  it("shows the day everywhere, and the same click takes it back", async () => {
+    await show();
+    fireEvent.click(cell(DAY.from));
+    expect(heading()).toBe("Thu, Dec 17");
+    expect(price()).toBe(`${money(DAY)}list price`);
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    const terminal = mkAnswer(DAY).sources[0];
+    expect(screen.getByTestId("source-terminal")).toHaveTextContent(formatMoney(terminal.cloud.list_usd!, "en"));
+    expect(screen.getByTestId("hero-change")).toHaveTextContent("on the day before");
+    expect(window.location.search).toBe("?day=2026-12-17");
+    fireEvent.click(cell(DAY.from));
+    expect(heading()).toBe("This week");
+    expect(window.location.search).toBe("");
+    expect(price()).toBe(`${money(undefined)}list price`);
+  });
+
+  it("shows the week of a bar; the bar of this week and the way back return", async () => {
+    await show();
+    fireEvent.click(bar(51));
+    expect(heading()).toMatch(/^Week 51 · Dec 14\s–\s20$/);
+    expect(bar(51)).toHaveAttribute("aria-pressed", "true");
+    expect(price()).toBe(`${money(WEEK)}list price`);
+    expect(screen.getByTestId("hero-change")).toHaveTextContent("on the week before");
+    fireEvent.click(bar(53));
+    expect(heading()).toBe("This week");
+    fireEvent.click(bar(51));
+    fireEvent.click(screen.getByRole("button", { name: "This week" }));
+    expect(heading()).toBe("This week");
+    expect(screen.queryByRole("button", { name: "This week" })).toBeNull();
+  });
+
+  it("keeps the pick under Cloud and Local, and over a reload", async () => {
+    await show("/insights?day=2026-12-17");
+    expect(heading()).toBe("Thu, Dec 17");
+    fireEvent.click(screen.getByRole("radio", { name: "Local" }));
+    expect(heading()).toBe("Thu, Dec 17");
+    await waitFor(() => expect(screen.queryByTestId("source-terminal")).toBeNull());
+  });
+
+  it("does not repeat the day below the map: the arrows name where they lead", async () => {
+    await show();
+    expect(screen.getByTestId("heatmap-day")).toHaveTextContent("Dec 30");
+    fireEvent.click(cell(DAY.from));
+    expect(screen.getByTestId("heatmap-day").textContent).toBe("Dec 16Dec 18");
+    fireEvent.click(screen.getByRole("button", { name: "Day after: Dec 18" }));
+    expect(heading()).toBe("Fri, Dec 18");
+    fireEvent.click(bar(52));
+    fireEvent.click(screen.getByRole("button", { name: "Week after: Week 53" }));
+    expect(heading()).toBe("This week");
+  });
+
+  it("works by keyboard: arrows move, Enter picks, Esc takes it back", async () => {
+    await show();
+    bar(53).focus();
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+    expect(bar(51)).toHaveFocus();
+    expect(heading()).toBe("This week");
+    await userEvent.keyboard("{Enter}");
+    expect(heading()).toMatch(/^Week 51/);
+    within(screen.getByTestId("heatmap-grid-52")).getByRole("button").focus();
+    await userEvent.keyboard("{ArrowUp}{ArrowLeft}{Enter}"); // Sun 20 → Sat 19 → Sat 12
+    expect(heading()).toBe("Sat, Dec 12");
+    await userEvent.keyboard("{Escape}");
+    expect(heading()).toBe("This week");
+  });
+
+  it("closes the sheet with the first Esc and keeps the pick", async () => {
+    await show("/insights?day=2026-12-17");
+    fireEvent.click(screen.getByRole("button", { name: "About the numbers" }));
+    await screen.findByTestId("insights-info-sheet");
+    await userEvent.keyboard("{Escape}");
+    expect(heading()).toBe("Thu, Dec 17");
+  });
+});
+
+it("leaves Esc to whatever lies over the page", async () => {
+  await show("/insights?day=2026-12-17");
+  const palette = document.body.appendChild(document.createElement("div"));
+  palette.setAttribute("role", "dialog");
+  await userEvent.keyboard("{Escape}");
+  expect(heading()).toBe("Thu, Dec 17");
+  palette.remove();
+  await userEvent.keyboard("{Escape}");
+  expect(heading()).toBe("This week");
+});
+
+describe("nothing moves under the finger", () => {
+  const lines = () => screen.getByTestId("hero-list").querySelectorAll("li").length;
+
+  it("keeps the four lines of the price on a day without any, and on Local the three it has", async () => {
+    await show("/insights?day=2026-12-25");
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    expect(screen.queryByTestId("cost-split")).toBeNull();
+    expect(lines()).toBe(4);
+    fireEvent.click(screen.getByRole("radio", { name: "Local" }));
+    expect(screen.getByTestId("hero-local").querySelectorAll("li")).toHaveLength(3);
+  });
+
+  it("keeps the part of the screen the lists fill, so a short day does not scroll the page", async () => {
+    await show();
+    vi.spyOn(document.querySelector("main")!, "getBoundingClientRect").mockReturnValue({ bottom: 844 } as DOMRect);
+    const below = lists().parentElement!;
+    vi.spyOn(below, "getBoundingClientRect").mockReturnValue({ top: 500 } as DOMRect);
+    fireEvent.click(cell("2026-12-25"));
+    expect(below.style.minHeight).toBe("344px");
+  });
+});
+
+describe("asking for a period", () => {
+  it("shows the last pick when several come quickly, whatever is answered first, and ends the others", async () => {
+    const open = new Map<string, () => void>();
+    answer = (range) => (range ? new Promise((done) => open.set(range.from, () => done(mkAnswer(range)))) : Promise.resolve(mkAnswer()));
+    await show();
+    for (const date of ["2026-12-15", "2026-12-16", "2026-12-17"]) fireEvent.click(cell(date));
+    await waitFor(() => expect(open.size).toBe(3));
+    const signals = vi.mocked(api.intelligence.overview).mock.calls.slice(1).map((c) => c[4]!.aborted);
+    expect(signals).toEqual([true, true, false]);
+    await act(async () => { open.get("2026-12-17")!(); });
+    await act(async () => { open.get("2026-12-15")!(); open.get("2026-12-16")!(); });
+    expect(heading()).toBe("Thu, Dec 17");
+    expect(lists()).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByTestId("source-terminal")).toHaveTextContent(formatMoney(mkAnswer(DAY).sources[0].cloud.list_usd!, "en"));
+  });
+
+  it("keeps a day that is over, and asks again for one that still runs", async () => {
+    await show();
+    for (const [date, times] of [[DAY.from, 1], ["2026-12-30", 2]] as const) {
+      for (let i = 0; i < 2; i++) {
+        fireEvent.click(cell(date));
+        await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+        await act(async () => {}); // the request of a second visit runs behind the kept numbers
+        fireEvent.click(cell(date));
+      }
+      expect(asked().filter((r) => r?.from === date)).toHaveLength(times);
+    }
+  });
+
+  it("over midnight today becomes a day like any other, asked for once more with all its hours", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let now = "2026-12-30";
+      answer = async (range) => mkAnswer(range, now);
+      await show("/insights?day=2026-12-30");
+      expect(heading()).toBe("Today");
+      await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+      now = "2026-12-31";
+      await act(() => vi.advanceTimersByTimeAsync(5 * 60_000 + 100));
+      await waitFor(() => expect(heading()).toBe("Wed, Dec 30"));
+      const forDay = () => asked().filter(Boolean).length;
+      expect(forDay()).toBe(2);
+      await act(() => vi.advanceTimersByTimeAsync(11 * 60_000));
+      expect(forDay()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("over the end of the week this week is the new one, and a picked week stays", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let now = "2027-01-03"; // Sunday
+      answer = async (range) => mkAnswer(range, now);
+      await show("/insights?week=2026-12-21");
+      now = "2027-01-04";
+      await act(() => vi.advanceTimersByTimeAsync(5 * 60_000 + 100));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Week after: Week 53" })).toBeInTheDocument());
+      expect(heading()).toMatch(/^Week 52 · Dec 21/);
+      // Week 53 is over now, so it is a week to pick and not "this week" any more.
+      fireEvent.click(screen.getByRole("button", { name: "Week after: Week 53" }));
+      expect(heading()).toMatch(/^Week 53/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("follows the address when the browser goes back or forward", async () => {
+    await show();
+    act(() => {
+      window.history.replaceState(null, "", "/insights?week=2026-12-14");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(heading()).toMatch(/^Week 51/);
+  });
+
+  it("shows a member the day without a word about money paid", async () => {
+    answer = async (range) => ({ ...mkAnswer(range), scope: "argyelan", complete_since: null, paid_week_usd: null, services: [] });
+    await show("/insights?day=2026-12-17");
+    await waitFor(() => expect(lists()).toHaveAttribute("aria-busy", "false"));
+    expect(screen.queryByTestId("hero-paid")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/paid/i);
+    expect(price()).toBe(`${money(DAY)}list price`);
+  });
+});
+
+describe("for the keyboard and a screen reader", () => {
+  it("names every bar and the day in focus, with their state", async () => {
+    await show("/insights?day=2026-12-17");
+    expect(bar(51)).toHaveAttribute("aria-pressed", "false"); // the day is picked, not its week
+    const map = within(screen.getByTestId("heatmap-grid-52"));
+    const day = map.getByRole("button");
+    expect(day).toHaveAccessibleName(/^Thu, Dec 17: .+ answer tokens$/);
+    expect(day).toHaveAttribute("aria-pressed", "true");
+    day.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(map.getByRole("button")).toHaveFocus();
+    expect(map.getByRole("button")).toHaveAccessibleName(/^Fri, Dec 18: /);
+    expect(map.getByRole("button")).toHaveAttribute("aria-pressed", "false");
+    expect(heading()).toBe("Thu, Dec 17");
+  });
+
+  it("is one stop for the bars and one for the map", async () => {
+    await show();
+    const stops = (root: Element) => [...root.querySelectorAll("button, [tabindex]")].filter((e) => (e as HTMLElement).tabIndex === 0).length;
+    expect(stops(screen.getByTestId("hero-weeks"))).toBe(1);
+    expect(stops(screen.getByTestId("heatmap-grid-52"))).toBe(1);
+  });
+
+  it("keeps the focus on the line when the way back goes away", async () => {
+    await show("/insights?day=2026-12-17");
+    fireEvent.click(screen.getByRole("button", { name: "This week" }));
+    expect(screen.getByRole("heading", { name: "This week" })).toHaveFocus();
+  });
+});
+
+describe("when the numbers are not there", () => {
+  it("steps the old lists back while the new ones load, the head is right at once", async () => {
+    answer = (range) => (range ? new Promise(() => {}) : Promise.resolve(mkAnswer()));
+    await show();
+    fireEvent.click(cell(DAY.from));
+    expect(price()).toBe(`${money(DAY)}list price`);
+    expect(lists()).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByTestId("source-terminal")).toHaveTextContent(formatMoney(mkAnswer().sources[0].cloud.list_usd!, "en"));
+  });
+
+  it("never shows this week's lists as the day's, not from a failed request and not from an older server", async () => {
+    let old = false;
+    answer = async (range) => {
+      if (!range) return mkAnswer();
+      if (!old) throw new Error("boom");
+      const { period: _none, ...rest } = mkAnswer();
+      return rest;
+    };
+    await show("/insights?day=2026-12-17");
+    const failed = async (times: number) => {
+      await waitFor(() => expect(asked().filter(Boolean)).toHaveLength(times));
+      expect(await screen.findByTestId("insights-lists-failed")).toHaveTextContent("Could not load the numbers.");
+      expect(screen.queryByTestId("insights-lists")).toBeNull();
+      expect(price()).toBe(`${money(DAY)}list price`);
+    };
+    await failed(2);
+    old = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await failed(3); // an older server is not asked twice
+    answer = async (range) => mkAnswer(range);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("source-terminal")).toBeInTheDocument();
+  });
+
+  it("says nothing counted on an empty day, without a price or a comparison, nor on the day after it", async () => {
+    await show("/insights?day=2026-12-25");
+    expect(price()).toBe("Nothing counted");
+    expect(screen.queryByTestId("hero-change")).toBeNull();
+    fireEvent.click(cell("2026-12-26"));
+    expect(price()).toContain("list price");
+    expect(screen.queryByTestId("hero-change")).toBeNull();
+  });
+
+  it.each(["day=2031-01-01", "day=2019-01-01", "day=2026-02-31", "day=yesterday", "day=", "week=2026-12-15", "week=2026-12-28", "week=2027-01-04", "week=2020-01-06", "week=2026-13-45"])(
+    "shows this week for an address that names no period of the page (%s), without a word about it", async (query) => {
+      await show(`/insights?${query}`);
+      expect(heading()).toBe("This week");
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(asked()).toEqual([undefined]);
+      // The page still works from there.
+      fireEvent.click(cell(DAY.from));
+      expect(window.location.search).toBe("?day=2026-12-17");
+    },
+  );
+
+  it("asks an older server once, and a failing one twice", async () => {
+    let known = false;
+    answer = async (range) => {
+      if (!range) return mkAnswer();
+      if (known) throw new Error("boom");
+      const { period: _none, ...rest } = mkAnswer();
+      return rest;
+    };
+    await show("/insights?day=2026-12-17", {});
+    await screen.findByTestId("insights-lists-failed");
+    expect(asked().filter(Boolean)).toHaveLength(1);
+    known = true;
+    fireEvent.click(cell("2026-12-16"));
+    await waitFor(() => expect(asked().filter((r) => r?.from === "2026-12-16")).toHaveLength(2));
+    expect(await screen.findByTestId("insights-lists-failed")).toBeInTheDocument();
+  });
+});
+
+describe("the numbers of a period", () => {
+  const days = mkAnswer().days;
+  const day = (date: string): Period => ({ kind: "day", date });
+
+  it("agree: days, sources and models of a picked period are one sum", () => {
+    for (const range of [undefined, DAY, WEEK, { from: "2026-12-25", to: "2026-12-25" }]) {
+      const data = mkAnswer(range);
+      const period: Period | null = range ? { kind: range.from === range.to ? "day" : "week", date: range.from } : null;
+      const head = pick(periodTotals(data.days, period, null, null).now, "all");
+      for (const rows of [sourceRows(data, "all").map((r) => r.slice), modelRows(data.models, "all")]) {
+        expect(rows.reduce((a, r) => a + r.tokens, 0)).toBe(head.tokens);
+        expect(rows.reduce((a, r) => a + (r.list_usd ?? 0), 0)).toBeCloseTo(head.list_usd ?? 0, 4);
+      }
+    }
+  });
+
+  it("compare only what can be compared", () => {
+    expect(periodTotals(days, day("2026-12-17"), null, null).before).not.toBeNull();
+    expect(periodTotals(days, day("2026-12-30"), null, null).before).toBeNull(); // today still runs
+    expect(periodTotals(days, day("2026-12-17"), "2026-12-17", null)).toMatchObject({ before: null, incomplete: false });
+    expect(periodTotals(days, day("2026-12-16"), "2026-12-17", null)).toMatchObject({ before: null, incomplete: true });
+    expect(periodTotals(days, day("2026-12-17"), null, "2026-12-17")).toMatchObject({ before: null, incomplete: true });
+  });
+
+  it("know the running week as no pick, and count weeks as the calendar does", () => {
+    expect(knownPeriod(days, { kind: "week", date: "2026-12-28" })).toBeNull();
+    expect(knownPeriod(days, { kind: "week", date: "2026-12-15" })).toBeNull();
+    expect(knownPeriod(days, { kind: "week", date: "2026-12-21" })).not.toBeNull();
+    expect([isoWeek("2026-12-28"), isoWeek("2025-12-29"), isoWeek("2027-01-04")]).toEqual([53, 1, 1]);
+  });
+
+  it("read a recorded answer of today's server, which does not know the parameter yet", () => {
+    const data = recorded.overview_off.answer as unknown as UsageOverview;
+    expect(data.period).toBeUndefined();
+    const last = data.days[data.days.length - 2];
+    expect(periodTotals(data.days, day(last.date), null, null).now.cloud.tokens).toBe(last.cloud.tokens);
+  });
+});

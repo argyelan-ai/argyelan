@@ -2,15 +2,19 @@
 
 /**
  * Insights — what the AI work is worth, and how much of it the own boxes did.
- * Four blocks: this week (InsightsHero), when (UsageHeatmap), where from
- * (UsageSources) and which models (UsageModels). One answer from the backend
+ * Four blocks: the period (InsightsHero), when (UsageHeatmap), where from
+ * (UsageSources) and which models (UsageModels). A click on a day of the map or
+ * a week's bar filters all of them (useInsightsFilter); a second click, Esc or
+ * the way back at the top returns to this week. The days are already here, so
+ * the big numbers follow at once; the lists are asked for and step back until
+ * they come. One answer from the backend
  * feeds all of them, so no two numbers on the page can disagree. The switch
  * All · Cloud · Local moves everything together. Numbers and shapes carry the
  * page; what they mean and what is missing stands in one sheet (UsageInfo).
  * Days and weeks are counted in the browser's time zone.
  */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { useQuery } from "@tanstack/react-query";
@@ -20,18 +24,27 @@ import { PAGE_WIDE } from "@/components/layout/AppShellWidth";
 import { api } from "@/lib/api";
 import { NEW_CHAT_HREF } from "@/lib/chatLinks";
 import { C, STATUS_TEXT } from "@/lib/colors";
-import { browserTimeZone, hasUsage, type HeatMetric, type UsageOverview } from "@/lib/insights";
+import { answeredEarly, browserTimeZone, formatMoney, formatTokens, hasUsage, knownPeriod, periodEnd, periodTotals, pick as side, type HeatMetric, type Period, type UsageOverview } from "@/lib/insights";
+import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useAppStore } from "@/lib/store";
 import { MetricSwitch } from "@/components/insights/MetricSwitch";
-import { InsightsHero } from "@/components/insights/InsightsHero";
+import { InsightsHero, fade } from "@/components/insights/InsightsHero";
+import { PeriodHead } from "@/components/insights/PeriodHead";
+import { useInsightsFilter } from "@/components/insights/useInsightsFilter";
 import { UsageHeatmap } from "@/components/insights/UsageHeatmap";
 import { UsageModels } from "@/components/insights/UsageModels";
 import { UsageInfo } from "@/components/insights/UsageInfo";
 import { UsageSources } from "@/components/insights/UsageSources";
-import { measuredDate } from "@/components/insights/words";
+import { measuredDate, usePeriodName } from "@/components/insights/words";
 
 const DAYS = 371; // 53 weeks: the desktop grid shows 52 plus the running one
 const WEEKS = 12;
+const REFRESH = 5 * 60_000;
+/** A period that is over hardly changes (a late booking can), so going back to it asks nobody for a while. */
+const PAST_KEPT = 30 * 60_000;
+
+/** The server is older than the page: it answered, but about this week. Asking again changes nothing. */
+class PeriodNotKnown extends Error {}
 
 export default function InsightsPage() {
   const t = useTranslations("insights");
@@ -41,7 +54,7 @@ export default function InsightsPage() {
   const overview = useQuery({
     queryKey: ["intelligence", "overview", DAYS, WEEKS, tz],
     queryFn: () => api.intelligence.overview(DAYS, WEEKS, tz),
-    refetchInterval: 5 * 60_000,
+    refetchInterval: REFRESH,
   });
   const data = overview.data;
   const failed = !data && overview.isError;
@@ -96,19 +109,127 @@ export default function InsightsPage() {
           <>
             {overview.isError && <OldNumbers at={data.generated_at} again={() => overview.refetch()} busy={overview.isFetching} />}
             <StaleNote data={data} />
-            <InsightsHero data={data} metric={metric} info={<UsageInfo data={data} isAdmin={isAdmin} />} />
-            <div className="mt-12">
-              <UsageHeatmap days={data.days} metric={metric} completeSince={data.complete_since} staleSince={staleDay(data)} />
-            </div>
-            <div className="mt-12 grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-12">
-              <UsageSources data={data} metric={metric} />
-              <UsageModels models={data.models} metric={metric} />
-            </div>
+            <Numbers data={data} metric={metric} tz={tz} isAdmin={isAdmin} />
           </>
         )}
       </div>
     </AppShell>
   );
+}
+
+/** Everything the filter moves. */
+function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: HeatMetric; tz: string | undefined; isAdmin: boolean }) {
+  const t = useTranslations("insights");
+  const locale = useLocale();
+  const { filter, ...change } = useInsightsFilter();
+  const below = useRef<HTMLDivElement>(null);
+  const pick = (p: Period | null) => {
+    keepPlace(below.current);
+    change.pick(p);
+  };
+  const toggle = (p: Period) => {
+    keepPlace(below.current);
+    change.toggle(p);
+  };
+  const period = knownPeriod(data.days, filter.period);
+  const range = period && { from: period.date, to: periodEnd(period) };
+  const today = data.days[data.days.length - 1].date;
+  const name = usePeriodName(today);
+  const number = useRef<HTMLParagraphElement>(null);
+
+  const picked = useQuery({
+    queryKey: ["intelligence", "overview", DAYS, WEEKS, tz, range?.from, range?.to],
+    // The signal ends the request of a pick that was left again: tapping along the map leaves one running, not ten.
+    queryFn: async ({ signal }) => {
+      const answer = await api.intelligence.overview(DAYS, WEEKS, tz, range!, signal);
+      // A server from before the parameter answers with this week: that is not this day.
+      if (answer.period?.from !== range!.from || answer.period.to !== range!.to) throw new PeriodNotKnown();
+      return answer;
+    },
+    enabled: range !== null,
+    retry: (failures, error) => failures < 1 && !(error instanceof PeriodNotKnown),
+    // Judged by the answer, not by the clock: a page left open over midnight
+    // asks once more for the day that has ended since.
+    staleTime: ({ state }) => (state.data && range && !answeredEarly(state.data, range.to) ? PAST_KEPT : 0),
+    refetchInterval: ({ state }) => (state.data && range && answeredEarly(state.data, range.to) ? REFRESH : false),
+    gcTime: PAST_KEPT,
+  });
+  // The last numbers that stood here: they stay, stepped back, until the new ones come.
+  const settled = period ? picked.data : data;
+  const [last, setLast] = useState(data);
+  useEffect(() => {
+    if (settled) setLast(settled);
+  }, [settled]);
+  const failed = period !== null && !picked.data && picked.isError && !picked.isFetching;
+  const lists = settled ?? (failed ? null : last);
+  const busy = !settled && !failed;
+
+  useEscapeKey((e) => {
+    if (!e.defaultPrevented && !document.querySelector('[role="dialog"],[role="menu"]')) pick(null);
+  }, period !== null);
+
+  const totals = periodTotals((settled ?? data).days, period, data.complete_since, staleDay(data));
+  const shown = side(totals.now, metric);
+  const value = !hasUsage(shown)
+    ? t("hero.none")
+    : metric === "local" ? `${formatTokens(shown.tokens, locale)} ${t("sources.tokens")}` : shown.list_usd === null ? t("noPrice") : formatMoney(shown.list_usd, locale);
+
+  return (
+    <>
+      <PeriodHead name={period && name(period)} value={value} number={number} info={<UsageInfo data={{ ...data, ...(lists && !busy ? { sources: lists.sources, services: lists.services, models: lists.models } : {}) }} period={period} isAdmin={isAdmin} />} onBack={() => pick(null)} />
+      <InsightsHero
+        totals={totals}
+        parts={lists && { models: lists.models, paid: lists.paid_week_usd }}
+        bills={data.paid_week_usd !== null}
+        busy={busy}
+        metric={metric}
+        // Weeks before counting was complete would show a share of something else.
+        weeks={data.weeks.filter((w) => !data.complete_since || w.week_start >= data.complete_since)}
+        period={period}
+        onPick={(p) => (knownPeriod(data.days, p) ? toggle(p) : pick(null))}
+        number={number}
+      />
+      <div className="mt-12">
+        <UsageHeatmap
+          days={data.days}
+          metric={metric}
+          completeSince={data.complete_since}
+          staleSince={staleDay(data)}
+          period={period}
+          onPick={toggle}
+          onStep={(p) => pick(knownPeriod(data.days, p))}
+        />
+      </div>
+      <div ref={below} className="mt-12">
+        {lists ? (
+          <div className={`grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-12 ${fade(busy)}`} aria-busy={busy} data-testid="insights-lists">
+            {/* Whether a source is quiet is about now, not about the picked days. */}
+            <UsageSources data={lists} metric={metric} past={period !== null} />
+            <UsageModels models={lists.models} metric={metric} />
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-x-2 text-sm" role="alert" data-testid="insights-lists-failed" style={{ color: C.textSecondary }}>
+            <span>{t("loadFailed")}</span>
+            <button type="button" onClick={() => picked.refetch()} className="min-h-11 cursor-pointer underline underline-offset-2" style={{ color: C.textPrimary }}>
+              {t("retry")}
+            </button>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+/**
+ * A day with little to list makes the page shorter, and a page scrolled down
+ * would then jump: the map would leave the finger. So the lists keep at least
+ * the part of the screen they fill right now.
+ */
+function keepPlace(lists: HTMLElement | null) {
+  const pane = lists?.closest("main");
+  if (!lists || !pane) return;
+  const end = pane.getBoundingClientRect().bottom - parseFloat(getComputedStyle(pane).paddingBottom || "0");
+  lists.style.minHeight = `${Math.max(0, Math.floor(end - lists.getBoundingClientRect().top))}px`;
 }
 
 /** The calendar day on which the first of the quiet sources stopped. */
