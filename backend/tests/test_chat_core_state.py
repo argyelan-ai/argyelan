@@ -245,6 +245,194 @@ async def test_the_context_is_the_last_reading_with_its_time(told):
     assert told.doc()["context"]["usedPct"] is None
 
 
+PARTS_AT = "2026-12-22T11:59:00.000Z"
+PARTS = [{"id": "system", "label": "System prompt", "tokens": 40},
+         {"id": "plugin_x", "label": "Plugin X", "tokens": 5}]
+BREAKDOWN = {"at": PARTS_AT, "parts": PARTS, "reserve": 3}
+
+
+async def test_a_context_without_breakdown_stays_as_before(told):
+    told.turn().say("turn_ended", turn="t1", reason="completed", context={"used": 50, "size": 200})
+    assert told.doc()["context"] == {
+        "used": 50, "size": 200, "at": told.j.ts(told.j.clock), "usedPct": 25.0}
+
+
+async def test_a_breakdown_keeps_every_part_and_its_own_words(told):
+    told.turn().say("turn_ended", turn="t1", reason="completed",
+                    context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    assert told.doc()["context"]["breakdown"] == BREAKDOWN
+
+
+@pytest.mark.parametrize("breakdown", [
+    "junk",
+    {"at": PARTS_AT, "parts": [], "reserve": None},
+    {"at": PARTS_AT, "parts": [{"id": "system", "label": "System", "tokens": -1}], "reserve": None},
+    {"at": PARTS_AT, "parts": [{"id": "system", "label": "System", "tokens": True}], "reserve": None},
+    {"at": PARTS_AT, "parts": [{"id": "system", "label": "x" * 301, "tokens": 1}], "reserve": None},
+    {"at": PARTS_AT, "parts": [{"id": "system", "label": "System", "tokens": 1}] * 101, "reserve": None},
+    {"at": PARTS_AT, "parts": [{"id": "", "label": "System", "tokens": 1}], "reserve": None},
+    {"at": PARTS_AT, "parts": [{"id": "system", "label": "System", "tokens": 1.5}], "reserve": None},
+    {"at": "not a time", "parts": PARTS, "reserve": None},
+    {"at": PARTS_AT, "parts": PARTS, "reserve": -1},
+])
+async def test_a_malformed_breakdown_does_not_take_used_and_size_with_it(told, breakdown):
+    told.turn().say("turn_ended", turn="t1", reason="completed",
+                    context={"used": 42, "size": 200, "breakdown": breakdown})
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (42, 200)
+    assert "breakdown" not in ctx
+
+
+async def test_a_malformed_breakdown_keeps_the_last_good_parts(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    bad = {"at": PARTS_AT, "parts": [{"id": "system", "label": "System", "tokens": True}], "reserve": None}
+    told.turn("t2").say("turn_ended", turn="t2", reason="completed",
+                        context={"used": 60, "size": 200, "breakdown": bad})
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (60, 200)
+    assert ctx["breakdown"] == BREAKDOWN
+
+
+async def test_a_newer_reading_without_breakdown_keeps_the_last_parts_and_their_time(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    told.turn("t2").say("turn_ended", turn="t2", reason="completed", context={"used": 60, "size": 200})
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (60, 200)
+    assert ctx["breakdown"] == BREAKDOWN
+    assert ctx["at"] != ctx["breakdown"]["at"]
+
+
+async def test_compaction_clears_the_old_parts_and_keeps_used_as_today(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 50, "size": 200, "breakdown": BREAKDOWN})
+    told.say("compaction", key="compaction:1", turn="t1", first_kept="x", tokens_before=50,
+             tokens_after=10, method="m", text="t")
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (50, 200)
+    assert "breakdown" not in ctx
+    fresh = {"at": "2026-12-22T12:05:00.000Z", "parts": PARTS, "reserve": None}
+    told.turn("t2").say("turn_ended", turn="t2", reason="completed",
+                        context={"used": 10, "size": 200, "breakdown": fresh})
+    assert told.doc()["context"]["breakdown"] == fresh
+
+
+async def test_a_new_session_begins_without_the_old_parts(told, tmp_path):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    assert told.doc()["context"]["breakdown"] == BREAKDOWN
+    then = Told(tmp_path)
+    then.j.clock = told.j.clock + 10
+    then.say("opened", format=1, session=then.j.native)
+    assert then.doc(told)["context"] is None
+
+
+async def test_a_quiet_chat_still_shows_the_last_parts(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    before = json.loads(json.dumps(told.facts))
+    doc = told.doc(after=86_400)
+    assert doc["context"]["breakdown"] == BREAKDOWN
+    assert doc["adapter"]["alive"] == "unknown"
+    assert told.facts == before
+
+
+async def test_a_breakdown_reaches_the_state_document_by_the_api(client, tmp_path):
+    j, chat = await _start(tmp_path)
+    _u, auth = await _user()
+    breakdown = {"at": PARTS_AT, "parts": [{"id": "system", "label": "System prompt", "tokens": 40},
+                                           {"id": "plugin_x", "label": "Plugin X", "tokens": 5}], "reserve": 3}
+    j.write(j.line("turn_started", turn="t1", trigger="message", message="m1"),
+            j.line("turn_ended", turn="t1", reason="completed",
+                   context={"used": 45, "size": 200, "breakdown": breakdown}))
+    await to_end(source(j, chat.id))
+    doc = (await client.get(f"{BASE}/{chat.id}/entries", headers=auth)).json()["state"]
+    assert doc["context"]["breakdown"] == breakdown
+    assert (doc["context"]["used"], doc["context"]["size"]) == (45, 200)
+
+
+async def test_a_state_line_carries_the_parts_of_a_turn_without_them(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed", context={"used": 50, "size": 200})
+    told.say("state", context={"used": 60, "size": 200, "breakdown": BREAKDOWN})
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (60, 200)
+    assert ctx["breakdown"] == BREAKDOWN
+    assert ctx["at"] == told.j.ts(told.j.clock)
+
+
+async def test_a_state_context_without_breakdown_keeps_the_last_parts(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    told.say("state", context={"used": 60, "size": 200})
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (60, 200)
+    assert ctx["breakdown"] == BREAKDOWN
+
+
+async def test_a_malformed_state_context_changes_nothing(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 50, "size": 200, "breakdown": BREAKDOWN})
+    before = told.doc()["context"]
+    for bad in ("junk", {"used": -1, "size": 200}, {"size": 200}, {"used": True, "size": 200}, None):
+        told.say("state", context=bad)
+        assert told.doc()["context"] == before, bad
+
+
+async def test_a_malformed_state_breakdown_keeps_used_and_the_last_parts(told):
+    told.turn("t1").say("turn_ended", turn="t1", reason="completed",
+                        context={"used": 45, "size": 200, "breakdown": BREAKDOWN})
+    bad = {"at": PARTS_AT, "parts": [{"id": "system", "label": "System", "tokens": True}], "reserve": None}
+    told.say("state", context={"used": 60, "size": 200, "breakdown": bad})
+    ctx = told.doc()["context"]
+    assert (ctx["used"], ctx["size"]) == (60, 200)
+    assert ctx["breakdown"] == BREAKDOWN
+
+
+async def test_a_state_line_with_parts_does_not_make_the_chat_busy_or_newer(client, tmp_path):
+    j, chat = await _start(tmp_path)
+    _u, auth = await _user()
+    j.write(j.line("turn_ended", turn="t1", reason="completed", context={"used": 50, "size": 200}))
+    await to_end(source(j, chat.id))
+    before_row = await _row(chat.id)
+    before_entries = (await client.get(f"{BASE}/{chat.id}/entries", headers=auth)).json()["entries"]
+    j.write(j.line("state", context={"used": 60, "size": 200, "breakdown": BREAKDOWN}))
+    await to_end(source(j, chat.id))
+    after_row = await _row(chat.id)
+    body = (await client.get(f"{BASE}/{chat.id}/entries", headers=auth)).json()
+    assert after_row.last_activity_at == before_row.last_activity_at
+    assert body["entries"] == before_entries
+    assert body["state"]["context"]["breakdown"] == BREAKDOWN
+    assert (body["state"]["turn"]["status"], body["state"]["working"]) == ("idle", "no")
+
+
+async def test_a_state_line_with_parts_reaches_an_open_page_over_the_stream(wired, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(settings, "sse_ping_interval", 0.2)
+    j, chat = await _start(tmp_path)
+    user, _ = await _user()
+    row = await _row(chat.id)
+    async with Open(user, row, row.next_rev - 1) as s:
+        first = await s.next()
+        assert (first["event"], first["data"]["context"]) == ("state", None)
+        assert (await s.next())["event"] == "caught_up"
+        j.write(j.line("turn_started", turn="t1", trigger="message", message="m1"),
+                j.line("turn_ended", turn="t1", reason="completed", context={"used": 50, "size": 200}))
+        await to_end(source(j, chat.id))
+
+        async def next_state() -> dict:
+            while (frame := await s.next())["event"] != "state":
+                pass
+            return frame["data"]
+
+        before = await next_state()
+        assert before["context"]["used"] == 50 and "breakdown" not in before["context"]
+        j.write(j.line("state", context={"used": 60, "size": 200, "breakdown": BREAKDOWN}))
+        await to_end(source(j, chat.id))
+        after = await next_state()
+        assert after["context"]["breakdown"] == BREAKDOWN
+        assert after["context"]["used"] == 60 and after["rev"] > before["rev"]
+
+
 async def test_nothing_read_means_nothing_known():
     assert state.merge([]) is None and state.merge([("s", None)]) is None
     assert state.document(None, rev=None, now=state.now_utc(), harness="omp", requested_model=None, complete=True) is None

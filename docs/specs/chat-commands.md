@@ -366,8 +366,12 @@ program offers, which differ by chat and by model.
 ### The context of a chat
 
 There is no route. `state.context` holds `used` and `size` (tokens, each only when the program said it), `usedPct` (only with a `size`) and `at`
-(when it was said). A client shows these and leaves out what is missing. A breakdown by part (`/context` of the program) is **not** read: asked
-during a turn it ends that turn (measured on omp 18), and it writes into the chat.
+(when it was said). When the program reports what fills the window, it also holds `breakdown`: `at` (when the parts were counted, or `null`),
+`parts` (`[{id, label, tokens}]`; `id` is `system`, `tools`, `skills`, `memory`, `messages`, `other` or a program's own word, which is kept
+beside its `label`; `tokens` is a count) and `reserve` (tokens, or `null`). A malformed breakdown is left out, while `used` and `size` still
+stand and the last good breakdown stays; a newer reading without a breakdown keeps the last one with its own `at`. A compaction clears the
+old parts; a new session begins without them. The same reading may arrive on a `state` line, with that line's time as `at`. A client
+shows these and leaves out what is missing; an older bridge that sends no breakdown works as before.
 
 ### `POST /open`
 

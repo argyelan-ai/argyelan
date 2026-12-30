@@ -60,6 +60,19 @@ def when(v):
     return isinstance(v, str) and parse_ts(v) is not None
 
 
+def count(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def part(v):
+    return isinstance(v, dict) and set(v) == {"id", "label", "tokens"} and bool(v["id"]) and text(v["id"]) and text(v["label"]) and count(v["tokens"])
+
+
+def breakdown(v):
+    return fields(at_=maybe(when), reserve_=maybe(count),
+                  parts_=lambda p: isinstance(p, list) and p and all(part(x) for x in p))(v)
+
+
 def code(v):
     return isinstance(v, str) and v.replace("_", "a").isalnum() and v == v.lower() and v != "constructor"
 
@@ -113,7 +126,8 @@ FORM = {
         attempt=maybe(number), cause=maybe(fields(kind=maybe(text), text=maybe(text), native_ref=maybe(text))), model=maybe(text),
         effort=maybe(text), reason=maybe(one_of("completed", "cancelled", "error", "interrupted")), stop_reason=maybe(text),
         code=maybe(code), detail=maybe(text), by=maybe(text), background=maybe(text), beginning=one_of("unknown"), ended_at=maybe(when),
-        usage=fields(input=number, output=number, cache_read=number, cache_write=number), context=fields(used=number, size=maybe(number)),
+        usage=fields(input=number, output=number, cache_read=number, cache_write=number),
+        context=fields(used=number, size=maybe(number), breakdown=breakdown),
         cost=lambda v: isinstance(v, dict) and all(plain(x) for x in v.values()), **BASE),
     "compaction": fields(kind_=text, text_=maybe(text), method_=maybe(text), first_kept_=maybe(text), tokens_before_=maybe(number),
                          tokens_after_=maybe(number), **BASE),
@@ -213,7 +227,9 @@ TURN = [
      "cause": {"kind": "async-result", "text": "x", "native_ref": "r"}, "model": "a/b", "effort": "high"},
     {"n": 2, "at": AT, "ts": AT, "type": "turn_ended", "turn": "t", "reason": "completed", "stop_reason": "end_turn", "code": "c",
      "detail": "d", "by": "harness", "background": "jobs", "usage": {"input": 1, "output": 2, "cache_read": 0, "cache_write": 0},
-     "context": {"used": 1, "size": 2}, "cost": {"amount": 1.5, "currency": "USD"}, "began": AT},
+     "context": {"used": 1, "size": 2, "breakdown": {
+         "at": AT, "parts": [{"id": "system", "label": "System", "tokens": 2}, {"id": "own", "label": "Mine", "tokens": 0}],
+         "reserve": 0}}, "cost": {"amount": 1.5, "currency": "USD"}, "began": AT},
 ]
 COMPACTION = {"n": 1, "at": AT, "ts": AT, "type": "compaction", "key": "compaction:1", "turn": "t", "first_kept": "x",
               "tokens_before": 2, "tokens_after": 1, "method": "m", "text": "t", "began": AT, "cut": ["text"], "replaced": "too long"}
@@ -226,6 +242,29 @@ def test_every_field_of_a_turn(which, at):
         lines = list(TURN)
         lines[which] = put(TURN[which], at, wrong)
         assert fine(told(*lines)), (at, wrong)
+
+
+def test_the_turn_context_keeps_a_valid_breakdown():
+    breakdown = {"at": AT, "parts": [{"id": "system", "label": "System", "tokens": 2},
+                                     {"id": "own", "label": "Mine", "tokens": 1}], "reserve": 0}
+    payload = told({**TURN[1], "context": {"used": 3, "size": 10, "breakdown": breakdown}})
+    assert payload["context"] == {"used": 3, "size": 10, "breakdown": breakdown}
+
+
+@pytest.mark.parametrize("breakdown", [
+    "junk",
+    {"at": AT, "parts": [], "reserve": None},
+    {"at": AT, "parts": [{"id": "system", "label": "System", "tokens": -1}], "reserve": None},
+    {"at": AT, "parts": [{"id": "system", "label": "System", "tokens": True}], "reserve": None},
+    {"at": AT, "parts": [{"id": "system", "label": "x" * 301, "tokens": 1}], "reserve": None},
+    {"at": AT, "parts": [{"id": "system", "label": "System", "tokens": 1}] * 101, "reserve": None},
+    {"at": AT, "parts": [{"id": "", "label": "System", "tokens": 1}], "reserve": None},
+    {"at": AT, "parts": [{"id": "system", "label": None, "tokens": 1}], "reserve": None},
+    {"at": AT, "parts": [{"id": "system", "label": "System", "tokens": 1.5}], "reserve": None},
+])
+def test_a_malformed_breakdown_is_left_out_of_the_turn_context(breakdown):
+    payload = told({**TURN[1], "context": {"used": 3, "size": 10, "breakdown": breakdown}})
+    assert payload["context"] == {"used": 3, "size": 10}
 
 
 @pytest.mark.parametrize("at", [at for at in paths(COMPACTION) if at[0] not in ("n", "at", "type", "key")])
@@ -380,14 +419,16 @@ DOC = fields(
     mode_=maybe(fields(value_=doc_text, options_=each(fields(value_=text, name_=text)))),
     options_=each(fields(id_=text, name_=doc_text, category_=doc_text, value_=doc_text, choices_=each(fields(value_=text, name_=text)))),
     settingsFrom_=maybe(one_of("chat", "agent")),
-    context_=maybe(fields(used_=number, size_=maybe(number), at_=maybe(when), usedPct_=maybe(number))),
+    context_=maybe(fields(used_=number, size_=maybe(number), at_=maybe(when), usedPct_=maybe(number), breakdown=breakdown)),
     adapter_=fields(alive_=text, heardAt_=maybe(when), version_=doc_text), record_=fields(complete_=flag), capabilities=anything, canSend=flag, paused=flag,
 )
 STATE_LINES = [
     {"type": "opened", "harness": {"version": "1"}, "session": "s"},
     {"type": "state", "model": "a/b", "effort": "high", "mode": "plan", "title": "T", "options": [
         {"id": "mode", "name": "Mode", "category": "mode", "currentValue": "plan", "options": [{"value": "plan", "name": "Plan"}]}],
-     "not_open": {"since": AT, "code": "process_exit", "next_try": AT}},
+     "not_open": {"since": AT, "code": "process_exit", "next_try": AT},
+     "context": {"used": 5, "size": 10, "breakdown": {"at": AT, "parts": [{"id": "system", "label": "System", "tokens": 5}],
+                                                         "reserve": 0}}},
     {"type": "message", "id": "m", "status": "accepted", "attempt": 1, "origin": "operator", "queued": True, "text": "t"},
     *TURN[:1], {"type": "request_opened", "turn": "t", "key": "req:1", "request": "question", "ts": AT, "began": AT},
     entry("tool", GOOD["tool"]), {"type": "stopped", "turn": "t", "confirmed": True},

@@ -157,6 +157,19 @@ def _turn_started(f: dict[str, Any], line: dict[str, Any]) -> None:
         f["lastStop"] = None
 
 
+def _read_context(f: dict[str, Any], line: dict[str, Any]) -> None:
+    context = line.get("context")
+    if isinstance(context, dict) and _count(context.get("used")) is not None:
+        held = {"used": context["used"], "size": _count(context.get("size")),
+                "at": values.when(line.get("ts")) or values.when(line.get("at"))}
+        fresh = values.breakdown(context.get("breakdown"))
+        old = f["context"].get("breakdown") if isinstance(f["context"], dict) else None
+        part = fresh if fresh is not None else old if isinstance(old, dict) else None
+        if part is not None:
+            held["breakdown"] = part
+        f["context"] = held
+
+
 def _turn_ended(f: dict[str, Any], line: dict[str, Any]) -> None:
     turn = _turn(f, line)
     if turn is None:
@@ -164,9 +177,14 @@ def _turn_ended(f: dict[str, Any], line: dict[str, Any]) -> None:
     f["turns"].pop(turn, None)
     f["ended"] = [*f["ended"], turn][-_ENDED_KEPT:]
     f["requests"] = {k: r for k, r in f["requests"].items() if r["turn"] != turn}
-    context = line.get("context")
-    if isinstance(context, dict) and _count(context.get("used")) is not None:
-        f["context"] = {"used": context["used"], "size": _count(context.get("size")), "at": values.when(line.get("ts"))}
+    _read_context(f, line)
+
+
+def _compaction(f: dict[str, Any], line: dict[str, Any]) -> None:
+    # ``used`` stays as it was; the next reading replaces it. The parts were
+    # counted before the compaction and are no longer the window.
+    if isinstance(f.get("context"), dict):
+        f["context"].pop("breakdown", None)
 
 
 def _entry(f: dict[str, Any], line: dict[str, Any]) -> None:
@@ -225,6 +243,7 @@ def _state(f: dict[str, Any], line: dict[str, Any]) -> None:
         held["options"] = _settings_of(line["options"])
     if "not_open" in line:
         f["notOpen"] = not_open(line["not_open"], "next_try")
+    _read_context(f, line)
 
 
 def not_open(said: Any, next_try: str = "nextTry") -> dict[str, Any] | None:
@@ -272,7 +291,7 @@ def settings_from(options: list[Any], *, current: bool) -> dict[str, Any]:
 _LINES = {
     "opened": _opened, "closed": _closed, "message": _message, "alive": _still_open,
     "turn_started": _turn_started, "turn_ended": _turn_ended, "entry": _entry, "helper": _helper, "stopped": _stopped,
-    "request_opened": _request_opened, "request_closed": _request_closed, "state": _state,
+    "request_opened": _request_opened, "request_closed": _request_closed, "state": _state, "compaction": _compaction,
 }
 
 
