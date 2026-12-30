@@ -7356,10 +7356,11 @@
         "messages": "Messages"
       },
       "reserve": "Reserve for summarising",
+      "unused": "Not used",
       "since": "Added since {time}",
-      "splitAt": "Split as of {time}",
-      "working": "Split as of {time} · the agent is working",
+      "sinceThen": "Added since then",
       "noteParts": "In tokens, as the program counted them at {time}.",
+      "noteCounted": "In tokens, as the program counted them.",
       "noteSince": "In tokens, as the program counted them. It splits them only while it is not working."
     },
     "computer": {

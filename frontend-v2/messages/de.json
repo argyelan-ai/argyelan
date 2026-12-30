@@ -7356,10 +7356,11 @@
         "messages": "Nachrichten"
       },
       "reserve": "Reserve zum Zusammenfassen",
+      "unused": "Nicht belegt",
       "since": "Seit {time} dazu",
-      "splitAt": "Aufteilung von {time}",
-      "working": "Aufteilung von {time} · der Agent arbeitet",
+      "sinceThen": "Seither dazu",
       "noteParts": "In Tokens, so wie das Programm sie um {time} gezählt hat.",
+      "noteCounted": "In Tokens, so wie das Programm sie gezählt hat.",
       "noteSince": "In Tokens, so wie das Programm sie gezählt hat. Aufteilen kann es nur, wenn es gerade nicht arbeitet."
     },
     "computer": {

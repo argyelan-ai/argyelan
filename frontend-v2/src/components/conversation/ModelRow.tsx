@@ -14,7 +14,7 @@
  *   A number nobody reported is left out, never guessed. When the server has
  *   the program's own split (`context.breakdown`), the sheet shows what fills
  *   the window part by part; it is asked only while nothing runs, so during
- *   work it is the last split, and what came since is said as such.
+ *   work it is the last split, and what came since is a part of its own.
  *
  * On a phone the model and its effort are one button with one small panel.
  * With too little room (a very large font) the effort and the ring go first,
@@ -239,9 +239,20 @@ export function hasContext(state: ChatStateDoc | null | undefined): boolean {
   return state?.context?.usedPct != null || state?.context?.used != null;
 }
 
-/** The tones of the parts, in the order the program names them: one ink, lighter
- *  step by step. Colour would claim a state; these are only parts of one whole. */
-const TONES = ["bg-ui-foreground", "bg-ui-foreground/75", "bg-ui-foreground/55", "bg-ui-foreground/40", "bg-ui-foreground/30", "bg-ui-foreground/25"];
+/** The tones of the parts, the largest part first: one ink, step by step weaker.
+ *  Colour would claim a state; these are only parts of one whole. */
+const TONES = ["bg-ui-foreground", "bg-ui-foreground/75", "bg-ui-foreground/55", "bg-ui-foreground/40", "bg-ui-foreground/30"];
+/** The tone of each part by its size. Beyond the steps the last two take turns. */
+function tonesOf(tokens: number[]): string[] {
+  const order = tokens.map((_, i) => i).sort((a, b) => tokens[b] - tokens[a] || a - b);
+  const last = TONES.length - 1;
+  return tokens.map((_, i) => {
+    const rank = order.indexOf(i);
+    return TONES[rank <= last ? rank : last - ((rank - last) % 2)];
+  });
+}
+/** Kept free, not used: stripes, never a tone of the parts. */
+const STRIPES = { backgroundImage: "repeating-linear-gradient(135deg, color-mix(in srgb, var(--ui-foreground) 55%, transparent) 0 1.5px, transparent 1.5px 4px)" };
 /** Known parts by their id; another one keeps the label the program gave it. */
 const PARTS = new Set(["system", "tools", "skills", "memory", "messages"]);
 
@@ -273,18 +284,20 @@ export function Context({ state, header = false }: { state: ChatStateDoc | null 
       <span className="max-md:sr-only">{pct != null ? `${Math.round(pct)} %` : number.format(used ?? 0)}</span>
     </Button>
   );
-  const head = <p className="text-lg font-semibold tabular-nums">{pct != null ? t("context.full", { pct: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(pct / 100) }) : said}</p>;
+  // The number leads, the title above it only names the sheet.
+  const head = <p className="text-2xl font-semibold tabular-nums">{pct != null ? t("context.full", { pct: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(pct / 100) }) : said}</p>;
   if (!parts || used == null) {
     // What the program did not split stays as it was: the totals it reported.
     const at = time(context?.at);
     const rows: [string, string][] = [
       ...(used != null ? [[t("context.used"), t("context.tokens", { count: number.format(used) })] as [string, string]] : []),
       [t("context.window"), size != null ? t("context.tokens", { count: number.format(size) }) : t("context.unknown")],
-      ...(used != null && size != null ? [[t("context.free"), t("context.tokens", { count: number.format(Math.max(size - used, 0)) })] as [string, string]] : []),
+      // Whether a reserve comes off it is not known here, so it is not called free.
+      ...(used != null && size != null ? [[t("context.unused"), t("context.tokens", { count: number.format(Math.max(size - used, 0)) })] as [string, string]] : []),
       ...(at ? [[t("context.reported"), at] as [string, string]] : []),
     ];
     return (
-      <Popover title={t("context.title")} trigger={trigger}>
+      <Popover title={t("context.title")} trigger={trigger} within="[data-composer]">
         <div className="flex flex-col gap-3 pb-2">
           {head}
           {pct != null ? (
@@ -308,8 +321,10 @@ export function Context({ state, header = false }: { state: ChatStateDoc | null 
   const reserve = size != null && parts.reserve ? Math.min(parts.reserve, Math.max(size - used, 0)) : 0;
   const free = size != null ? Math.max(size - used - reserve, 0) : null;
   const counted_at = time(parts.at);
-  // A split can be older than the total while nothing runs: it was not counted anew.
-  const works = state?.working === "yes";
+  // What came since the split is used too: one more part, of which nobody knows the kind.
+  const all = [...parts.parts.map((p) => p.tokens), ...(since ? [since] : [])];
+  const tones = tonesOf(all);
+  const filled = Math.min(Math.max(pct ?? 0, 0), 100);
   const label = (p: { id: string; label?: string | null }) => (PARTS.has(p.id) ? t(`context.part.${p.id as "system"}`) : p.label || p.id);
   /** One row: a mark of its tone, its name, the number, its share of the window. */
   const Row = ({ mark, name, tokens, strong, whole }: { mark?: React.ReactNode; name: string; tokens: number; strong?: boolean; /** Its share is said above already, or is all of it. */ whole?: boolean }) => (
@@ -319,31 +334,31 @@ export function Context({ state, header = false }: { state: ChatStateDoc | null 
       <dd className="text-right text-ui-muted-foreground tabular-nums">{whole ? "" : (share(tokens) ?? "")}</dd>
     </div>
   );
-  const swatch = (tone: string) => <span aria-hidden className={cn("size-2.5 shrink-0 rounded-sm", tone)} />;
-  const width = (tokens: number) => (size ? `${(tokens / size) * 100}%` : "0%");
+  const swatch = (tone: string, style?: React.CSSProperties) => <span aria-hidden className={cn("size-2.5 shrink-0 rounded-sm", tone)} style={style} />;
   return (
-    <Popover title={t("context.title")} trigger={trigger}>
+    <Popover title={t("context.title")} trigger={trigger} within="[data-composer]">
       <div className="flex flex-col gap-3 pb-2">
-        <div className="flex flex-col gap-0.5">
-          {head}
-          {since ? <p role="status" className="text-xs text-ui-muted-foreground">{t(works ? "context.working" : "context.splitAt", { time: counted_at ?? "" })}</p> : null}
-        </div>
-        {/* The whole window; a part too small to see keeps a sliver. */}
-        <div role="meter" aria-label={t("context.title")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(Math.max(pct ?? 0, 0), 100)} className="flex h-2.5 gap-px overflow-hidden rounded-full bg-ui-muted">
-          {parts.parts.map((p, i) => <span key={`${p.id}-${i}`} className={cn("h-full min-w-1 shrink-0", TONES[Math.min(i, TONES.length - 1)])} style={{ width: width(p.tokens) }} />)}
-          {since ? <span className="h-full min-w-1 shrink-0 hairline border-ui-foreground/50" style={{ width: width(since) }} /> : null}
-          {reserve ? <span className="h-full min-w-1 shrink-0 bg-ui-foreground/15" style={{ width: width(reserve) }} /> : null}
-        </div>
+        {head}
+        {/* The whole window. What is used ends exactly at the number above; the
+            parts share that length, and none of them is drawn wider than it is. */}
+        {pct != null ? (
+          <div role="meter" aria-label={t("context.title")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={filled} className="flex h-2.5 overflow-hidden rounded-full bg-ui-muted">
+            <span data-part="used" className="flex h-full shrink-0 overflow-hidden" style={{ width: `${filled}%` }}>
+              {all.map((tokens, i) => <span key={i} className={cn("h-full min-w-0 basis-0", tones[i])} style={{ flexGrow: tokens }} />)}
+            </span>
+            {reserve && size ? <span data-part="reserve" className="h-full min-w-0" style={{ width: `${(reserve / size) * 100}%`, ...STRIPES }} /> : null}
+          </div>
+        ) : null}
         <dl className="grid grid-cols-[1fr_auto_auto] gap-x-4 gap-y-1.5 text-sm">
-          {parts.parts.map((p, i) => <Row key={`${p.id}-${i}`} mark={swatch(TONES[Math.min(i, TONES.length - 1)])} name={label(p)} tokens={p.tokens} />)}
-          {since ? <Row mark={<span aria-hidden className="size-2.5 shrink-0 rounded-sm hairline border-ui-foreground/50" />} name={t("context.since", { time: counted_at ?? "" })} tokens={since} /> : null}
+          {parts.parts.map((p, i) => <Row key={`${p.id}-${i}`} mark={swatch(tones[i])} name={label(p)} tokens={p.tokens} />)}
+          {since ? <Row mark={swatch(tones[all.length - 1])} name={counted_at ? t("context.since", { time: counted_at }) : t("context.sinceThen")} tokens={since} /> : null}
           <div aria-hidden className="col-span-3 my-0.5 hairline-b" />
           <Row name={t("context.used")} tokens={used} strong whole />
-          {reserve ? <Row mark={swatch("bg-ui-foreground/15")} name={t("context.reserve")} tokens={reserve} /> : null}
-          {free != null ? <Row mark={swatch("bg-ui-muted hairline")} name={t("context.free")} tokens={free} /> : null}
+          {reserve ? <Row mark={swatch("hairline border-ui-foreground/60", STRIPES)} name={t("context.reserve")} tokens={reserve} /> : null}
+          {free != null ? <Row mark={swatch("hairline border-ui-foreground/60")} name={t(parts.reserve == null ? "context.unused" : "context.free")} tokens={free} /> : null}
           {size != null ? <Row name={t("context.window")} tokens={size} whole /> : null}
         </dl>
-        <p className="text-xs text-ui-muted-foreground">{t(since && works ? "context.noteSince" : "context.noteParts", { time: counted_at ?? time(context?.at) ?? "" })}</p>
+        <p className="text-xs text-ui-muted-foreground">{since ? t(state?.working === "yes" ? "context.noteSince" : "context.noteCounted") : counted_at ? t("context.noteParts", { time: counted_at }) : t("context.noteCounted")}</p>
       </div>
     </Popover>
   );

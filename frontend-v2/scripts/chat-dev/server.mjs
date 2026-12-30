@@ -773,9 +773,11 @@ function context(id, moment) {
   const c = weather(id, { done: moment !== "working" });
   const size = 1_048_576;
   const counted = 2612 + 4092 + 1840 + 3120 + 94_887;
-  const used = moment === "working" ? counted + 12_406 : counted;
+  // `little` and `full`: about 1 % and 99 % of the window, to look at the bar's ends.
+  const messages = moment === "little" ? 400 : moment === "full" ? 0.99 * size - (counted - 94_887) : 94_887;
+  const used = moment === "working" ? counted + 12_406 : Math.round(counted - 94_887 + messages);
   const at = stamp(Date.now() - (moment === "working" ? 140_000 : 20_000));
-  c.setState({ harness: "omp", model: { confirmed: "DeepSeek-V4.1-Flash-1214" }, context: { used, size, usedPct: (used / size) * 100, at: stamp(), ...(moment === "none" ? {} : { breakdown: SPLIT(at, 94_887) }) } });
+  c.setState({ harness: "omp", model: { confirmed: "DeepSeek-V4.1-Flash-1214" }, context: { used, size, usedPct: (used / size) * 100, at: stamp(), ...(moment === "none" ? {} : { breakdown: SPLIT(at, Math.max(0, Math.round(messages))) }) } });
   return c;
 }
 
@@ -798,7 +800,7 @@ function reset() {
   steering("steer-held-en", "held", true);
   resultFromCommands("result-cmd");
   resultMany("result-many");
-  for (const moment of ["normal", "working", "none"]) context(`context-${moment}`, moment);
+  for (const moment of ["normal", "working", "none", "little", "full"]) context(`context-${moment}`, moment);
   add("playground", "Playground").setState({ model: { confirmed: "mc-openai/gpt-5.5-codex" }, mode: { value: "default", options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
   // Not begun: what the agent's last new chat had, and another model by now.
   add("empty", null).setState({ settingsFrom: "agent", model: { confirmed: null, requested: "Opus 5.5" }, effort: { confirmed: null, requested: null }, context: null, mode: { value: null, options: [{ value: "default", name: "Standard" }, { value: "plan", name: "Plan" }] } });
