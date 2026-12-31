@@ -80,6 +80,7 @@ async def _backup_notice_stored(session, status: dict) -> bool:
         rows = result.all()
     except Exception as e:  # noqa: BLE001 — fallback must not block the notice
         logger.debug("backup watchdog: could not read stored notices: %s", e)
+        await session.rollback()  # else the notice itself fails on this session
         return False
     for event in rows:
         detail = event.detail if isinstance(event.detail, dict) else {}
