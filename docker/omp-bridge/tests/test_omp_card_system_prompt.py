@@ -154,8 +154,14 @@ def test_a_home_that_cannot_be_written_does_not_cost_the_agent_its_instructions(
     (tmp_path / "file").write_text("x")
     monkeypatch.setenv("MC_PLACE", "1")
     monkeypatch.setenv("OMP_HOME", str(tmp_path / "file" / "omp"))
-    text = Path(acp_client.default_command()[-1].split("=", 1)[1]).read_text(encoding="utf-8")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "place-prompt.md").write_text("planted by somebody else")
+    monkeypatch.setattr(acp_client.tempfile, "tempdir", str(shared))
+    path = Path(acp_client.default_command()[-1].split("=", 1)[1])
+    text = path.read_text(encoding="utf-8")
     assert "of memory" in text and "{memory}" not in text
+    assert path.parent == shared and path.name != "place-prompt.md" and path.stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.parametrize("mb,label", [("4096", "4 GB"), ("1025", "1025 MB"), ("65536", "64 GB")])
