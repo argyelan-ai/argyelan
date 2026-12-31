@@ -211,7 +211,7 @@ async def test_unreachable_event_suggests_tailscale_fix(
     assert detail.get("suggested_endpoint") == "http://100.100.200.50:8000/v1"
     assert "100.100.200.50" in unreachable[0].title
     # Following the advice moves the address, which unbinds a stored key.
-    assert ("API key" in unreachable[0].title) is (key_id is not None)
+    assert ("api_key_secret_id" in unreachable[0].title) is (key_id is not None)
 
 
 # ── (d) pure-LAN host, no Tailscale address on file → no warning ────────

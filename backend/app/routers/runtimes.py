@@ -1568,8 +1568,8 @@ async def update_runtime_db(
         await activity.emit_event(
             session,
             "runtime.api_key_unbound",
-            f"{rt.slug}: address changed, API key unbound — select the key again "
-            "if the new address should get it",
+            f"{rt.slug}: address changed, API key unbound — if the new address "
+            "should get it, send api_key_secret_id (PATCH /api/v1/runtimes/db)",
             severity="warning",
             detail={"slug": rt.slug},
         )

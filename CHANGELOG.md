@@ -14,7 +14,8 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   stored API key to the new one. `PATCH /api/v1/runtimes/db/{slug}` unbinds the
   key, answers `api_key_unbound: true` and writes a warning to the activity
   feed. To keep the key, name `api_key_secret_id` in the same request. A change
-  of the path alone keeps it.
+  of the path alone keeps it. A key stored on an agent is not covered and still
+  follows the agent to any runtime address.
 - Fix: with an own speech-to-text address (`STT_BASE_URL`) and an OpenAI key both
   configured, voice notes from the channels sent the OpenAI key to that address.
   It never leaves for an own address now. If that address was a service that

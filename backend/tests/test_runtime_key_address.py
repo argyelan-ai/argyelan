@@ -16,6 +16,7 @@ from app.models.activity import ActivityEvent
 from app.models.host import Host
 from app.models.runtime import Runtime
 from app.models.secret import Secret
+from app.routers import runtimes as runtimes_router
 from app.services.encryption import encrypt
 from app.services.harness_compat import resolve_provider_credentials
 from tests.conftest import test_engine
@@ -78,6 +79,8 @@ async def test_moving_the_address_unbinds_the_key(auth_client, new):
     events = await _detach_events()
     assert [e.severity for e in events] == ["warning"]
     assert slug in events[0].title
+    # The interface has no key field for an existing runtime: name the way that exists.
+    assert "api_key_secret_id" in events[0].title
 
 
 @pytest.mark.parametrize("new", [
@@ -265,6 +268,70 @@ async def test_patch_that_committed_after_the_first_read_is_seen(auth_client, mo
     assert not state["armed"]
     assert res.json()["api_key_unbound"] is True
     assert (await _row(slug)).endpoint == NEW
+    assert await _sent(slug) == {}
+
+
+async def test_key_saved_while_the_boxes_are_probed_is_seen(auth_client, monkeypatch):
+    """A duo PATCH naming host_id asks the network first; the longest window."""
+    slug, _ = await _seed(with_key=False)
+    key_id = await _new_secret()
+    probes: list[int] = []
+
+    async def members(*args, **kwargs):
+        probes.append(1)
+        return [1] if len(probes) == 1 else []
+
+    async def running(*args, **kwargs):
+        res = await auth_client.patch(
+            f"/api/v1/runtimes/db/{slug}", json={"api_key_secret_id": str(key_id)}
+        )
+        assert res.status_code == 200, res.text
+        return False
+
+    async def no_plan(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(runtimes_router.runtime_membership, "members_of", members)
+    monkeypatch.setattr(runtimes_router.runtime_membership, "is_running", running)
+    monkeypatch.setattr(runtimes_router, "_plan_duo_membership", no_plan)
+
+    res = await auth_client.patch(
+        f"/api/v1/runtimes/db/{slug}", json={"endpoint": NEW, "host_id": None}
+    )
+
+    assert res.status_code == 200, res.text
+    assert res.json()["api_key_unbound"] is True
+    assert await _sent(slug) == {}
+
+
+async def test_runtime_deleted_after_the_first_read_is_404(auth_client, monkeypatch):
+    slug, _ = await _seed()
+
+    async def delete():
+        async with AsyncSession(test_engine) as s:
+            await s.delete((await s.exec(select(Runtime).where(Runtime.slug == slug))).one())
+            await s.commit()
+
+    state = _after_read(monkeypatch, "runtimes.slug =", delete)
+    res = await auth_client.patch(f"/api/v1/runtimes/db/{slug}", json={"endpoint": NEW})
+
+    assert not state["armed"]
+    assert res.status_code == 404, res.text
+
+
+async def test_address_and_box_in_one_request_unbinds(auth_client):
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        host = Host(display_name="Box B", slug="box-b", kind="ssh")
+        s.add(host)
+        await s.commit()
+    slug, _ = await _seed()
+
+    res = await auth_client.patch(
+        f"/api/v1/runtimes/db/{slug}", json={"endpoint": NEW, "host_id": str(host.id)}
+    )
+
+    assert res.status_code == 200, res.text
+    assert res.json()["api_key_unbound"] is True
     assert await _sent(slug) == {}
 
 
