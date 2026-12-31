@@ -994,19 +994,23 @@ def _start_agent_image_build(
     return None
 
 
-def _fetch_omp_sha256(version: str) -> dict:
-    """Download the omp release binaries for arm64 and amd64 temporarily,
-    compute their sha256, delete them again (TOFU)."""
+def _fetch_omp_sha256(version: str, have: Optional[dict] = None) -> dict:
+    """Download the missing omp release binaries for arm64 and amd64
+    temporarily, compute their sha256, delete them again (TOFU)."""
     import hashlib
     import tempfile
     import urllib.request
     import urllib.error
 
     result: dict = {"ok": True}
+    have = have or {}
     for asset, key in (
         ("omp-linux-arm64", "sha256"),
         ("omp-linux-x64", "sha256_amd64"),
     ):
+        if have.get(key):
+            result[key] = have[key]
+            continue
         url = (
             "https://github.com/can1357/oh-my-pi/releases/download/"
             f"v{version}/{asset}"
@@ -1017,7 +1021,7 @@ def _fetch_omp_sha256(version: str) -> dict:
             req = urllib.request.Request(
                 url, headers={"User-Agent": "mission-control-cli-bridge"}
             )
-            with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
+            with urllib.request.urlopen(req, timeout=600) as resp, open(tmp_path, "wb") as out:
                 shutil.copyfileobj(resp, out)
             h = hashlib.sha256()
             with open(tmp_path, "rb") as f:
@@ -1403,7 +1407,15 @@ class Handler(BaseHTTPRequestHandler):
             if not version or not _VERSION_RE.match(version):
                 self._json({"error": "version required (charset [0-9A-Za-z._-], max 64)"}, status=400)
                 return
-            result = _fetch_omp_sha256(version)
+            known: dict = {}
+            for key in ("sha256", "sha256_amd64"):
+                value = body.get(key)
+                if value is not None and not _VERSION_RE.match(str(value)):
+                    self._json({"error": f"{key} has an invalid format"}, status=400)
+                    return
+                if value:
+                    known[key] = value
+            result = _fetch_omp_sha256(version, known)
             if result["ok"]:
                 self._json({
                     "sha256": result["sha256"],

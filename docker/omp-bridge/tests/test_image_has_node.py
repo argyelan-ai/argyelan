@@ -229,6 +229,28 @@ def test_omp_asset_is_selected_and_verified_by_architecture():
         "omp is made executable or run before its checksum is checked")
 
 
+def test_no_step_of_the_omp_install_can_fail_quietly():
+    """`sha256sum -c - || true` behind omp's check would let an unverified
+    binary into the image; the check is as strict as Node's."""
+    _, run = omp_install()
+    assert "||" not in run, f"a step of the omp install swallows a failure: {run!r}"
+    assert not re.search(r"(?<!;);(?!;)", run), (
+        f"`;` ignores the status of the step before it: {run!r}")
+    piped = [s for s in steps(run) if "|" in s]
+    assert all(s.endswith("| sha256sum -c -") for s in piped), (
+        f"a pipe hides the status of an omp install step: {piped!r}")
+
+
+def test_ci_smoke_checks_rendered_chromium_dom():
+    ci = (DOCKERFILE.parents[2] / ".github" / "workflows" / "ci.yml").read_text(
+        encoding="utf-8"
+    )
+    smoke = ci.split("- name: Smoke omp agent image", 1)[1].split("\n      - name:", 1)[0]
+    assert "--dump-dom" in smoke
+    assert "data:text/html" in smoke
+    assert "omp-smoke-ok" in smoke
+
+
 def test_no_step_of_the_node_install_can_fail_quietly():
     """``sha256sum -c - || true`` or ``(npx --version || true)`` would keep
     the build green with a wrong tarball or a broken npx. Every step is a

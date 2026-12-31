@@ -46,7 +46,7 @@ print(data["openclaude"]["version"])
 print(data["claude"]["version"])
 print(data["omp"]["version"])
 print(data["omp"]["sha256"])
-print(data["omp"]["sha256_amd64"])
+print(data["omp"].get("sha256_amd64", ""))
 print(data.get("kimi", {}).get("version", ""))
 print(data.get("kimi", {}).get("sha256", ""))
 ' "$VERSIONS_MANIFEST")"

@@ -63,6 +63,8 @@ _PROGRESS_TTL = 1800  # progress record expires so a hard crash can't pin "build
 # Build poll cadence + ceiling. Module-level so tests can shrink them.
 POLL_INTERVAL = 5
 BUILD_TIMEOUT = 900  # 15 min — an agent image build + omp download is slow
+# Two ~250 MB omp release assets on a slow line; the bridge hashes them.
+_OMP_SHA_TIMEOUT = 900
 
 # Tool → harness (== HARNESS_IMAGES keys); identical to the tool name today
 # but kept explicit so the coupling is visible if the two ever diverge.
@@ -112,6 +114,8 @@ async def _bridge_post(path: str, body: dict, timeout: float = 30.0) -> httpx.Re
     try:
         async with _client(timeout) as client:
             return await client.post(path, json=body)
+    except httpx.TimeoutException as e:
+        raise UpdateError(f"Host bridge timeout after {timeout:g}s") from e
     except httpx.HTTPError as e:
         raise BridgeUnreachable(_BRIDGE_UNREACHABLE) from e
 
@@ -172,17 +176,33 @@ async def _resolve_latest(tool: str, redis) -> dict:
     return await fetch_latest(tool)
 
 
-async def _fetch_omp_sha256(version: str) -> dict:
-    """TOFU: ask the host bridge to download both omp release assets and hash
-    them. Both digests are required — a version without the amd64 digest must
-    never be written half-pinned."""
-    resp = await _bridge_post("/agent-images/omp-sha256", {"version": version})
+async def _fetch_omp_sha256(
+    version: str,
+    sha256: str | None = None,
+    sha256_amd64: str | None = None,
+) -> dict:
+    """TOFU fallback: ask the host bridge to download only the omp release
+    assets whose digest is still missing, with time for two ~250 MB files on a
+    slow line. Both digests are required — a version without the amd64 digest
+    must never be written half-pinned."""
+    body: dict = {"version": version}
+    if sha256:
+        body["sha256"] = sha256
+    if sha256_amd64:
+        body["sha256_amd64"] = sha256_amd64
+    resp = await _bridge_post(
+        "/agent-images/omp-sha256", body, timeout=_OMP_SHA_TIMEOUT
+    )
     if resp.status_code != 200:
         detail = _error_detail(resp)
         raise UpdateError(f"omp SHA256 konnte nicht ermittelt werden: {detail}")
     data = resp.json()
-    arm64 = data.get("sha256")
-    amd64 = data.get("sha256_amd64")
+    arm64 = data.get("sha256") or sha256
+    amd64 = data.get("sha256_amd64") or sha256_amd64
+    if arm64 and not amd64:
+        raise UpdateError(
+            "omp SHA256 response has no sha256_amd64 — restart the host bridge"
+        )
     if not arm64 or not amd64:
         raise UpdateError(
             "omp SHA256 could not be resolved: arm64 or amd64 digest missing"
@@ -273,13 +293,22 @@ async def _run_update(
         to_version = latest["version"]
         sha256 = latest.get("sha256")
         sha256_amd64 = latest.get("sha256_amd64")
-        # omp images are pinned by content hash (TOFU) on both architectures.
-        # Get both shas BEFORE bumping the manifest so a bridge failure leaves
-        # the manifest clean and never half-pinned.
+        # omp images are pinned by content hash on both architectures. Take
+        # the release's published digests first (only for this exact target
+        # version); fall back to the bridge download only when one is missing,
+        # BEFORE bumping the manifest so a failure leaves it clean and never
+        # half-pinned.
         if tool == "omp" and not (sha256 and sha256_amd64):
-            digests = await _fetch_omp_sha256(to_version)
-            sha256 = digests["sha256"]
-            sha256_amd64 = digests["sha256_amd64"]
+            release = await fetch_latest("omp")
+            if release.get("version") == to_version:
+                sha256 = sha256 or release.get("sha256")
+                sha256_amd64 = sha256_amd64 or release.get("sha256_amd64")
+            if not (sha256 and sha256_amd64):
+                digests = await _fetch_omp_sha256(
+                    to_version, sha256=sha256, sha256_amd64=sha256_amd64
+                )
+                sha256 = sha256 or digests["sha256"]
+                sha256_amd64 = sha256_amd64 or digests["sha256_amd64"]
         # kimi ships an official per-platform checksum in its release
         # manifest — the update-check cache carries no sha, so a cache hit
         # must re-fetch it upstream (no TOFU download needed).

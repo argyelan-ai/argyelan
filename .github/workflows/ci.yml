@@ -566,8 +566,10 @@ jobs:
               omp --version
               node --version
               chromium --version
-              timeout 20 chromium --headless=new --no-sandbox --disable-gpu \
-                --disable-dev-shm-usage --dump-dom about:blank >/dev/null
+              DOM="$(timeout 20 chromium --headless=new --no-sandbox --disable-gpu \
+                --disable-dev-shm-usage --dump-dom \
+                "data:text/html,<p>omp-smoke-ok</p>")"
+              printf "%s" "$DOM" | grep -q "omp-smoke-ok"
             '
 
       # The agent images are node:alpine — BusyBox grep on musl, NOT GNU/BSD.

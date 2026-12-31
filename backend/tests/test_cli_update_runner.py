@@ -349,10 +349,149 @@ async def test_omp_missing_x64_digest_fails_before_bump(async_session, fake_redi
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "failed"
     assert "SHA256" in prog["error"]
+    assert "restart" in prog["error"].lower(), prog["error"]
     assert manifest.data["omp"] == {
         "version": "3.0.0", "sha256": "old", "sha256_amd64": "old64",
     }
     mocks["mark"].assert_not_awaited()
+
+
+async def test_omp_update_cached_version_uses_release_digests_without_download(
+    async_session, fake_redis
+):
+    manifest = FakeManifest({
+        "omp": {"version": "3.0.0", "sha256": "old", "sha256_amd64": "old64"},
+    })
+    await fake_redis.set(
+        RedisKeys.cli_versions_cache(),
+        json.dumps({"omp": {"latest": "3.1.0"}}),
+    )
+    seen: dict = {}
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.path)
+        if request.url.path == "/agent-images/omp-sha256":
+            raise AssertionError("bridge download must not run when release digests exist")
+        if request.url.path == "/agent-images/build":
+            body = json.loads(request.content)
+            seen["sha256"] = body["sha256"]
+            seen["sha256_amd64"] = body["sha256_amd64"]
+            return httpx.Response(200, json={"status": "started"})
+        if request.url.path == "/agent-images/build/status":
+            return httpx.Response(200, json={
+                "state": "success", "returncode": 0, "log_tail": "ok",
+            })
+        return httpx.Response(404)
+
+    async with _harness(
+        fake_redis, manifest=manifest,
+        latest={
+            "version": "3.1.0",
+            "sha256": "release-arm",
+            "sha256_amd64": "release-x64",
+        },
+        handler=handler,
+    ):
+        await runner.run_update("omp", session=async_session)
+
+    assert "/agent-images/omp-sha256" not in called
+    assert seen == {"sha256": "release-arm", "sha256_amd64": "release-x64"}
+    assert manifest.data["omp"] == {
+        "version": "3.1.0",
+        "sha256": "release-arm",
+        "sha256_amd64": "release-x64",
+    }
+
+
+async def test_omp_update_ignores_release_digests_of_another_version(
+    async_session, fake_redis
+):
+    manifest = FakeManifest({
+        "omp": {"version": "3.0.0", "sha256": "old", "sha256_amd64": "old64"},
+    })
+    await fake_redis.set(
+        RedisKeys.cli_versions_cache(),
+        json.dumps({"omp": {"latest": "3.1.0"}}),
+    )
+    bridge_versions: list[str] = []
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/agent-images/omp-sha256":
+            bridge_versions.append(json.loads(request.content)["version"])
+            return httpx.Response(
+                200, json={"sha256": "target-arm", "sha256_amd64": "target-x64"}
+            )
+        if request.url.path == "/agent-images/build":
+            body = json.loads(request.content)
+            seen["sha256"] = body["sha256"]
+            seen["sha256_amd64"] = body["sha256_amd64"]
+            return httpx.Response(200, json={"status": "started"})
+        if request.url.path == "/agent-images/build/status":
+            return httpx.Response(200, json={
+                "state": "success", "returncode": 0, "log_tail": "ok",
+            })
+        return httpx.Response(404)
+
+    async with _harness(
+        fake_redis, manifest=manifest,
+        latest={
+            "version": "3.2.0",
+            "sha256": "wrong-arm",
+            "sha256_amd64": "wrong-x64",
+        },
+        handler=handler,
+    ):
+        await runner.run_update("omp", session=async_session)
+
+    assert bridge_versions == ["3.1.0"]
+    assert seen == {"sha256": "target-arm", "sha256_amd64": "target-x64"}
+    assert manifest.data["omp"]["version"] == "3.1.0"
+
+
+async def test_omp_sha_download_timeout_says_timeout(async_session, fake_redis):
+    manifest = FakeManifest({
+        "omp": {"version": "3.0.0", "sha256": "old", "sha256_amd64": "old64"},
+    })
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/agent-images/omp-sha256":
+            raise httpx.ReadTimeout("timed out")
+        return httpx.Response(404)
+
+    async with _harness(
+        fake_redis, manifest=manifest,
+        latest={"version": "3.1.0", "sha256": None, "sha256_amd64": None},
+        handler=handler,
+    ):
+        await runner.run_update("omp", session=async_session)
+
+    prog = await _read_progress(fake_redis)
+    assert prog["phase"] == "failed"
+    assert "timeout" in prog["error"].lower(), prog["error"]
+    assert "nicht erreichbar" not in prog["error"]
+    assert manifest.data["omp"] == {
+        "version": "3.0.0", "sha256": "old", "sha256_amd64": "old64",
+    }
+
+
+async def test_omp_sha_download_allows_two_large_files_and_skips_known(monkeypatch):
+    seen: dict = {}
+
+    async def fake_post(path, body, timeout=30.0):
+        seen.update(path=path, body=body, timeout=timeout)
+        return httpx.Response(
+            200, json={"sha256": "known-arm", "sha256_amd64": "bridge-x64"}
+        )
+
+    monkeypatch.setattr(runner, "_bridge_post", fake_post)
+    result = await runner._fetch_omp_sha256("3.1.0", sha256="known-arm")
+
+    assert seen["timeout"] >= 600
+    assert seen["body"]["version"] == "3.1.0"
+    assert seen["body"]["sha256"] == "known-arm"
+    assert result == {"sha256": "known-arm", "sha256_amd64": "bridge-x64"}
 
 
 async def test_omp_sha_failure_fails_before_bump(async_session, fake_redis):

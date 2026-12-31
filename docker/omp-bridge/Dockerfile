@@ -164,6 +164,7 @@ RUN ARCH="$(dpkg --print-architecture)" \
          *) echo "mc-omp-agent: unsupported architecture '$ARCH' (supported: arm64, amd64)" >&2 && exit 1 ;; \
        esac \
     && OMP_SHA="${OMP_SHA256:-$OMP_SHA}" \
+    && case "${OMP_SHA}" in "") echo "mc-omp-agent: missing OMP checksum for architecture ${ARCH}" >&2 && exit 1 ;; esac \
     && curl -fsSL \
         "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/${OMP_ASSET}" \
         -o /usr/local/bin/omp \
