@@ -4,6 +4,7 @@ copies them into the chat's omp folder before it removes that computer."""
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import os
 import re
@@ -311,6 +312,82 @@ async def test_a_fast_stream_that_is_broken_off_ends(fake_cli):
         assert got.cut == "too_slow"
 
 
+# ── only real files are read ────────────────────────────────────────────────
+
+
+def _tar_of(tmp_path, files: dict[str, bytes]) -> Path:
+    tar = tmp_path / "t.tar"
+    with tarfile.open(tar, "w") as t:
+        for name, content in files.items():
+            info = tarfile.TarInfo(f"blobs/{name}")
+            info.size = len(content)
+            t.addfile(info, io.BytesIO(content))
+    return tar
+
+
+async def test_a_link_to_itself_and_a_second_name_of_it_stop_nothing(rig):
+    name = Path(f"blobs/{ONE}")
+    manager, docker, pid = await _old_computer(rig, {ONE: Path(ONE), TWO: HardLink(ONE), str(name.name) + ".png": HardLink(ONE),
+                                                     "c" * 64: b"c"})
+    await _off_with_new_image(manager, docker, pid)
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert kept(manager, pid) == {"c" * 64: b"c"}
+
+
+async def test_many_second_names_take_the_space_of_one_picture(rig, monkeypatch):
+    files = {ONE: b"x" * 10_000, **{f"{ONE}.{n}": HardLink(ONE) for n in range(200)}}
+    manager, docker, pid = await _old_computer(rig, files)
+    monkeypatch.setattr(place_pictures, "MAX_BYTES", 200_000)
+    assert (await manager.renew(pid)).status == "ready"
+    found = list(store(manager, pid).iterdir())
+    assert len(found) == 201 and len({p.stat().st_ino for p in found}) == 1
+
+
+async def test_a_second_name_that_cannot_be_made_is_left_out(rig, monkeypatch):
+    manager, docker, pid = await _old_computer(rig, {ONE: b"one", f"{ONE}.png": HardLink(ONE), TWO: b"two"})
+
+    def refused(*args, **kwargs):
+        raise OSError(95, "not supported")
+
+    monkeypatch.setattr(os, "link", refused)
+    assert (await manager.renew(pid)).status == "ready"
+    assert kept(manager, pid) == {ONE: b"one", TWO: b"two"}
+
+
+@pytest.mark.parametrize("limit,value,why", [("MAX_BYTES", 4096, "too_large"), ("MAX_ENTRIES", 2, "too_many")])
+def test_what_is_written_and_read_is_limited(tmp_path, monkeypatch, limit, value, why):
+    tar = _tar_of(tmp_path, {ONE: b"1" * 600, TWO: b"2" * 9000, "c" * 64: b"3"})
+    (tmp_path / "omp").mkdir()
+    monkeypatch.setattr(place_pictures, limit, value)
+    assert place_pictures._take(tar, tmp_path / "omp", tmp_path / "tmp", places.PLACE_UID) == why
+    found = {p.name for p in (tmp_path / "omp" / ".blobs").iterdir()}
+    assert found == ({ONE} if why == "too_large" else {ONE, TWO})
+
+
+async def test_a_limit_met_while_taking_is_said(rig, caplog, monkeypatch):
+    manager, docker, pid = await _old_computer(rig, {ONE: b"1", TWO: b"2"})
+    monkeypatch.setattr(place_pictures, "MAX_ENTRIES", 2)  # the folder itself is one
+    with caplog.at_level(logging.WARNING, logger="mc.places"):
+        assert (await manager.renew(pid)).status == "ready"
+    assert "place_pictures_cut" in caplog.text and "why=too_many" in caplog.text
+
+
+@pytest.mark.parametrize("error", [RecursionError, ValueError, KeyError])
+async def test_anything_unforeseen_while_taking_ends_in_order(rig, caplog, monkeypatch, error):
+    manager, docker, pid = await _old_computer(rig, {ONE: b"one"})
+
+    def broken(*args):
+        raise error("unforeseen")
+
+    monkeypatch.setattr(place_pictures, "_take", broken)
+    with caplog.at_level(logging.WARNING, logger="mc.places"):
+        assert await manager.renew(pid) == places.Outcome("refused", "pictures_not_kept")
+        await _off_with_new_image(manager, docker, pid)
+        assert await manager.ensure_on(pid) == places.Outcome("failed", "pictures_not_kept")
+    assert (await row(pid)).state == "failed"
+    assert docker.pictures[manager.name(pid)] == {ONE: b"one"} and error.__name__ in caplog.text
+
+
 # ── broken off, owner and rights ────────────────────────────────────────────
 
 
@@ -342,6 +419,7 @@ async def test_the_copies_belong_to_the_agent_and_it_can_read_them(rig, monkeypa
     finally:
         os.umask(before)
     assert kept(manager, pid) == {ONE: b"one", f"{ONE}.png": b"one"}
+    assert (store(manager, pid) / ONE).stat().st_ino == (store(manager, pid) / f"{ONE}.png").stat().st_ino
     for path in (store(manager, pid), store(manager, pid) / ONE, store(manager, pid) / f"{ONE}.png"):
         assert owned[path.stat().st_ino] == (places.PLACE_UID, places.PLACE_UID), path
     assert stat.S_IMODE((store(manager, pid) / ONE).stat().st_mode) == 0o644

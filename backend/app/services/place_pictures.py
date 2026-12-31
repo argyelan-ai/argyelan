@@ -6,8 +6,8 @@ person. A computer made today links that folder into the chat's omp folder
 (``place-entrypoint.sh``). One made before keeps the pictures in its own
 layer: :func:`keep` copies them out before MC removes it.
 
-Docker gives the folder as a tar stream that MC reads itself: only files with
-omp's names are written, so no link, folder or right of the computer's ever
+Docker gives the folder as a tar stream that MC reads itself: only real files
+with omp's names are read, so no link, folder or right of the computer's ever
 reaches the disk. What stands in the way in the omp folder is put aside, never
 followed or deleted: no state of these folders may stop a chat for good.
 """
@@ -40,6 +40,8 @@ PART = "pictures-part"
 #: One copy, at most. A picture is about 500 KB, so this is thousands of them.
 MAX_BYTES = 2 * 10**9
 MAX_SECONDS = 300.0
+#: Entries of one copy that are looked at: each one costs memory.
+MAX_ENTRIES = 100_000
 #: omp's names: the content's SHA-256, and the same file with an extension.
 _NAME = re.compile(r"[a-f0-9]{64}(?:\.[A-Za-z0-9][A-Za-z0-9._-]{0,31})?")
 _FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -133,28 +135,41 @@ def _store(omp: Path, uid: int) -> int:
     return store
 
 
-def _take(tar: Path, omp: Path, tmp: Path, uid: int) -> None:
-    """Every whole picture of ``tar`` into ``omp/.blobs``."""
-    store = None
+def _take(tar: Path, omp: Path, tmp: Path, uid: int) -> str | None:
+    """Every whole picture of ``tar`` into ``omp/.blobs``; why it stopped
+    before the end, if it did. No link of the archive is ever followed: a
+    second name (omp makes ``<hash>.<ext>`` one) is linked to the picture
+    written under its first, and costs no room."""
+    store, size, written = None, 0, {}
     try:
         with tarfile.open(tar, "r:") as archive:
-            for member in archive:
+            for count, member in enumerate(archive, 1):
+                if count > MAX_ENTRIES:
+                    return "too_many"
                 # Only what lies in the folder itself: ``blobs/x`` or ``./x``.
                 top, _, name = member.name.partition("/")
-                if top not in ("blobs", ".") or not _NAME.fullmatch(name) or not (member.isreg() or member.islnk()):
+                if top not in ("blobs", ".") or not _NAME.fullmatch(name):
                     continue
-                try:
-                    source = archive.extractfile(member)  # a second name: its first one's bytes
-                except KeyError:
+                if member.isreg():
+                    size += member.size
+                    if size > MAX_BYTES:
+                        return "too_large"
+                elif not (member.islnk() and member.linkname in written):
                     continue
-                if source is None:
-                    continue
-                with source, open(tmp, "wb") as out:
-                    shutil.copyfileobj(source, out)
-                    os.fchmod(out.fileno(), 0o644)
-                    _own(out.fileno(), uid)
                 if store is None:
                     store = _store(omp, uid)
+                tmp.unlink(missing_ok=True)  # never write into an earlier picture
+                if member.islnk():
+                    try:
+                        os.link(written[member.linkname], tmp, src_dir_fd=store, follow_symlinks=False)
+                    except OSError:
+                        continue  # only a second name: omp reads the first
+                else:
+                    with archive.extractfile(member) as source, open(tmp, "wb") as out:
+                        shutil.copyfileobj(source, out)
+                        os.fchmod(out.fileno(), 0o644)
+                        _own(out.fileno(), uid)
+                    written[member.name] = name
                 mode = _mode_of(store, name)
                 if mode is not None and not stat.S_ISREG(mode):
                     _put_aside(store, name)
@@ -164,6 +179,7 @@ def _take(tar: Path, omp: Path, tmp: Path, uid: int) -> None:
     finally:
         if store is not None:
             os.close(store)
+    return None
 
 
 def _link_of(tar: Path) -> str | None:
@@ -188,8 +204,8 @@ async def keep(copy: Copy, container: str, folder: Path, uid: int, remove: Calla
     it runs or not. ``True``: it may go. ``False``: it must stay, Docker or
     the disk failed and the next try can succeed. Can be done again at any point.
 
-    More than :data:`MAX_BYTES` or :data:`MAX_SECONDS` also answers ``True``,
-    with a warning: the next try would be cut in the same place, and a chat
+    More than :data:`MAX_BYTES`, :data:`MAX_ENTRIES` or :data:`MAX_SECONDS`
+    also answers ``True``, with a warning: the next try would be cut in the same place, and a chat
     must not wait for ever for a computer that cannot be made new."""
     part = folder / PART
     tar = part / "blobs.tar"
@@ -218,10 +234,14 @@ async def keep(copy: Copy, container: str, folder: Path, uid: int, remove: Calla
                 logger.warning("place_pictures_not_kept container=%s why=no_answer", container)
                 return False
             logger.warning("place_pictures_cut container=%s why=%s the_rest_is_not_kept", container, got.cut)
-        await asyncio.to_thread(_take, tar, omp, part / "one", uid)
+        if stopped := await asyncio.to_thread(_take, tar, omp, part / "one", uid):
+            logger.warning("place_pictures_cut container=%s why=%s the_rest_is_not_kept", container, stopped)
         return True
-    except OSError as exc:
-        logger.warning("place_pictures_not_kept container=%s why=%s", container, type(exc).__name__)
+    except docker_gateway.DockerDeferred:
+        raise
+    except Exception as exc:  # noqa: BLE001 — whatever it is: the computer stays, the start ends
+        logger.warning("place_pictures_not_kept container=%s why=%s", container, type(exc).__name__,
+                       exc_info=not isinstance(exc, OSError))
         return False
     finally:
         try:
