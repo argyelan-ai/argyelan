@@ -458,6 +458,145 @@ async def test_two_failed_tries_fail_with_a_reason(rig, caplog):
     assert sum("place_start_failed" in m for m in caplog.messages) == 1
 
 
+async def test_a_failed_docker_start_logs_dockers_reason_masked_on_one_line(rig, caplog):
+    manager, docker, daemon, guard, clock, runtime = rig
+    pid = await make_place(runtime)
+    place_token = f"mcplace_{pid.hex}_{'c' * 43}"
+    bearer = "z" * 40
+    api_key = "sk-" + "a" * 30
+    ghp = "ghp_" + "b" * 30
+
+    async def refuses(args):
+        if args[0] == "run":
+            return places.Ran(125, "", (
+                "Error response from daemon: invalid mount config\n"
+                f"mount /host_mnt/u/.mc/places/{pid.hex}/work to /workspace\n"
+                f"MC_AGENT_TOKEN=mc-sealed-placeholder OPENAI_API_KEY={api_key}\n"
+                f"Authorization: Bearer {bearer} {place_token} {ghp}\x1b[31m\x00\n"
+                + "x" * 500
+            ))
+        return await docker(args)
+
+    manager._docker = refuses
+    with caplog.at_level(logging.WARNING, logger="mc.places"):
+        assert (await manager.ensure_on(pid)) == places.Outcome("failed", "not_ready")
+    lines = [m for m in caplog.messages if "place_start_try_failed" in m]
+    assert len(lines) == 2
+    for line in lines:
+        assert "reason=docker" in line
+        assert "Error response from daemon: invalid mount config" in line
+        assert "/workspace" in line
+        assert "\n" not in line and "\r" not in line and "\x1b" not in line and "\x00" not in line
+        assert len(line.split("said=", 1)[1]) <= 300
+    for hidden in (api_key, bearer, place_token, ghp, "/host_mnt/", str(manager.folder(pid)),
+                   "mc-sealed-placeholder", "\x1b", "\x00"):
+        assert hidden not in caplog.text
+
+
+def test_docker_said_masks_host_paths_but_keeps_mount_targets_and_key_file():
+    import uuid
+
+    pid = uuid.uuid4()
+    key = f"/k with spaces/{pid}/github"
+    t = Template(place_id=pid, name=f"mc-place-{pid}", image=IMAGE, folder=f"/h/My Places/{pid}",
+                 key_file=key, env=place_env(MODEL_ID))
+    raw = (f"mount /host_mnt/u/.mc/places/{pid}/work to /workspace; "
+           "volume /var/lib/docker/volumes/mc-place-sockets/_data; "
+           "not a target /workspaces/other; "
+           f"folder {t.folder}/work; key {key}; "
+           "MC_AGENT_TOKEN=mc-sealed-placeholder\x1b[31m\x00")
+    said = places._docker_said(places.Ran(1, "", raw), t)
+    for hidden in ("/host_mnt/", "/var/lib/docker/", "/k with spaces/", "/h/My Places/", "/workspaces"):
+        assert hidden not in said
+    for kept in ("/workspace", "<path>/work", "<place>/work", "<github-key>"):
+        assert kept in said
+    assert "\x1b" not in said and "\x00" not in said and "\n" not in said
+
+
+def test_docker_said_uses_stdout_when_stderr_is_empty():
+    import uuid
+
+    pid = uuid.uuid4()
+    t = Template(place_id=pid, name=f"mc-place-{pid}", image=IMAGE, folder=f"/h/places/{pid}",
+                 key_file=None, env=place_env(MODEL_ID))
+    said = places._docker_said(places.Ran(125, "stdout cause: no such image", ""), t)
+    assert "stdout cause: no such image" in said
+
+
+@pytest.mark.parametrize(("raw", "kept"), [
+    ('docker: Error response from daemon: driver failed programming external connectivity on endpoint '
+     'mc-place-test: Bind for 0.0.0.0:8080 failed: port is already allocated.',
+     "port is already allocated."),
+    ('docker: Error response from daemon: invalid mount config for type "bind": bind source path does not '
+     'exist: /host_mnt/home/user/.mc/places/' + "1" * 8 + '/work.',
+     "bind source path does not exist"),
+    ('docker: Error response from daemon: Range of CPUs is from 0.01 to 2.00, as there are only 2 CPUs '
+     'available.', "Range of CPUs is from 0.01 to 2.00, as there are only 2 CPUs available."),
+])
+def test_docker_said_keeps_the_cause_of_typical_start_failures(raw, kept):
+    import uuid
+
+    pid = uuid.uuid4()
+    t = Template(place_id=pid, name=f"mc-place-{pid}", image=IMAGE, folder=f"/h/places/{pid}",
+                 key_file=None, env=place_env(MODEL_ID))
+    said = places._docker_said(places.Ran(125, "", raw), t)
+    assert kept in said
+    if "bind source path" in raw:
+        assert "<path>/work" in said
+
+
+def test_docker_said_keeps_the_beginning_and_end_of_a_long_runc_failure():
+    import uuid
+
+    pid = uuid.uuid4()
+    t = Template(place_id=pid, name=f"mc-place-{pid}", image=IMAGE, folder=f"/h/places/{pid}",
+                 key_file=None, env=place_env(MODEL_ID))
+    raw = ('docker: Error response from daemon: failed to create task for container: failed to create shim '
+           'task: OCI runtime create failed: runc create failed: unable to start container process: error '
+           'during container init: unable to apply cgroup configuration for container process 12345: '
+           'unable to write "1" to /var/lib/docker/overlay2/abc/merged/sys/fs/cgroup/cgroup.procs: '
+           'permission denied')
+    said = places._docker_said(places.Ran(125, "", raw), t)
+    assert said.startswith("docker: Error response from daemon")
+    assert said.endswith("permission denied")
+    assert " … " in said and len(said) <= 300
+
+
+def test_docker_said_masks_bare_and_300_crossing_tokens_and_8000_border():
+    import uuid
+
+    pid = uuid.uuid4()
+    t = Template(place_id=pid, name=f"mc-place-{pid}", image=IMAGE, folder=f"/h/places/{pid}",
+                 key_file=None, env=place_env(MODEL_ID))
+    token = f"mcplace_{pid.hex}_{'c' * 43}"
+    said = places._docker_said(places.Ran(1, "", f"before {token} after"), t)
+    assert token not in said and "mcplace_" not in said
+    crossing = "word " * 57 + token + " tail"
+    said = places._docker_said(places.Ran(1, "", crossing), t)
+    assert len(said) <= 300 and "mcplace_" not in said and "<redacted>" in said
+    huge = "eyJ-" + "A" * 40000
+    said = places._docker_said(places.Ran(1, "", huge), t)
+    assert len(said) <= 300 and "eyJ" not in said and "<redacted>" in said
+
+
+def test_docker_said_shortens_raw_text_before_masking(monkeypatch):
+    import uuid
+
+    pid = uuid.uuid4()
+    t = Template(place_id=pid, name=f"mc-place-{pid}", image=IMAGE, folder=f"/h/places/{pid}",
+                 key_file=None, env=place_env(MODEL_ID))
+    seen = []
+    original = places.mask_text
+
+    def spy(text, *args, **kwargs):
+        seen.append(len(text))
+        return original(text, *args, **kwargs)
+
+    monkeypatch.setattr(places, "mask_text", spy)
+    places._docker_said(places.Ran(1, "", "word " * 10000), t)
+    assert seen and max(seen) <= 8000
+
+
 async def test_drain_defers_and_keeps_the_state(rig):
     manager, docker, daemon, guard, clock, runtime = rig
     (a,) = await _on(manager, runtime)

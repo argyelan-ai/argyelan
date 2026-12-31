@@ -28,6 +28,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -46,6 +47,7 @@ from app.config import settings
 from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
 from app.services import docker_gateway, place_disk, place_guard_client, place_tokens
+from app.services.heads.redact import mask_text
 from app.services.place_locks import Gone, MemoryLocks, PgLocks, locks_for  # noqa: F401  (re-exported)
 from app.services.place_template import SCREEN_KEEPER, SCREEN_USER, Template, check_place_inspect, place_env
 
@@ -189,6 +191,66 @@ class _Fail(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+_PLACE_TOKEN_RE = re.compile(r"mcplace_[0-9a-f]{32}_[A-Za-z0-9_-]+")
+_ABS_PATH_RE = re.compile(r"(?<![\w/>])/[^\s\"'<>|,;:()\[\]{}]+")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_LONG_TOKEN_RE = re.compile(r"[A-Za-z0-9._~+/@%=-]{128,}")
+_DOCKER_SAID_MAX = 300
+_DOCKER_RAW_MAX = 8000
+_DOCKER_SAID_HEAD = 140
+_DOCKER_SAID_DOTS = " … "
+_DOCKER_SAID_TAIL = _DOCKER_SAID_MAX - _DOCKER_SAID_HEAD - len(_DOCKER_SAID_DOTS)
+_OWN_MOUNTS = frozenset({"work", "omp", "files"})
+
+
+def _docker_said(ran: Ran, t: Template) -> str:
+    """Docker's own message as one safe log field: one line, at most 300
+    characters, no secret or token, no host path except the mount targets
+    Docker reports inside the container.
+
+    Checked on ``t.run_args()``: the start command carries the container
+    name, labels, limits/security flags, mount specs with host paths
+    (``<folder>/work|omp|files``, the sockets volume/subpath, an optional
+    GitHub key path) and ``-e`` entries from ``place_env`` (the two credential
+    names hold the guard's placeholder; the GitHub token is a file mount, not
+    an argument; a place token lives only in the vault and guard). Docker's
+    error text can echo those values, so replace the exact folder/key paths
+    first, then every other absolute path except ``t.mounts()`` targets and
+    the mount name at its end, mask tokens/keys and control characters, shorten
+    the raw text to 8000 characters, flatten to one line, and keep both the
+    beginning and the end of a message longer than 300 characters."""
+    text = ran.stderr or ran.stdout
+    if not text:
+        return ""
+    text = text[:_DOCKER_RAW_MAX]
+    if t.key_file:
+        text = text.replace(t.key_file, "<github-key>")
+    if t.folder:
+        text = text.replace(t.folder, "<place>")
+    text = _CONTROL_RE.sub(" ", text)
+    targets = {m["Target"] for m in t.mounts()}
+
+    def path(match: re.Match) -> str:
+        found = match.group(0)
+        stripped = found.rstrip(".,!?")
+        trailing = found[len(stripped):]
+        if stripped in targets:
+            return stripped + trailing
+        last = stripped.rsplit("/", 1)[-1]
+        kept = f"<path>/{last}" if last in _OWN_MOUNTS else "<path>"
+        return kept + trailing
+
+    text = _ABS_PATH_RE.sub(path, text)
+    text = _LONG_TOKEN_RE.sub("<redacted>", text)
+    text = _PLACE_TOKEN_RE.sub("<redacted>", mask_text(text))
+    text = " ".join(text.split())
+    if len(text) <= _DOCKER_SAID_MAX:
+        return text
+    head = text[:_DOCKER_SAID_HEAD].rstrip()
+    tail = text[-_DOCKER_SAID_TAIL:].lstrip()
+    return f"{head}{_DOCKER_SAID_DOTS}{tail}"
 
 
 def now_utc() -> datetime:
@@ -884,7 +946,8 @@ class PlaceManager:
         for attempt in range(1, READY_TRIES + 1):
             ran = await self._docker(t.run_args() if doc is None else ["start", self.name(place_id)])
             if ran.returncode != 0:
-                logger.warning("place_start_try_failed place=%s try=%d reason=docker", place_id, attempt)
+                logger.warning("place_start_try_failed place=%s try=%d reason=docker said=%s",
+                               place_id, attempt, _docker_said(ran, t))
                 doc = await self._inspect(place_id)
                 continue
             if await self._check(place_id, t, image_id):
