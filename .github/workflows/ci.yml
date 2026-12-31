@@ -560,17 +560,8 @@ jobs:
       - name: Smoke omp agent image
         run: |
           docker run --rm --network none --user agent --group-add 990 \
-            --entrypoint bash mc-omp-agent:latest -c '
-              set -euo pipefail
-              test "$(id -un)" = agent
-              omp --version
-              node --version
-              chromium --version
-              DOM="$(timeout 20 chromium --headless=new --no-sandbox --disable-gpu \
-                --disable-dev-shm-usage --dump-dom \
-                "data:text/html,<p>omp-smoke-ok</p>")"
-              printf "%s" "$DOM" | grep -q "omp-smoke-ok"
-            '
+            -v "$PWD/docker/omp-bridge/tests/image_smoke.sh:/smoke.sh:ro" \
+            --entrypoint bash mc-omp-agent:latest /smoke.sh
 
       # The agent images are node:alpine — BusyBox grep on musl, NOT GNU/BSD.
       # The fixtures in test_context_detect.sh catch most regressions on any

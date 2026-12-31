@@ -241,14 +241,15 @@ def test_no_step_of_the_omp_install_can_fail_quietly():
         f"a pipe hides the status of an omp install step: {piped!r}")
 
 
-def test_ci_smoke_checks_rendered_chromium_dom():
-    ci = (DOCKERFILE.parents[2] / ".github" / "workflows" / "ci.yml").read_text(
-        encoding="utf-8"
-    )
-    smoke = ci.split("- name: Smoke omp agent image", 1)[1].split("\n      - name:", 1)[0]
-    assert "--dump-dom" in smoke
-    assert "data:text/html" in smoke
-    assert "omp-smoke-ok" in smoke
+def test_ci_smoke_proves_that_chromium_runs_a_page():
+    """A started Chromium is no proof: the page has to answer by its script."""
+    root = DOCKERFILE.parents[2]
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    step = ci.split("- name: Smoke omp agent image", 1)[1].split("\n      - name:", 1)[0]
+    assert "tests/image_smoke.sh:/smoke.sh:ro" in step and "--network none" in step
+    smoke = (root / "docker/omp-bridge/tests/image_smoke.sh").read_text(encoding="utf-8")
+    assert 'fetch("/drawn-" + (6 * 7))' in smoke and "GET /drawn-42" in smoke
+    assert smoke.rstrip().endswith("exit 1")
 
 
 def test_no_step_of_the_node_install_can_fail_quietly():
