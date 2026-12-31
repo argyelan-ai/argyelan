@@ -60,6 +60,9 @@ beforeEach(() => {
   reload.mockClear();
   fakeLocation = { pathname: "/", search: "", href: "http://localhost/", replace, reload };
   Object.defineProperty(window, "location", { value: fakeLocation, configurable: true });
+  global.fetch = vi.fn().mockResolvedValue({
+    ok: true, status: 200, json: async () => ({ status: "ok" }), text: async () => "{}",
+  } as unknown as Response);
   localStorage.setItem(AUTH_TOKEN_KEY, "admin-token");
   localStorage.setItem(USER_INFO_KEY, JSON.stringify(admin));
 });
@@ -73,7 +76,7 @@ afterEach(() => {
 });
 
 describe("leaveAccount", () => {
-  it("sign-out clears every person key, keeps device prefs, and reloads /login", () => {
+  it("sign-out clears every person key, keeps device prefs, and reloads /login", async () => {
     localStorage.setItem("mc_theme", "light");
     localStorage.setItem("mc_locale", "de");
     localStorage.setItem("mc.sidebar.width", "240");
@@ -89,7 +92,7 @@ describe("leaveAccount", () => {
     sessionStorage.setItem("mc-update-reloaded", "run-1");
     sessionStorage.setItem("mc.bench.w1.truncationAck", "[]");
 
-    signOut();
+    await signOut();
 
     expect(replace).toHaveBeenCalledWith("/login");
     expect(localStorage.getItem("mc_theme")).toBe("light");
@@ -379,23 +382,68 @@ describe("leaveAccount", () => {
     expect(JSON.parse(localStorage.getItem(USER_INFO_KEY)!).id).toBe("u-member");
   });
 
-  it("leaving the account deletes the last-page cookie", () => {
+  it("leaving the account deletes the last-page cookie", async () => {
     document.cookie = "mc_last_page=1%7C%2Fchat%3Fid%3Dc1; path=/";
-    signOut();
+    await signOut();
     expect(document.cookie).not.toContain("mc_last_page=");
+  });
+
+  it("sign-out asks the server to end this browser and signs out even when offline", async () => {
+    global.fetch = vi.fn().mockRejectedValue(new TypeError("offline"));
+    await signOut();
+    const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(String(call[0])).toContain("/api/v1/auth/logout");
+    expect(new Headers(call[1].headers).get("Authorization")).toBeNull();
+    expect(JSON.parse(String(call[1].body))).toEqual({ device_only: true });
+    expect(replace).toHaveBeenCalledWith("/login");
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+  });
+
+  it("an old server answering 401 to the bearer-less device-only call signs out only this page", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false, status: 401, text: async () => '{"detail":"Missing token"}',
+    } as unknown as Response);
+    await signOut();
+    const call = (global.fetch as ReturnType<typeof vi.fn>).mock.calls[0];
+    expect(new Headers(call[1].headers).get("Authorization")).toBeNull();
+    expect(JSON.parse(String(call[1].body))).toEqual({ device_only: true });
+    expect(replace).toHaveBeenCalledWith("/login");
+    expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+  });
+
+  it("sign-out waits at most two seconds for the server before leaving", async () => {
+    vi.useFakeTimers();
+    try {
+      global.fetch = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_, refuse) => {
+        // Never answers, but ends when it is aborted, as a browser's fetch does.
+        init?.signal?.addEventListener("abort", () => refuse(new DOMException("aborted", "AbortError")));
+      }));
+      let finished = false;
+      const leaving = signOut().then(() => { finished = true; });
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(replace).not.toHaveBeenCalled();
+      expect(finished).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(replace).toHaveBeenCalledWith("/login");
+      expect(localStorage.getItem(AUTH_TOKEN_KEY)).toBeNull();
+      expect(finished).toBe(true);
+      await leaving;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   const drafts = () => Array.from({ length: localStorage.length }, (_, k) => localStorage.key(k)!)
     .filter((k) => k.startsWith("chat.draft.")).map((k) => localStorage.getItem(k)).join();
 
-  it("what is typed while an expired session leaves is kept, after a sign-out it is not", () => {
+  it("what is typed while an expired session leaves is kept, after a sign-out it is not", async () => {
     const expired = createOutbox("c1", localStorage, "u-admin");
     clearToken();
     expired.saveDraft({ text: "typed late", files: [] });
     expect(drafts()).toContain("typed late");
 
     const open = createOutbox("c1", localStorage, "u-admin");
-    signOut();
+    await signOut();
     open.saveDraft({ text: "after sign-out", files: [] });
     expect(drafts()).toBe("");
   });
@@ -416,18 +464,18 @@ describe("leaveAccount", () => {
   });
 
   it("a 401 without a token during a sign-out does not navigate a second time", async () => {
-    signOut();
+    await signOut();
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401, text: async () => "{}" } as unknown as Response);
     await expect(request("/api/v1/private")).rejects.toBeInstanceOf(SessionExpiredError);
     expect(replace).toHaveBeenCalledTimes(1);
   });
 
-  it("Back onto a page that was left loads it anew, any other page stays", () => {
+  it("Back onto a page that was left loads it anew, any other page stays", async () => {
     stopWatch = startSessionWatch();
     const back = () => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
     back();
     expect(reload).not.toHaveBeenCalled();
-    signOut();
+    await signOut();
     back();
     expect(reload).toHaveBeenCalledTimes(1);
   });

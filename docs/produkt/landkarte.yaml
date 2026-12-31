@@ -780,11 +780,13 @@ features:
       # scripts/demo-seed.py reads setup-required too. The stream ticket
       # mints a short-lived token so EventSource streams can carry auth in
       # the URL (frontend streamTicket helper — the login JWT goes only into
-      # this POST's header).
+      # this POST's header). The logout route is called here without a token
+      # to clear an old cookie session when the browser holds no token.
       - "GET /api/v1/auth/setup-required"
       - "POST /api/v1/auth/register"
       - "POST /api/v1/auth/login"
       - "POST /api/v1/auth/stream-ticket"
+      - "POST /api/v1/auth/logout"
     tables:
       # First admin registration and login (routers/auth.py).
       - users
@@ -863,12 +865,11 @@ internal:
   - "endpoint:POST /api/v1/voice/graph-highlight"
   # Platform leftovers without a page caller (E3b R8): client helpers exist
   # in api.ts but no component calls them (settings list, analytics usage,
-  # system mode read/write); the single-credential
-  # GET, POST /auth/logout (the frontend logs out by dropping the token
-  # locally) and the admin usage-backfill (manual maintenance) have no
-  # caller at all. GET/PUT /api/v1/settings/{key} moved to F-settings (voice
-  # language preference).
-  - "endpoint:POST /api/v1/auth/logout"
+  # system mode read/write); the single-credential GET and the admin
+  # usage-backfill (manual maintenance) have no caller at all. POST
+  # /auth/logout is called by sign-out and the login page (F-login).
+  # GET/PUT /api/v1/settings/{key} moved to F-settings (voice language
+  # preference).
   - "endpoint:GET /api/v1/settings"
   - "endpoint:GET /api/v1/analytics/usage"
   # Page views per week: the beacon writes them (F-insights); Insights no

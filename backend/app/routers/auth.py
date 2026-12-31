@@ -3,15 +3,19 @@
 import time
 import uuid
 from collections import defaultdict
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security, status
 from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 from sqlmodel import func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.auth import (
     Role,
+    _authenticate_user,
+    bearer_scheme,
     create_access_token,
     has_role,
     hash_password,
@@ -98,6 +102,12 @@ class TokenResponse(BaseModel):
     user: dict
 
 
+class LogoutRequest(BaseModel):
+    """``device_only`` ends this browser's cookie session without revoking the
+    user's other sessions; omitted/false keeps logout-everywhere."""
+    device_only: bool = False
+
+
 def _user_dict(user: User) -> dict:
     return {
         "id": str(user.id),
@@ -132,6 +142,68 @@ def _set_session_cookie(response: JSONResponse, request: Request, token: str) ->
         # lock the user out of their own UI. Never set this unconditionally.
         secure=request.url.scheme == "https",
     )
+
+
+def _delete_session_cookie(response: JSONResponse) -> None:
+    """Delete both the Secure and non-Secure form of ``mc_sse_token``.
+
+    A Secure cookie needs a Secure deletion; a non-Secure cookie is removed by
+    a plain one. TLS may end in front (the backend sees http while the browser
+    is on https) and an old install may hold the non-Secure form, so send
+    both; over plain HTTP the Secure header is harmless and cannot remove a
+    Secure cookie anyway."""
+    for secure in (False, True):
+        response.delete_cookie(
+            key="mc_sse_token",
+            path="/",
+            secure=secure,
+            httponly=True,
+            samesite="lax",
+        )
+
+
+def _same_origin_request(request: Request) -> bool:
+    """Did this request come from MC's own origin?
+
+    ``Sec-Fetch-Site`` is browser-controlled and decides when present:
+    ``same-origin`` is allowed, any other value refused. Without it (older
+    browsers, non-browser callers) compare Origin/Referer's host and port
+    with Host / X-Forwarded-Host, never the scheme (TLS may end in front and
+    reach the backend as http). No provenance header at all means no browser
+    and is allowed; ``Origin: null`` is refused."""
+    site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if site:
+        return site == "same-origin"
+    candidate = request.headers.get("origin")
+    if candidate is None:
+        candidate = request.headers.get("referer")
+    if candidate is None:
+        return True
+    candidate = candidate.strip()
+    if not candidate or candidate == "null":
+        return False
+    try:
+        parsed = urlsplit(candidate)
+        origin = (parsed.hostname, parsed.port)
+    except ValueError:
+        return False
+    if origin[0] is None:
+        return False
+    hosts = [request.headers.get("host") or ""]
+    forwarded = request.headers.get("x-forwarded-host")
+    if forwarded:
+        hosts.append(forwarded.split(",", 1)[0].strip())
+    for value in hosts:
+        value = value.strip()
+        if not value:
+            continue
+        try:
+            host = urlsplit("//" + value)
+            if (host.hostname, host.port) == origin:
+                return True
+        except ValueError:
+            continue
+    return False
 
 
 def _set_password(user: User, new_password: str) -> None:
@@ -258,16 +330,37 @@ async def login(
 
 @router.post("/logout")
 async def logout(
-    current_user: User = Depends(require_user),
+    request: Request,
+    payload: LogoutRequest | None = Body(None),
     session: AsyncSession = Depends(get_session),
+    credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
+    token: str | None = Query(None, alias="token"),
+    ticket: str | None = Query(None, alias="ticket"),
 ):
-    """Logout — invalidates all existing JWTs via a token_version increment."""
+    """End a session.
+
+    ``{"device_only": true}`` deletes this browser's ``mc_sse_token`` cookie
+    and leaves ``token_version`` untouched (other browsers stay signed in); it
+    works without a bearer, but only from MC's own origin. Without the flag
+    (or ``false``) it keeps the existing behaviour: bump ``token_version`` to
+    invalidate every JWT of the user, delete the cookie, require the bearer."""
+    if payload is not None and payload.device_only:
+        if not _same_origin_request(request):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-origin sign-out refused",
+            )
+        response = JSONResponse(content={"status": "ok"})
+        _delete_session_cookie(response)
+        return response
+
+    current_user = await _authenticate_user(request, session, credentials, token, ticket)
     current_user.token_version += 1
     session.add(current_user)
     await session.commit()
 
     response = JSONResponse(content={"status": "ok"})
-    response.delete_cookie("mc_sse_token", path="/")
+    _delete_session_cookie(response)
     return response
 
 

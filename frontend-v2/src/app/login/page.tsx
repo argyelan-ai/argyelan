@@ -4,7 +4,7 @@ import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, getToken } from "@/lib/api";
 import { leaveAccount } from "@/lib/leaveAccount";
 import { apiErrorStatus } from "@/lib/apiStatus";
 import { postLoginPath } from "@/lib/firstRun";
@@ -45,8 +45,15 @@ export default function LoginPage() {
   const [refusals, setRefusals] = useState(0);
   const emailRef = useRef<HTMLInputElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const clearCookieRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
+    // No token of this browser's own: an old HttpOnly cookie may survive an
+    // offline or older-page sign-out. Clear it through the same route once;
+    // sign-in awaits this promise so a late answer cannot delete its cookie.
+    if (!getToken() && !clearCookieRef.current) {
+      clearCookieRef.current = api.auth.clearSessionCookie();
+    }
     api.auth
       .setupRequired()
       .then((res) => {
@@ -89,6 +96,7 @@ export default function LoginPage() {
     setError("");
 
     try {
+      await clearCookieRef.current; // at most 2 s
       const res =
         mode === "register"
           ? await api.auth.register(email.trim(), name.trim(), password)

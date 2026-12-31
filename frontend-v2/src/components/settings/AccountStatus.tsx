@@ -64,7 +64,7 @@ export function AccountStatus({ className = "" }: { className?: string }) {
       <button
         type="button"
         onClick={() => {
-          signOut();
+          void signOut();
         }}
         className="flex items-center gap-2 min-h-11 px-3 rounded-lg cursor-pointer transition-colors hover:bg-[var(--color-bg-hover)]"
         style={{ color: "var(--color-text-secondary)" }}
