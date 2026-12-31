@@ -954,7 +954,10 @@ class ACPClient:
             self._next_id += 1
             return self._next_id
 
-    def _request(self, method: str, params: dict, timeout: float = 300.0) -> dict:
+    def _request(self, method: str, params: dict,
+                 timeout: "float | Callable[[], float]" = 300.0) -> dict:
+        """``timeout``: seconds, or a caller that says how many are left. That
+        one is asked again each time they are over; 0 gives up."""
         rid = self._next_request_id()
         pend = _Pending()
         self._pending[rid] = pend
@@ -964,9 +967,13 @@ class ACPClient:
         except ACPError:
             self._pending.pop(rid, None)
             raise
-        if not pend.event.wait(timeout):
-            self._pending.pop(rid, None)
-            raise ACPTimeout(f"no response for {method} within {timeout}s")
+        left = timeout() if callable(timeout) else timeout
+        while not pend.event.wait(max(0.0, left)):
+            left = timeout() if callable(timeout) else 0.0
+            if left <= 0 and not pend.event.is_set():  # it may have come meanwhile
+                self._pending.pop(rid, None)
+                raise ACPTimeout(f"no response for {method}" if callable(timeout)
+                                 else f"no response for {method} within {timeout}s")
         if pend.response is None:
             raise ACPError(f"no answer to {method}: the process ended")
         resp = pend.response
@@ -1122,7 +1129,7 @@ class ACPClient:
         return self.set_config_option(session_id, "model", name)
 
     def prompt(self, session_id: str, text: str,
-               timeout: float = 600.0) -> PromptResult:
+               timeout: "float | Callable[[], float]" = 600.0) -> PromptResult:
         """Send one user turn; block until the turn settles.
 
         Returns PromptResult(stopReason, usage). `session/update` events flow

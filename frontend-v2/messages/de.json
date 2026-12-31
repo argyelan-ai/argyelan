@@ -5016,6 +5016,8 @@
       "ran": "Der Agent hatte in dieser Runde schon etwas getan. Sendest du nochmals, kann das ein zweites Mal geschehen.",
       "stop_incomplete": "Stopp nicht bestätigt",
       "stop_incompleteBody": "Die Antwort ist beendet, aber im Hintergrund arbeitet vielleicht noch etwas und ändert Dateien. Starte den Agenten neu, um sicher zu sein.",
+      "agent_silent": "Agent antwortet nicht",
+      "agent_silentBody": "Der Agent hat über eine Stunde kein Lebenszeichen gegeben, deshalb wurde diese Antwort beendet.",
       "model_unreachable": "Modell antwortet nicht",
       "mode_not_set": "Plan-Modus liess sich nicht wieder einschalten",
       "mode_not_setBody": "Der Plan-Modus war in diesem Chat an, und der Agent hat ihn nicht bestätigt. Darum hat er deine Nachricht nicht bekommen. Sende sie nochmals, oder schalte den Plan-Modus aus.",
@@ -7222,6 +7224,7 @@
       "openOther": "Andere Ansicht öffnen"
     },
     "code": {
+      "agent_silent": "der Agent hat nicht mehr reagiert",
       "busy": "der Agent war noch beschäftigt",
       "chat_load_failed": "der Chat konnte nicht geladen werden",
       "chat_open_failed": "der Chat konnte nicht geöffnet werden",

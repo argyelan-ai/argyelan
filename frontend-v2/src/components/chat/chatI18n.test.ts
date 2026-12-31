@@ -202,6 +202,7 @@ const ERROR_CODES = [
   // S1-Rest (bauplan §7/§8): a restart during a reply, a model that does not answer.
   "turn_interrupted",
   "stop_incomplete",
+  "agent_silent",
   "session_held",
   "copy_incomplete",
   "model_unreachable",

@@ -292,6 +292,16 @@ _RUN_CONTEXT_KEYS = ("TASK_ID", "BOARD_ID", "X_DISPATCH_ATTEMPT_ID")
 #: a helper finished after the reply). Nothing of the prompt was taken.
 _ALREADY_WORKING = "Agent is already processing"
 _RETRY_BUSY_S = 0.5
+#: A turn has no time limit. It ends by a clock only when the agent has shown
+#: no sign of life for this long and no question waits for a person. While a
+#: tool runs, the agent only has to answer (`ACPClient.answers`).
+#: Longer than the hour after which omp itself gives up on a silent model
+#: (``PI_STREAM_IDLE_TIMEOUT_MS``), so that omp says first what is wrong.
+QUIET_LIMIT_S = 4500.0
+#: How a ``tool_call_update`` says that the call is over.
+_CALL_OVER = ("completed", "failed", "error", "cancelled")
+AGENT_SILENT = "agent_silent"
+_AGENT_SILENT_TEXT = "The agent gave no sign of life for over an hour, so this reply was stopped."
 #: After a time limit: how long to wait for the agent's last words.
 _LAST_WORDS_S = 5.0
 
@@ -443,6 +453,10 @@ class ModeNotSet(acp_client.ACPError):
     """The message does not go in: the agent would act."""
 
 
+class AgentSilent(acp_client.ACPTimeout):
+    """No sign of life for `QUIET_LIMIT_S`."""
+
+
 class ChatSession:
     """One long-lived ACP chat session: prompts in, transcript lines out.
 
@@ -461,7 +475,7 @@ class ChatSession:
         *,
         driver: str = "omp",
         permission_policy: Optional[str] = None,
-        prompt_timeout: float = 3600.0,
+        quiet_limit: float = QUIET_LIMIT_S,
         task_id: str = "",
         model: Optional[str] = None,
         model_resolver: Optional[Callable[[], Optional[str]]] = None,
@@ -516,7 +530,12 @@ class ChatSession:
         self._permission_policy = permission_policy or os.environ.get(
             "OMP_ACP_PERMISSIONS", "ask"
         )
-        self._prompt_timeout = prompt_timeout
+        # The quiet clock (`_quiet_left`): when the agent last showed life,
+        # and the tool calls it has not reported the end of.
+        self._quiet_limit = quiet_limit
+        self._now: Callable[[], float] = time.monotonic
+        self._alive_at = 0.0
+        self._open_calls: set[str] = set()
         self._task_id = task_id
         # P3: ask the operator (question cards, plan approval). Opt-in per
         # daemon: the omp container chat turns it on (build_session); the
@@ -3744,15 +3763,17 @@ class ChatSession:
         opening = bool(hung and hung.get("opening"))
         return {**stop, "ended": hung is not None, "opening": opening}
 
-    def _finish_stop(self, stop: dict, end_turn: Callable[[], None] = lambda: None) -> bool:
+    def _finish_stop(self, stop: dict, end_turn: Callable[[], None] = lambda: None,
+                     asked: bool = True) -> bool:
         """What the chat still has to do after `_settle_stop`: say that it is
         not confirmed, and reconnect a process that was ended. False when the
         reconnect failed (its card is out). `end_turn` ends the turn in the
-        journal, before a new process opens the session."""
+        journal, before a new process opens the session. `asked`: a person
+        pressed Stop."""
         confirmed = stop["outcome"] == "stopped"
         if not confirmed:
             self._emit_error(STOP_INCOMPLETE, stop["detail"], text=_STOP_INCOMPLETE_TEXT)
-        elif stop.get("ended") and not stop.get("opening"):
+        elif asked and stop.get("ended") and not stop.get("opening"):
             self._emit_notice(AGENT_ENDED_BY_STOP, _AGENT_ENDED_TEXT)
         end_turn()
         # The last words of a turn the agent began itself come over another
@@ -4524,7 +4545,7 @@ class ChatSession:
         # True once a reload in this turn failed: its `process_exit` card
         # already told the operator — no second card for the same cause.
         restart_failed = not_opened = False
-        time_is_up = False
+        time_is_up = silent = False
         mode_not_set = False
         self._mapper.begin_turn()
         self._full_text = []
@@ -4579,7 +4600,8 @@ class ChatSession:
         except Exception as exc:  # noqa: BLE001 — a dead turn must still report
             error_text = f"{exc}"
             mode_not_set = isinstance(exc, ModeNotSet)
-            if self._journal is not None and isinstance(exc, acp_client.ACPTimeout):
+            silent = isinstance(exc, AgentSilent)
+            if silent or self._journal is not None and isinstance(exc, acp_client.ACPTimeout):
                 self._time_is_up()
                 time_is_up = True
         finally:
@@ -4626,7 +4648,10 @@ class ChatSession:
 
         final_text = "".join(self._full_text)
         stop_reason = getattr(result, "stopReason", "") if result is not None else ""
-        alive = self._client_alive() or bool((stop or {}).get("opening"))  # nothing was given to it
+        # A silent agent that had to be ended is replaced by `_finish_stop`;
+        # its card says why, not that the process died.
+        alive = self._client_alive() or silent \
+            or bool((stop or {}).get("opening"))  # nothing was given to it
         # Did the model answer at all (S1-R6)? Decided BEFORE the reply line
         # is written: omp's error line is cut off the end of the reply (the
         # card below says it instead); when nothing is left, there is no
@@ -4685,6 +4710,8 @@ class ChatSession:
         else:
             code, detail = _classify_turn(stop_reason, final_text, error_text, verdict) \
                 if not mode_not_set else (MODE_NOT_SET, error_text)
+            if silent and code == "rpc_error":
+                code = AGENT_SILENT
             if code:
                 outcome.update(code=code, detail=detail)
             if code == MODEL_UNREACHABLE:
@@ -4705,8 +4732,9 @@ class ChatSession:
                     data = model_errors.refusal_data(verdict.status)
                     if origin == ORIGIN_OPERATOR:
                         data |= retry_data(text, ran)
-                self._emit_error(code, detail, data=data or None)
-        if stop is not None and not self._finish_stop(stop, end_turn):
+                self._emit_error(code, detail, data=data or None,
+                                 text=_AGENT_SILENT_TEXT if code == AGENT_SILENT else None)
+        if stop is not None and not self._finish_stop(stop, end_turn, asked=not silent):
             restart_failed = True
         if restart_failed and outcome["code"] is None:
             outcome.update(code="process_exit", detail="the omp child could not be restarted")
@@ -4798,6 +4826,7 @@ class ChatSession:
             raise
         finally:
             with self._lock:
+                self._open_calls.clear()  # none of this turn's runs any more
                 self._prompt_out = False
                 self._owes_locked(None)  # it answers in order: that one does not come any more
                 self._steer_moved.notify_all()
@@ -4860,16 +4889,18 @@ class ChatSession:
         """`session/prompt`. omp refuses it while it works on something it
         began itself: the message then waits here and goes out as soon as omp
         takes it. Stop ends the waiting (and omp's own work)."""
-        deadline = time.monotonic() + self._prompt_timeout
+        self._sign_of_life()  # the clock starts with the message
         waited = False
         while True:
             try:
                 with self._asks():
-                    return client.prompt(sid, text, timeout=max(1.0, deadline - time.monotonic())
-                                         if waited else self._prompt_timeout)
+                    return client.prompt(sid, text, timeout=self._quiet_left)
+            except acp_client.ACPTimeout as exc:
+                raise AgentSilent(f"no sign of life from the agent for "
+                                  f"{self._quiet_limit / 60:.0f} minutes") from exc
             except acp_client.ACPError as exc:
                 if self._journal is None or _ALREADY_WORKING not in f"{exc}" \
-                        or time.monotonic() >= deadline:
+                        or self._quiet_left() <= 0:
                     raise
             if not waited:
                 logger.info("the agent works by itself — the message waits")
@@ -4878,6 +4909,40 @@ class ChatSession:
             with self._lock:
                 if self._stop_requested or self._closed:
                     return acp_client.PromptResult(stopReason="cancelled")
+
+    #: So often the quiet clock is looked at while something is open.
+    QUIET_LOOK_S = 5.0
+
+    def _sign_of_life(self) -> None:
+        self._alive_at = self._now()
+
+    def _quiet_left(self) -> float:
+        """How long the running prompt is still waited for before this is
+        asked again; 0 = the agent is silent for good. A question that waits
+        for a person is no silence, and neither is a tool that runs in an
+        agent that still answers (omp limits how long a tool may take)."""
+        with self._lock:
+            if self._elicitations:
+                self._sign_of_life()
+            left = self._alive_at + self._quiet_limit - self._now()
+            client, working = self._client, bool(self._open_calls)
+        if left <= 0 and working:
+            # An in-memory agent has nothing to ask.
+            ask = getattr(client, "answers", None)
+            if ask is None or ask().wait(STOP_ANSWER_S):
+                self._sign_of_life()
+                left = self._quiet_limit
+        return max(0.0, min(left, self.QUIET_LOOK_S))
+
+    def _note_call(self, update: dict, su: str) -> None:
+        call = update.get("toolCallId")
+        if not isinstance(call, str):
+            return
+        with self._lock:
+            if update.get("status") in _CALL_OVER:
+                self._open_calls.discard(call)
+            elif su == "tool_call":
+                self._open_calls.add(call)
 
     def _session_unknown(self, exc: BaseException) -> bool:
         """True when omp answered "Resource not found" for OUR session id —
@@ -4921,6 +4986,8 @@ class ChatSession:
         next message, or the next setting, tries the SAME session again. A
         failed start of a process never ends a conversation."""
         self._expire_elicitations()
+        with self._lock:
+            self._open_calls.clear()  # they ran in the process that goes
         opened, self._unloaded = self._opened_again() if self._unloaded == "session" else None, None
         if opened is None:
             try:
@@ -4995,6 +5062,7 @@ class ChatSession:
 
     def _on_event(self, params: dict) -> None:
         self._heard_at = time.monotonic()
+        self._sign_of_life()
         try:
             update = params.get("update") or {}
             su = update.get("sessionUpdate")
@@ -5007,6 +5075,8 @@ class ChatSession:
             # dict there would make the set lookup raise.
             if isinstance(su, str) and su in _STATE_UPDATES:
                 self._apply_state_update(update, su)
+            if su in ("tool_call", "tool_call_update") and not replaying:
+                self._note_call(update, su)
             if su == "tool_call" and not replaying:
                 self._note_a_step()
             if su == "usage_update":
@@ -5074,6 +5144,7 @@ class ChatSession:
     RETRY_SAID_AFTER_S = 10.0
 
     def _on_report(self, report: dict) -> None:
+        self._sign_of_life()
         if report.get("type") == "retry":
             if report.get("session") == self._session_id:
                 self._journal_do("nothing_is_written")
