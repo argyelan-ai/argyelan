@@ -5016,6 +5016,10 @@
       "ran": "The agent had already done something in this turn. If you send it again, that can happen a second time.",
       "stop_incomplete": "Stop not confirmed",
       "stop_incompleteBody": "The reply ended, but background work may still be running and changing files. Restart the agent to be sure.",
+      "agent_silent": "Agent not responding",
+      "agent_silentBody": "The agent gave no sign of life for over an hour, so this reply was stopped.",
+      "question_unanswered": "Question not answered",
+      "question_unansweredBody": "The question stayed unanswered for a day, so this reply was stopped.",
       "model_unreachable": "Model not responding",
       "mode_not_set": "Plan mode could not be switched on again",
       "mode_not_setBody": "Plan mode was on in this chat, and the agent did not confirm it. So your message was not given to the agent. Send it again, or switch plan mode off.",
@@ -7222,6 +7226,7 @@
       "openOther": "Open the other view"
     },
     "code": {
+      "agent_silent": "the agent stopped responding",
       "busy": "the agent was still busy",
       "chat_load_failed": "the chat could not be loaded",
       "chat_open_failed": "the chat could not be opened",
@@ -7237,6 +7242,7 @@
       "process_exit": "the agent’s program ended",
       "provider_error": "the provider reported an error",
       "queue_full": "too many messages are waiting",
+      "question_unanswered": "a question stayed unanswered for a day",
       "queue_lost": "waiting messages were lost",
       "restarted": "the agent was restarted",
       "rpc_error": "the connection to the agent failed",

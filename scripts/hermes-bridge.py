@@ -468,10 +468,10 @@ def deliver_prompt(text: str, *, wait: bool = False) -> bool:
         if not wait:
             log.info("deliver_prompt: a turn is running — not offering now")
             return False
-        # Bounded twice over: this wait, and the daemon's own prompt timeout
-        # (acp_chat prompt_timeout) after which the turn ends with an error
-        # card and the idle flag opens — a hung child cannot hold this
-        # forever. A timeout here is loud on purpose: silence would turn
+        # Bounded twice over: this wait, and the daemon's own quiet clock
+        # (acp_chat QUIET_LIMIT_S), after which a turn of a silent agent ends
+        # with an error card and the idle flag opens — a hung child cannot
+        # hold this forever. A timeout here is loud on purpose: silence would turn
         # "noisy" into "stuck", which is the worse failure.
         if not daemon.wait_idle(DISPATCH_TURN_TIMEOUT):
             log.warning(

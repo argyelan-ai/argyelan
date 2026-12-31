@@ -746,8 +746,8 @@ class TaskRunnerService:
                     _hb_fresh = _hb_age < TURN_SIGNAL_HEARTBEAT_MAX_AGE_SECONDS
                 # H1 (Nacharbeit 21.09.2026, Pruefbericht): the pause has an
                 # upper bound. Without one, a daemon stuck busy()=True
-                # forever (docker/omp-bridge acp_chat.py: prompt_timeout up
-                # to 3600s, and busy only clears at the very end of
+                # forever (docker/omp-bridge acp_chat.py: a turn has no time
+                # limit, and busy only clears at the very end of
                 # _run_turn — an exception in _restart_child() before that
                 # leaves busy permanently True while the bridge keeps
                 # heartbeating fine every 30s) would suppress BOTH ladders

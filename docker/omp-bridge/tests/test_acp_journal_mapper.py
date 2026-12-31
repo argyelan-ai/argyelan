@@ -1303,7 +1303,8 @@ def test_the_format_lists_every_code_the_daemon_can_write():
              for k, v in vars(mod).items() if k.isupper() and isinstance(v, str)}
     errors = used_in_code({"_emit_error": (0,), "error": (0,)}, names) | {
         # what `_classify_turn` and the clock of a turn of its own add
-        "empty_turn", "model_unreachable", "provider_error", "rpc_error", "harness_error"}
+        "empty_turn", "model_unreachable", "provider_error", "rpc_error", "harness_error",
+        "agent_silent", "question_unanswered"}
     assert errors == listed("error.code")
     notices = used_in_code({"_emit_notice": (0,), "notice": (0,)}, names) | {
         "background_result", "tool_result", "harness_message", "file_mention"}
@@ -1312,7 +1313,7 @@ def test_the_format_lists_every_code_the_daemon_can_write():
     codes = used_in_code({"turn_ended": ("code",), "_finish_own": ("code",), "interrupt_own": (0,),
                           "_own_is_over": (0,), "interrupt": (1,)}, names) | {
         "restarted", "stop_incomplete", "empty_turn", "model_unreachable", "provider_error", "rpc_error",
-        "process_exit", "mode_not_set"}
+        "process_exit", "mode_not_set", "agent_silent", "question_unanswered"}
     assert codes == listed("turn_ended.code")
     assert used_in_code({"request_closed": ("reason",)}, names) - {"turn_ended"} <= listed("request_closed.reason")
     assert used_in_code({"_open_journal": (0,)}, names) <= listed("opened.via")
