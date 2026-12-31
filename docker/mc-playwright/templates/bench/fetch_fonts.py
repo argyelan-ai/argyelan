@@ -21,10 +21,12 @@ Fontshare references stayed remote (live renderer, 2026-10-22).
 
 Failure policy (changed 2026-10-22): a build that would produce wrong fonts
 FAILS (exit 1 -> `docker build` stops) instead of shipping a fallback
-silently. The network fetch is retried a few times first. For a deliberately
-offline build, set `BENCH_FONTS_OPTIONAL=1` (Dockerfile build-arg): network
-errors then write a font-less CSS (system-font fallback) and exit 0. A
-remote reference is never written, in either mode.
+silently. The network fetch is retried a few times first. Fontshare is
+queried once per family: its combined request can answer 200 with only one
+family. For a deliberately offline build, set `BENCH_FONTS_OPTIONAL=1`
+(Dockerfile build-arg): network errors and responses missing a required
+family then write a font-less CSS (system-font fallback) with a warning and
+exit 0. A remote reference is never written, in either mode.
 """
 from __future__ import annotations
 
@@ -49,9 +51,9 @@ UA = (
     "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 
-FONTSHARE_CSS_URL = (
-    "https://api.fontshare.com/v2/css?f[]=clash-display@500,600,700"
-    "&f[]=general-sans@400,500,600"
+FONTSHARE_CSS_URLS = (
+    "https://api.fontshare.com/v2/css?f[]=clash-display@500,600,700",
+    "https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600",
 )
 GOOGLE_JBMONO_CSS_URL = (
     "https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700"
@@ -162,9 +164,11 @@ def build_css(fetch: Fetch, sleep: Callable[[float], None]) -> str:
     def retrying(url: str) -> bytes:
         return _fetch_with_retry(fetch, url, sleep)
 
-    fontshare_css = retrying(FONTSHARE_CSS_URL).decode("utf-8", errors="replace")
-    jbmono_css = retrying(GOOGLE_JBMONO_CSS_URL).decode("utf-8", errors="replace")
-    return embed_fonts_css(fontshare_css + "\n\n" + jbmono_css, retrying)
+    parts = [
+        retrying(url).decode("utf-8", errors="replace") for url in FONTSHARE_CSS_URLS
+    ]
+    parts.append(retrying(GOOGLE_JBMONO_CSS_URL).decode("utf-8", errors="replace"))
+    return embed_fonts_css("\n\n".join(parts), retrying)
 
 
 def main(
@@ -180,6 +184,12 @@ def main(
         embedded = build_css(fetch, sleep)
         check_embedded(embedded)
     except FontEmbedError as exc:
+        if optional:
+            print(f"fetch_fonts: WARNING — {exc}; "
+                  f"BENCH_FONTS_OPTIONAL=1 -> system-font fallback", file=sys.stderr)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(FALLBACK_CSS, encoding="utf-8")
+            return 0
         print(f"fetch_fonts: ERROR — {exc}. The bench videos would render without "
               f"the brand fonts; failing the build.", file=sys.stderr)
         return 1

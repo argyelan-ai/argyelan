@@ -27,7 +27,7 @@ _spec.loader.exec_module(fetch_fonts)
 
 # Shape of the real Fontshare CSS (api.fontshare.com/v2/css, 2026-10-22):
 # single-quoted protocol-relative URLs, three formats per face.
-FONTSHARE_CSS = """/* Clash Display */
+CLASH_CSS = """/* Clash Display */
 @font-face {
   font-family: 'Clash Display';
   src: url('//cdn.fontshare.com/wf/AAA/BBB/CLASH600.woff2') format('woff2'),
@@ -37,7 +37,8 @@ FONTSHARE_CSS = """/* Clash Display */
   font-display: swap;
   font-style: normal;
 }
-/* General Sans */
+"""
+GENERAL_CSS = """/* General Sans */
 @font-face {
   font-family: 'General Sans';
   src: url("//cdn.fontshare.com/wf/CCC/DDD/GENERAL400.woff2") format("woff2"),
@@ -48,6 +49,7 @@ FONTSHARE_CSS = """/* Clash Display */
   font-style: normal;
 }
 """
+FONTSHARE_CSS = CLASH_CSS + GENERAL_CSS
 
 # Shape of the Google Fonts css2 response: unquoted absolute https URL.
 GOOGLE_CSS = """/* latin */
@@ -171,6 +173,67 @@ def test_main_fails_the_build_on_network_error_by_default(tmp_path):
     rc = fetch_fonts.main(fetch=offline, out_path=out, env={}, sleep=lambda s: None)
     assert rc == 1
     assert not out.exists()
+
+
+def test_build_css_requests_each_fontshare_family_separately():
+    calls: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        calls.append(url)
+        if "clash-display" in url:
+            return CLASH_CSS.encode()
+        if "general-sans" in url:
+            return GENERAL_CSS.encode()
+        if url.startswith("https://fonts.googleapis.com/"):
+            return GOOGLE_CSS.encode()
+        if url.endswith(".woff2"):
+            return FONT_BYTES
+        raise AssertionError(f"unexpected fetch: {url}")
+
+    out = fetch_fonts.build_css(fetch, lambda s: None)
+    fetch_fonts.check_embedded(out)
+    fontshare_urls = [u for u in calls if u.startswith("https://api.fontshare.com/")]
+    assert len(fontshare_urls) == 2
+    assert all(u.count("f[]=") == 1 for u in fontshare_urls)
+    assert any("clash-display" in u for u in fontshare_urls)
+    assert any("general-sans" in u for u in fontshare_urls)
+    assert out.count("@font-face") == 3
+
+
+def _missing_general_css_fetch(url: str) -> bytes:
+    if url.startswith("https://api.fontshare.com/"):
+        return CLASH_CSS.encode()
+    if url.startswith("https://fonts.googleapis.com/"):
+        return GOOGLE_CSS.encode()
+    if url.endswith(".woff2"):
+        return FONT_BYTES
+    raise AssertionError(f"unexpected fetch: {url}")
+
+
+def test_main_fails_the_build_when_a_family_is_missing_by_default(tmp_path):
+    out = tmp_path / "embedded-fonts.css"
+    rc = fetch_fonts.main(
+        fetch=_missing_general_css_fetch, out_path=out, env={}, sleep=lambda s: None
+    )
+    assert rc == 1
+    assert not out.exists()
+
+
+def test_optional_allows_a_response_without_a_family_and_warns(tmp_path, capsys):
+    out = tmp_path / "embedded-fonts.css"
+    rc = fetch_fonts.main(
+        fetch=_missing_general_css_fetch,
+        out_path=out,
+        env={"BENCH_FONTS_OPTIONAL": "1"},
+        sleep=lambda s: None,
+    )
+    assert rc == 0
+    text = out.read_text(encoding="utf-8")
+    assert text == fetch_fonts.FALLBACK_CSS
+    assert "url(" not in text
+    err = capsys.readouterr().err
+    assert "General Sans" in err
+    assert "BENCH_FONTS_OPTIONAL=1" in err
 
 
 def test_main_retries_a_flaky_network_before_giving_up(tmp_path):
