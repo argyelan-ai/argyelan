@@ -356,3 +356,33 @@ describe("buildChatList — dated by the chat, off when not started (user test 2
     expect(runningFirst(agents, NOW).map((a) => a.id)).toEqual(["b", "s", "j", "z"]);
   });
 });
+
+describe("container_state null — the agent needs no container of its own", () => {
+  const agentRow = {
+    id: "a1", name: "Lead", status: "offline" as const, agent_runtime: "cli-bridge", harness: "omp",
+    container_state: null, last_seen_at: null, can_start_chat: true, can_start_core_chat: true,
+    headless_chat: true, last_task_activity_at: null, last_chat_activity_at: null, updated_at: daysAgo(1),
+  };
+  const recordChats = Array.from({ length: 20 }, (_, i) => ({
+    id: `c-${i}`, title: i === 0 ? "Lead" : `Lead ${i}`, harness: "omp", legacyAgentId: "a1",
+    agentDefault: i === 0, archived: false, core: true,
+    lastActivityAt: today(14 - (i % 10)), createdAt: today(1),
+  }));
+
+  it("the real list draws all core chats from both answers and New chat offers the agent", async () => {
+    const { isAgentAliveForNewChat, isAgentOff, newChatChoices } = await import("../chatList");
+    const list = buildChatList({
+      agents: [agentRow], groups: [], headRuns: [], approvals: [], recordChats, coreOnly: true,
+    });
+    expect(list).toHaveLength(20);
+    expect(sectionChats(list).today.length + sectionChats(list).earlier.length).toBe(20);
+    expect(isAgentOff(agentRow)).toBe(false);
+    expect(isAgentAliveForNewChat(agentRow)).toBe(true);
+    expect(newChatChoices([agentRow], { newChatsOn: true, core: true }).canStart.map((a) => a.id)).toEqual(["a1"]);
+  });
+
+  it("the old agent row claims no 'off' state", () => {
+    const list = buildChatList({ agents: [agentRow], groups: [], headRuns: [], approvals: [] });
+    expect(list.find((e) => e.key === "agent:a1")?.state).toBe("idle");
+  });
+});

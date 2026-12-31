@@ -16,6 +16,7 @@ from app.models.chat_record import Chat
 from app.models.runtime import Runtime
 from app.routers import chat_record as chat_record_router
 from app.services import chat_journals
+from app.utils import utcnow
 from tests.place_fakes import make_runtime
 from tests.test_chat_core_read import _user
 from tests.test_chat_core_write import _db
@@ -183,3 +184,61 @@ async def test_the_losing_side_of_a_race_hears_why_the_chat_has_no_place(client,
     r = await client.post(CHATS, json={"agentId": str(agent.id), "core": True, "id": str(chat_id)}, headers=auth)
     assert r.status_code == 201, r.text
     assert len(looks) == 2 and r.json()["place"] == {"own": False, "why": "no_runtime"}
+
+
+# ── the session list offers agents whose chats run in their own place ──────
+
+
+class _Proc:
+    def __init__(self, out: bytes):
+        self._out = out
+        self.returncode = 0
+
+    async def communicate(self):
+        return self._out, b""
+
+
+async def _docker_rows(client, headers, listing: bytes = b"") -> dict[str, dict]:
+    from unittest.mock import patch
+
+    async def fake_exec(*args, **kwargs):
+        return _Proc(listing)
+
+    with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+        r = await client.get("/api/v1/docker-sessions/agents", headers=headers)
+    assert r.status_code == 200, r.text
+    return {row["id"]: row for row in r.json()}
+
+
+async def test_a_container_less_agent_with_a_place_is_listed_with_null_state(client, switches, make_agent):
+    runtime = await make_runtime()
+    agent = await make_agent(name="Omp", slug="omp-a", harness="omp", runtime_id=runtime.id)
+    rows = await _docker_rows(client, await _admin())
+    assert str(agent.id) in rows
+    assert rows[str(agent.id)]["container_state"] is None
+    # A stopped agent container keeps its state, never the null marker.
+    stopped = await _docker_rows(client, await _admin(), f"mc-agent-omp\texited\n".encode())
+    assert stopped[str(agent.id)]["container_state"] == "exited"
+
+
+async def test_container_less_listing_asks_the_same_place_question_as_create(
+    client, switches, make_agent, make_board
+):
+    runtime = await make_runtime()
+    good = await make_agent(name="Omp", slug="omp-good", harness="omp", runtime_id=runtime.id)
+    archived = await make_agent(name="Gone", slug="gone", harness="omp", runtime_id=runtime.id,
+                                archived_at=utcnow())
+    no_place = await make_agent(name="Claude", slug="claude", harness="claude", runtime_id=runtime.id)
+    sealed = await make_agent(name="Seal", slug="seal", harness="omp", runtime_id=runtime.id, sealed=True,
+                              board_id=(await make_board(slug="s")).id, scopes=["tasks:read"])
+    rows = await _docker_rows(client, await _admin())
+    assert str(good.id) in rows
+    for agent in (archived, no_place, sealed):
+        assert str(agent.id) not in rows, agent.name
+
+    switches.setattr(settings, "places_per_chat", False)
+    assert str(good.id) not in await _docker_rows(client, await _admin())
+    switches.setattr(settings, "places_per_chat", True)
+
+    switches.setattr(settings, "chat_core_mode", "off")
+    assert str(good.id) not in await _docker_rows(client, await _admin())

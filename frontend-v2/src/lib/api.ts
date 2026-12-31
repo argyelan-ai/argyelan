@@ -1631,7 +1631,8 @@ export const api = {
         method: "POST",
       }),
     listDockerSessions: () =>
-      request<(SessionAgent & { container_state: string })[]>(`/api/v1/docker-sessions/agents`),
+      // container_state null = needs no agent container (its chats get a place).
+      request<(SessionAgent & { container_state: string | null })[]>(`/api/v1/docker-sessions/agents`),
     listHostSessions: () =>
       request<(SessionAgent & { session_name: string; session_running: boolean })[]>(
         `/api/v1/host-sessions/agents`,
