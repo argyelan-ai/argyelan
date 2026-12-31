@@ -196,6 +196,12 @@ NO_TOKEN_ROUTES: dict[str, NoTokenRoute] = {
     "/api/v1/auth/setup-required": NoTokenRoute("public", "whether a first user must be set up"),
     "/api/v1/auth/register": NoTokenRoute("public", "first-user setup; refused once a user exists"),
     "/api/v1/auth/login": NoTokenRoute("public", "email + password login; an agent token is no password"),
+    "/api/v1/auth/logout": NoTokenRoute(
+        "own_auth",
+        "signs the person out everywhere (their session is checked in the handler); with device_only it "
+        "only deletes the calling browser's own cookie, needs no session and refuses other sites",
+        "_authenticate_user",
+    ),
     # Gone routes.
     "/api/v1/agent/boards/{board_id}/tasks/{task_id}/checkpoint": NoTokenRoute(
         "public", "POST is gone: always answers 410, touches nothing", "status_code=410",

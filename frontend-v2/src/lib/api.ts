@@ -139,17 +139,48 @@ export function clearToken() {
   if (typeof window !== "undefined") leaveExpiredAccount();
 }
 
+/** Ask the server to end THIS browser's cookie session without touching
+ *  other browsers (`device_only`). No Authorization header: a new server
+ *  does not need it for this branch, and an older server that ignores the
+ *  flag answers 401 instead of bumping token_version (sign-out everywhere). */
+function deviceOnlyLogout(signal: AbortSignal): Promise<Response> {
+  return fetch(`${BASE_URL}/api/v1/auth/logout`, {
+    method: "POST",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ device_only: true }),
+    signal,
+  });
+}
+
+/** Device-only logout bounded to 2 s; aborting also prevents a late answer
+ *  from deleting a fresh cookie after sign-in. */
+async function deviceOnlyLogoutWithin2s(): Promise<void> {
+  const controller = new AbortController();
+  // The abort rejects the request, so this ends after 2 s at the latest.
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    await deviceOnlyLogout(controller.signal);
+  } catch {
+    /* offline, too slow or refused: signing out goes on */
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The operator signs out on this device: with the session goes every chat
  *  message that was typed here and never sent. A session that ran out
- *  (`clearToken` after a 401) keeps them for the same person. */
-export function signOut() {
+ *  (`clearToken` after a 401) keeps them for the same person. The server call
+ *  gets at most 2 s; sign-out proceeds even offline or without a token. */
+export async function signOut() {
   if (typeof window === "undefined") return;
   try {
     forgetUnsent(localStorage);
   } catch {
     /* blocked storage: leaveAccount still reloads */
   }
-  leaveAccount("/login");
+  await deviceOnlyLogoutWithin2s();
+  await leaveAccount("/login");
 }
 
 /** A password change signs out every other session; the backend hands the
@@ -544,6 +575,10 @@ export const api = {
     setupRequired: () => publicRequest<{ setup_required: boolean }>("/api/v1/auth/setup-required"),
     login: (email: string, password: string) =>
       publicRequest<TokenResponse>("/api/v1/auth/login", { method: "POST", body: JSON.stringify({ email, password }) }),
+    /** No token in this browser: clear an old cookie session via the same
+     *  device-only logout route (no bearer; the server checks same-origin).
+     *  Bounded to 2 s so it can never delete a fresh cookie after sign-in. */
+    clearSessionCookie: () => deviceOnlyLogoutWithin2s(),
     register: (email: string, name: string, password: string) =>
       publicRequest<TokenResponse>("/api/v1/auth/register", { method: "POST", body: JSON.stringify({ email, name, password }) }),
     me: () => {

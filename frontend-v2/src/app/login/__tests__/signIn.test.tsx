@@ -1,6 +1,6 @@
 /** Sign-in still works with the scene behind it: fields, order, refusal, busy state. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api, clearToken } from "@/lib/api";
 
 const replace = vi.fn();
@@ -157,6 +157,87 @@ describe("sign in", () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
     expect(localStorage.getItem("mc_auth_token")).toBe("new-token");
     expect(localStorage.getItem("chat.draft.u-admin.c1.tab")).not.toBeNull();
+  });
+
+  it("without a token of its own, the sign-in page clears the old session cookie", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: "ok" }),
+      text: async () => JSON.stringify({ status: "ok" }),
+    } as unknown as Response);
+    global.fetch = fetchSpy;
+    render(<LoginPage />);
+    await screen.findByRole("button", { name: /^sign in$/i });
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/api/v1/auth/logout"))).toBe(true);
+    });
+    const call = fetchSpy.mock.calls.find(([url]) => String(url).endsWith("/api/v1/auth/logout"))!;
+    expect(call[1].method).toBe("POST");
+    expect(JSON.parse(String(call[1].body))).toEqual({ device_only: true });
+    expect(new Headers(call[1].headers).get("Authorization")).toBeNull();
+  });
+
+  it("signing in waits for the page's clear-cookie call, and makes no second call", async () => {
+    const clear = Promise.withResolvers<void>();
+    const clearSpy = vi.spyOn(api.auth, "clearSessionCookie").mockReturnValue(clear.promise);
+    const loginSpy = vi.spyOn(api.auth, "login").mockResolvedValue({
+      access_token: "fresh", user: { id: "u", email: "u@example.test", name: "U", role: "admin" },
+    } as never);
+    vi.spyOn(api.auth, "firstRun").mockResolvedValue({ wizard_pending: false } as never);
+    render(<LoginPage />);
+    const button = await screen.findByRole("button", { name: /^sign in$/i });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    type(/email/i, "you@example.com");
+    type(/^password$/i, "secret");
+    fireEvent.click(button);
+    await Promise.resolve();
+    expect(loginSpy).not.toHaveBeenCalled();
+    clear.resolve();
+    await waitFor(() => expect(loginSpy).toHaveBeenCalledTimes(1));
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("signing in waits at most two seconds for the clear-cookie call", async () => {
+    vi.useFakeTimers();
+    try {
+      global.fetch = vi.fn((_url: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_, refuse) => {
+        // Never answers, but ends when it is aborted, as a browser's fetch does.
+        init?.signal?.addEventListener("abort", () => refuse(new DOMException("aborted", "AbortError")));
+      }));
+      const loginSpy = vi.spyOn(api.auth, "login").mockResolvedValue({
+        access_token: "fresh", user: { id: "u", email: "u@example.test", name: "U", role: "admin" },
+      } as never);
+      vi.spyOn(api.auth, "firstRun").mockResolvedValue({ wizard_pending: false } as never);
+      render(<LoginPage />);
+      await act(async () => { await Promise.resolve(); });
+      const button = screen.getByRole("button", { name: /^sign in$/i });
+      type(/email/i, "you@example.com");
+      type(/^password$/i, "secret");
+      fireEvent.click(button);
+      expect(loginSpy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(loginSpy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(loginSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("with a token of its own, the sign-in page does not clear the cookie", async () => {
+    localStorage.setItem("mc_auth_token", "mine");
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: "ok" }),
+      text: async () => JSON.stringify({ status: "ok" }),
+    } as unknown as Response);
+    global.fetch = fetchSpy;
+    render(<LoginPage />);
+    await screen.findByRole("button", { name: /^sign in$/i });
+    await Promise.resolve();
+    expect(fetchSpy.mock.calls.some(([url]) => String(url).endsWith("/api/v1/auth/logout"))).toBe(false);
   });
 
   it("first run asks for name and the password twice", async () => {

@@ -54,7 +54,7 @@ export function PhoneAccountPanel() {
   const canSwitch = canSwitchBoards(boards);
 
   function logout() {
-    signOut();
+    void signOut();
   }
 
   const initial = (currentUser?.name?.[0] ?? "?").toUpperCase();

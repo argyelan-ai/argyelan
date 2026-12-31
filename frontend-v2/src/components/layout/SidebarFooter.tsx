@@ -65,7 +65,7 @@ export default function SidebarFooter({
   const initial = (currentUser?.name?.[0] ?? "?").toUpperCase();
 
   function handleLogout() {
-    signOut();
+    void signOut();
   }
 
   if (collapsed) {
