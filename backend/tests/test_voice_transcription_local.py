@@ -147,6 +147,25 @@ async def test_the_openai_key_never_goes_to_the_operators_own_address(provider):
     assert b"sk-test" not in request.content
 
 
+@pytest.mark.asyncio
+async def test_a_refusal_of_the_own_address_is_not_answered_with_the_openai_key():
+    """A service that wants a key says 401: no words then, and no second try
+    with a credential of another service."""
+    settings.openai_api_key = "sk-test"
+    settings.stt_base_url = "http://192.0.2.7:8585/v1"
+    sent: list[httpx.Request] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(401, json={"error": "key"})
+
+    real = httpx.AsyncClient
+    with patch.object(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(refuse), **kw)):
+        assert await (await get_voice_transcriber())(b"audio") is None
+
+    assert sent and not [v for r in sent for _, v in r.headers.raw if b"sk-test" in v]
+
+
 # ── the explicit setting (ADR-120) ───────────────────────────────────────
 #
 # Until now "no STT_BASE_URL" quietly meant "the OpenAI cloud". STT_PROVIDER
