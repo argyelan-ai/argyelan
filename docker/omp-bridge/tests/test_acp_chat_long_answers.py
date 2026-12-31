@@ -131,7 +131,7 @@ def test_a_tool_that_is_silent_for_hours_is_not_cut_off(tmp_path):
     sess.close()
 
 
-@pytest.mark.parametrize("status", ["completed", "failed"])
+@pytest.mark.parametrize("status", ["completed", "failed", "error", "cancelled"])
 def test_silence_after_the_tool_has_ended_counts_again(tmp_path, status):
     clock = Clock()
     client = Agent(clock, called(), 2 * HOUR, done(status=status), 5 * HOUR)
