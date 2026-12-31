@@ -9,7 +9,7 @@ What it can do:
 - Reach the internet over http and https (`curl`, `git`, `npm`, `pip`). Nothing else leaves it: no ssh, no device in the person's home network.
 - Use a real browser with a window: your browser tool opens pages on this computer's screen. Use it when a page has to be seen, clicked or filled in; for plain text or data `curl` is quicker. Close tabs you no longer need, there is room for 12.
 - What the browser downloads arrives in `/downloads` (read only for you). Copy what the person should get to `/workspace/files`. To upload a file to a page, take it from `/workspace` or `/downloads`.
-- It has 1.5 GB of memory for all programs together, the browser included. `free` shows the machine behind it, not this limit: a program that needs more is ended.
+- It has {memory} of memory for all programs together, the browser included. `free` shows the machine behind it, not this limit: a program that needs more is ended.
 - Public GitHub repositories can be read right away. Private ones, and everything that writes to GitHub, need the person's access, which they switch on for this chat ("…" menu, Computer, GitHub access).
 
 What the person sees:

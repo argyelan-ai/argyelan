@@ -81,6 +81,8 @@ def _doc_from_run(args: list[str], image_ids: dict[str, str]) -> dict:
 
 class FakeDocker:
     def __init__(self) -> None:
+        self.swap_limit = "true"  # docker info: can this machine limit swap at all
+        self.info: tuple | None = None  # another answer of `docker info` than a good one
         self.images = {IMAGE: IMAGE_ID}
         self.containers: dict[str, dict] = {}
         self.calls: list[list[str]] = []
@@ -117,6 +119,8 @@ class FakeDocker:
             if doc is None:
                 return places.Ran(1, "[]", f"Error: No such container: {args[2]}")
             return places.Ran(0, json.dumps([doc]))
+        if verb == "info":
+            return places.Ran(*self.info) if self.info else places.Ran(0, f"29.8.2 {self.swap_limit}\n")
         if args[:2] == ["image", "inspect"]:
             found = self.images.get(args[-1])
             return places.Ran(0, found + "\n") if found else places.Ran(1, "", "No such image")
@@ -125,6 +129,8 @@ class FakeDocker:
             name = doc["Name"][1:]
             if name in self.containers:
                 return places.Ran(125, "", "Conflict. The container name is already in use")
+            if self.swap_limit == "false":  # what Docker makes of --memory-swap there
+                doc["HostConfig"]["MemorySwap"] = -1
             self.containers[name] = doc
             if self.after_run:
                 self.after_run(doc)

@@ -278,7 +278,8 @@ async def test_a_chat_without_a_project_is_as_before(rig):
     given = dict(a.split("=", 1) for f, a in zip(run, run[1:]) if f == "-e")
     async with _db() as s:  # beside it only what its runtime says, as before
         more = {**await places._runtime_values(s, rig.runtime), **journal_environment()}
-    assert given == {**more, **_ENV_BEFORE}
+    memory = {"MC_PLACE_MEMORY_MB": "1536", "MC_PLACE_MEMORY": "1.5 GB"}  # told since ADR-122's addendum
+    assert given == {**more, **_ENV_BEFORE, **memory}
     folder = rig.manager.folder(pid)
     assert sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*")) == ["files", "omp", "work"]
     await rig.manager.projects.round()

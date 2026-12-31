@@ -36,6 +36,7 @@ import select
 import signal
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -275,6 +276,52 @@ def operating_card_path() -> str:
 PLACE_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "place-prompt.md")
 
 
+def _place_memory_text() -> str:
+    """The memory text MC put into the environment, else from its MB value,
+    else the default of the image (an older backend without the setting)."""
+    told = os.environ.get("MC_PLACE_MEMORY")
+    if told:
+        return told
+    raw = os.environ.get("MC_PLACE_MEMORY_MB", "1536")
+    try:
+        mb = int(raw)
+    except ValueError:
+        mb = 1536
+    if mb % 512 == 0:
+        return f"{mb / 1024:g} GB"
+    return f"{mb} MB"
+
+
+def _rendered_place_prompt() -> Optional[str]:
+    """The place's prompt with the real memory limit of this container, written
+    into omp's home (the image's file stays read-only); None if unreadable."""
+    try:
+        with open(PLACE_PROMPT, encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    text = text.replace("{memory}", _place_memory_text())
+    if not text.strip():
+        return None
+    home = os.environ.get("OMP_HOME") or os.path.join(os.path.expanduser("~"), ".omp")
+    path = os.path.join(home, "place-prompt.md")
+    try:
+        os.makedirs(home, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+    except OSError as exc:
+        logger.warning("place prompt: cannot write %s (%s)", path, type(exc).__name__)
+    try:  # the browser's user shares this folder: a name of its own, nobody else's file
+        fd, path = tempfile.mkstemp(prefix="place-prompt-", suffix=".md")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+    except OSError as exc:
+        logger.warning("place prompt: cannot write a temporary file (%s)", type(exc).__name__)
+    return None
+
+
 def card_prompt_args() -> list[str]:
     """The Operating Card as part of omp's system prompt, for every session
     this process opens — tasks, chats and wake-ups alike.
@@ -290,9 +337,12 @@ def card_prompt_args() -> list[str]:
     ``APPEND_SYSTEM.md`` discovery; MC ships no such file for fleet agents.
     """
     # A chat's own computer (ADR-121) has no agent and no card: it is told
-    # what the computer is and can do, by the file the image ships.
-    in_place = os.environ.get("MC_PLACE") == "1"
-    path = PLACE_PROMPT if in_place else operating_card_path()
+    # what the computer is and can do, by the file the image ships, rendered
+    # with this container's real memory limit (ADR-122 addendum 2026-12-31).
+    if os.environ.get("MC_PLACE") == "1":
+        path = _rendered_place_prompt()
+        return [f"--append-system-prompt={path}"] if path else []
+    path = operating_card_path()
     try:
         with open(path, encoding="utf-8") as fh:
             usable = bool(fh.read().strip())

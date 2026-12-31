@@ -8,9 +8,11 @@ import json
 import fakeredis.aioredis
 import pytest
 
+from app.config import (CHAT_PLACE_MEMORY_MB_DEFAULT, CHAT_PLACE_MEMORY_MB_MAX, CHAT_PLACE_MEMORY_MB_MIN,
+                        Settings, settings)
 from app.services import place_template, places
 from app.services.place_template import (MEMORY_LIMIT_BYTES, PIDS_LIMIT, PREVIOUS_LIMITS, SECCOMP_PROFILE, Template,
-                                         check_place_inspect, place_env, seccomp_profile)
+                                         check_place_inspect, memory_text, place_env, seccomp_profile)
 from tests.place_fakes import IMAGE, IMAGE_ID, MODEL_ID, _doc_from_run, build, make_place, make_runtime, row
 
 GIB = 1024 ** 3
@@ -118,6 +120,40 @@ def test_a_new_place_has_the_limits_of_adr_122():
     assert not any("unconfined" in o for o in opts)
 
 
+def test_chat_place_memory_setting_defaults_and_allows_only_1024_to_65536(monkeypatch):
+    monkeypatch.delenv("CHAT_PLACE_MEMORY_MB", raising=False)
+    assert Settings(_env_file=None).chat_place_memory_mb == CHAT_PLACE_MEMORY_MB_DEFAULT == 1536
+    assert Settings(_env_file=None, chat_place_memory_mb=CHAT_PLACE_MEMORY_MB_MIN).chat_place_memory_mb == 1024
+    assert Settings(_env_file=None, chat_place_memory_mb=CHAT_PLACE_MEMORY_MB_MAX).chat_place_memory_mb == 65536
+    monkeypatch.setenv("CHAT_PLACE_MEMORY_MB", "4096")
+    assert Settings(_env_file=None).chat_place_memory_mb == 4096
+
+
+@pytest.mark.parametrize("bad", [0, 1023, 65537, -1, "many", "", "1.5"])
+def test_chat_place_memory_setting_refuses_anything_else(monkeypatch, bad):
+    from pydantic import ValidationError
+
+    monkeypatch.delenv("CHAT_PLACE_MEMORY_MB", raising=False)
+    with pytest.raises(ValidationError, match="CHAT_PLACE_MEMORY_MB"):
+        if isinstance(bad, str):
+            monkeypatch.setenv("CHAT_PLACE_MEMORY_MB", bad)
+            Settings(_env_file=None)
+        else:
+            Settings(_env_file=None, chat_place_memory_mb=bad)
+
+
+def test_a_new_place_uses_the_configured_memory(monkeypatch):
+    monkeypatch.setattr(settings, "chat_place_memory_mb", 4096)
+    run = _template().run_args()
+
+    def value(flag: str) -> str:
+        return run[run.index(flag) + 1]
+
+    assert int(value("--memory")) == 4096 * 1024 ** 2
+    assert int(value("--memory-swap")) == 4096 * 1024 ** 2
+    assert int(value("--pids-limit")) == PIDS_LIMIT
+
+
 def test_a_new_place_passes_its_own_check():
     t = _template()
     assert check_place_inspect(_made(t), t, IMAGE_ID) == []
@@ -154,22 +190,26 @@ def _set(key, value):
 
 
 @pytest.fixture(params=[
-    ("no profile (Docker's own default)", _set_seccomp(None), "seccomp_profile_not_the_template"),
-    ("Docker's default without the four calls", _set_seccomp(_dockers_default), "seccomp_profile_not_the_template"),
-    ("a wider profile", _set_seccomp(_wider), "seccomp_profile_not_the_template"),
-    ("a profile that is not JSON", _set_seccomp("/etc/x.json"), "seccomp_profile_not_the_template"),
-    ("unconfined", _set_seccomp("unconfined"), "security_profile_unconfined"),
-    ("hidden swap", _set("MemorySwap", 2 * MEMORY_LIMIT_BYTES), "memory_swap"),
-    ("unlimited swap", _set("MemorySwap", -1), "memory_swap"),
-    ("old memory", _set("Memory", GIB), "memory_limit"),
-    ("old process limit", _set("PidsLimit", 512), "pids_limit"),
+    ("no profile (Docker's own default)", _set_seccomp(None), "seccomp_profile_not_the_template",
+     "seccomp_profile_not_the_template"),
+    ("Docker's default without the four calls", _set_seccomp(_dockers_default), "seccomp_profile_not_the_template",
+     "seccomp_profile_not_the_template"),
+    ("a wider profile", _set_seccomp(_wider), "seccomp_profile_not_the_template",
+     "seccomp_profile_not_the_template"),
+    ("a profile that is not JSON", _set_seccomp("/etc/x.json"), "seccomp_profile_not_the_template",
+     "seccomp_profile_not_the_template"),
+    ("unconfined", _set_seccomp("unconfined"), "security_profile_unconfined", "security_profile_unconfined"),
+    ("hidden swap", _set("MemorySwap", 2 * MEMORY_LIMIT_BYTES), "memory_swap", "memory_swap"),
+    ("unlimited swap", _set("MemorySwap", -1), "memory_swap", "memory_swap"),
+    ("old memory", _set("Memory", GIB), "memory_limit", "memory_swap"),
+    ("old process limit", _set("PidsLimit", 512), "pids_limit", "pids_limit"),
 ], ids=lambda case: case[0])
 def deviation(request):
     return request.param
 
 
 def test_each_deviation_is_caught_at_a_start(deviation):
-    _, change, code = deviation
+    _, change, code, _ = deviation
     t = _template()
     doc = _made(t)
     change(doc)
@@ -177,12 +217,40 @@ def test_each_deviation_is_caught_at_a_start(deviation):
 
 
 def test_while_it_runs_only_the_whole_old_shape_is_accepted(deviation):
-    """``previous`` accepts a container made before ADR-122 as a whole, never
-    one wrong value of the new shape (a wrong profile with new limits)."""
-    _, change, code = deviation
+    """``previous`` accepts a container made before ADR-122 as a whole, a
+    container of any allowed limit (swap = memory), never one wrong value."""
+    _, change, _, running_code = deviation
     t = _template()
     doc = _made(t)
     change(doc)
+    assert running_code in check_place_inspect(doc, t, IMAGE_ID, previous=True)
+
+
+@pytest.mark.parametrize("mb", [CHAT_PLACE_MEMORY_MB_MIN, 2048, 4096, CHAT_PLACE_MEMORY_MB_MAX])
+def test_while_it_runs_a_place_with_another_allowed_limit_is_accepted(mb):
+    t = _template()
+    doc = _made(t)
+    doc["HostConfig"].update(Memory=mb * 1024 ** 2, MemorySwap=mb * 1024 ** 2)
+    assert check_place_inspect(doc, t, IMAGE_ID, previous=True) == []
+    assert check_place_inspect(doc, t, IMAGE_ID)  # the next start makes it new
+
+
+@pytest.mark.parametrize("memory,swap,code", [
+    (0, 0, "memory_limit"),
+    (None, None, "memory_limit"),
+    (1023 * 1024 ** 2, 1023 * 1024 ** 2, "memory_limit"),
+    (65537 * 1024 ** 2, 65537 * 1024 ** 2, "memory_limit"),
+    (2048 * 1024 ** 2, 3072 * 1024 ** 2, "memory_swap"),
+    (2048 * 1024 ** 2, 2048 * 1024 ** 2 + 1, "memory_swap"),
+])
+def test_while_it_runs_a_bad_limit_is_still_refused(memory, swap, code):
+    t = _template()
+    doc = _made(t)
+    if memory is None:
+        doc["HostConfig"].pop("Memory", None)
+        doc["HostConfig"].pop("MemorySwap", None)
+    else:
+        doc["HostConfig"].update(Memory=memory, MemorySwap=swap)
     assert code in check_place_inspect(doc, t, IMAGE_ID, previous=True)
 
 
@@ -192,6 +260,13 @@ def test_a_place_made_before_runs_on_but_is_made_new_at_a_start():
     assert check_place_inspect(old, t, IMAGE_ID, previous=True) == []
     assert {"memory_limit", "pids_limit", "seccomp_profile_not_the_template", "memory_swap"} <= set(
         check_place_inspect(old, t, IMAGE_ID))
+
+
+def test_an_old_place_with_wrong_swap_is_not_accepted_while_it_runs():
+    t = _template()
+    old = _made_before(t)
+    old["HostConfig"]["MemorySwap"] = -1
+    assert "memory_swap" in check_place_inspect(old, t, IMAGE_ID, previous=True)
 
 
 @pytest.fixture(params=["seccomp", "memory", "pids"])
@@ -272,6 +347,133 @@ async def test_a_running_place_from_before_is_not_stopped_and_is_made_new_at_its
     assert (await manager.ensure_on(pid)).status == "ready"
     assert ["rm", "-f", name] in docker.calls and any(c[0] == "run" for c in docker.calls)
     assert docker.containers[name]["HostConfig"]["Memory"] == MEMORY_LIMIT_BYTES
+
+
+async def test_a_running_place_with_another_allowed_limit_keeps_running_until_its_next_start(rig, monkeypatch):
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    monkeypatch.setattr(settings, "chat_place_memory_mb", 2048)
+    await manager.ensure_on(pid)
+    assert docker.containers[name]["HostConfig"]["Memory"] == 2048 * 1024 ** 2
+    env = next(c for c in docker.calls if c[0] == "run")
+    assert "MC_PLACE_MEMORY_MB=2048" in env and "MC_PLACE_MEMORY=2 GB" in env
+    # The operator changes the setting and restarts the backend.
+    monkeypatch.setattr(settings, "chat_place_memory_mb", 4096)
+    docker.calls.clear()
+    await manager.reconcile()
+    await manager.ensure_on(pid)  # it is on and answers ready
+    assert (await row(pid)).state == "on" and docker.status(name) == "running"
+    assert not any(c[0] in ("stop", "rm", "run") for c in docker.calls)
+    assert docker.containers[name]["HostConfig"]["Memory"] == 2048 * 1024 ** 2
+    # Its next start (off) makes it new with the new limit and tells the agent.
+    await manager.turn_off(pid)
+    docker.calls.clear()
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert ["rm", "-f", name] in docker.calls and any(c[0] == "run" for c in docker.calls)
+    assert docker.containers[name]["HostConfig"]["Memory"] == 4096 * 1024 ** 2
+    run = next(c for c in docker.calls if c[0] == "run")
+    assert "MC_PLACE_MEMORY_MB=4096" in run and "MC_PLACE_MEMORY=4 GB" in run
+
+
+async def test_a_new_place_that_got_another_limit_than_asked_does_not_come_up(rig):
+    """The check after a start is strict: every allowed limit is only for one that runs already."""
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+
+    async def shrinks(args):
+        ran = await docker(args)
+        if args[0] == "run":
+            docker.containers[manager.name(pid)]["HostConfig"].update(Memory=2048 * 1024 ** 2, MemorySwap=2048 * 1024 ** 2)
+        return ran
+
+    manager._docker = shrinks
+    assert (await manager.ensure_on(pid)).status != "ready"
+
+
+async def test_a_machine_that_cannot_limit_swap_still_gets_its_places(rig):
+    """Some Linux kernels know no limit for swap: Docker then says -1 whatever was asked."""
+    manager, docker, runtime = rig
+    docker.swap_limit = "false"
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert docker.containers[name]["HostConfig"]["MemorySwap"] == -1
+    await manager.reconcile()
+    assert (await row(pid)).state == "on"
+    await manager.turn_off(pid)
+    docker.calls.clear()
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert not any(c[0] in ("run", "rm") for c in docker.calls)  # nothing to renew
+    assert sum(c[0] == "info" for c in docker.calls) == 0  # asked once
+
+
+#: What `docker info` prints when the daemon or the proxy before it does not
+#: answer: an empty version, "false" and exit code 0 (measured, CLI 29.2.1).
+NO_ANSWER = [(0, " false\n"), (1, "29.8.2 false\n"), (1, "", "no answer"), (0, ""), (0, "29.8.2 maybe\n"), (0, "29.8.2 true\n")]
+
+
+@pytest.mark.parametrize("info", NO_ANSWER)
+async def test_no_swap_limit_is_refused_unless_docker_says_it_has_none(rig, info):
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+    docker.info = info
+    docker.after_run = lambda doc: doc["HostConfig"].update(MemorySwap=-1)
+    assert (await manager.ensure_on(pid)).status != "ready"
+
+
+@pytest.mark.parametrize("info", NO_ANSWER[:-1])
+async def test_a_running_place_is_not_stopped_while_docker_does_not_say(rig, info):
+    manager, docker, runtime = rig
+    docker.swap_limit = "false"
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    assert (await manager.ensure_on(pid)).status == "ready"
+    manager._swap_limited = None  # the backend was restarted
+    docker.info = info
+    docker.calls.clear()
+    await manager.reconcile()
+    assert (await row(pid)).state == "on" and docker.status(name) == "running"
+    assert not any(c[0] in ("stop", "rm") for c in docker.calls)
+    docker.info = None  # it answers again: asked anew, and the place goes on
+    await manager.reconcile()
+    assert (await row(pid)).state == "on" and manager._swap_limited is False
+
+
+async def test_a_machine_that_limits_swap_is_never_asked(rig):
+    manager, docker, runtime = rig
+    await manager.ensure_on(await make_place(runtime))
+    await manager.reconcile()
+    assert not any(c[0] == "info" for c in docker.calls)
+
+
+@pytest.mark.parametrize("swap", [0, None, 2 * MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES - 1, "-1", True])
+@pytest.mark.parametrize("previous", [False, True])
+def test_a_machine_without_a_swap_limit_opens_only_that_one_value(swap, previous):
+    t = _template()
+    doc = _made(t)
+    doc["HostConfig"]["MemorySwap"] = swap
+    assert "memory_swap" in check_place_inspect(doc, t, IMAGE_ID, previous=previous, swap_limited=False)
+
+
+def test_the_memory_text_tells_the_real_number():
+    for mb, text in ((1024, "1 GB"), (1536, "1.5 GB"), (2048, "2 GB"), (4096, "4 GB"),
+                     (1025, "1025 MB"), (65536, "64 GB")):
+        assert memory_text(mb) == text, mb
+
+
+def test_chat_place_memory_setting_reaches_backend_and_worker():
+    from pathlib import Path
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo / "docker-compose.yml").read_text(encoding="utf-8"))
+    for service in ("backend", "mc-worker"):
+        assert compose["services"][service]["environment"]["CHAT_PLACE_MEMORY_MB"] == \
+            "${CHAT_PLACE_MEMORY_MB-1536}"
+    example = (repo / ".env.example").read_text(encoding="utf-8")
+    assert "CHAT_PLACE_MEMORY_MB" in example
 
 
 def test_the_place_check_module_names_no_other_limits():

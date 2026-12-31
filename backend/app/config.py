@@ -5,6 +5,12 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+#: The memory of a chat's computer (ADR-122 §6, addendum 2026-12-31), in MB.
+#: Default 1536 leaves today's place unchanged; swap equals memory.
+CHAT_PLACE_MEMORY_MB_MIN = 1024
+CHAT_PLACE_MEMORY_MB_MAX = 65536
+CHAT_PLACE_MEMORY_MB_DEFAULT = 1536
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -488,6 +494,31 @@ class Settings(BaseSettings):
     # affected. Read it through lead_auto_assign_effective().
     lead_auto_assign_new_tasks: bool | None = None
 
+    @field_validator("chat_place_memory_mb", mode="before")
+    @classmethod
+    def _valid_chat_place_memory_mb(cls, v):
+        """A whole number of MB in the allowed range; never silently corrected."""
+        raw = v
+        if isinstance(v, str):
+            try:
+                v = int(v.strip())
+            except ValueError:
+                raise ValueError(
+                    f"CHAT_PLACE_MEMORY_MB must be a whole number of MB between "
+                    f"{CHAT_PLACE_MEMORY_MB_MIN} and {CHAT_PLACE_MEMORY_MB_MAX}, got {raw!r}"
+                ) from None
+        elif isinstance(v, bool) or not isinstance(v, int):
+            raise ValueError(
+                f"CHAT_PLACE_MEMORY_MB must be a whole number of MB between "
+                f"{CHAT_PLACE_MEMORY_MB_MIN} and {CHAT_PLACE_MEMORY_MB_MAX}, got {raw!r}"
+            )
+        if not CHAT_PLACE_MEMORY_MB_MIN <= v <= CHAT_PLACE_MEMORY_MB_MAX:
+            raise ValueError(
+                f"CHAT_PLACE_MEMORY_MB must be between {CHAT_PLACE_MEMORY_MB_MIN} and "
+                f"{CHAT_PLACE_MEMORY_MB_MAX} MB, got {v}"
+            )
+        return v
+
     @field_validator("usage_timezone", mode="after")
     @classmethod
     def _valid_operator_zone(cls, v: str) -> str:
@@ -568,6 +599,11 @@ class Settings(BaseSettings):
     # PLACES_PER_CHAT; the manager (services/places.py) runs only while it is
     # on, except that its first round turns off what is still on.
     places_per_chat: bool = False
+    # Memory of a chat's computer (ADR-122 §6), in MB. Env
+    # CHAT_PLACE_MEMORY_MB; swap equals memory. Allowed 1024..65536; anything
+    # else stops the process at start, never silently corrected. A running
+    # place keeps the limit it was made with until its next start.
+    chat_place_memory_mb: int = CHAT_PLACE_MEMORY_MB_DEFAULT
     # Seconds between the place manager's rounds (reconcile, quiet clock),
     # in the background-services process. Env PLACES_INTERVAL; 0 = no loop.
     places_interval: int = 60

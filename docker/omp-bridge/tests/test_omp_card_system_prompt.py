@@ -55,6 +55,10 @@ CARD_TEXT = f"# Operating Card — Probe\n\n{CANARY}: never install a skill your
 def fleet(monkeypatch, tmp_path):
     """A fleet (non-sealed) environment with its own HOME and no guard hook."""
     monkeypatch.delenv("MC_SEAL_PROFILE", raising=False)
+    monkeypatch.delenv("MC_PLACE", raising=False)
+    monkeypatch.delenv("MC_PLACE_MEMORY", raising=False)
+    monkeypatch.delenv("MC_PLACE_MEMORY_MB", raising=False)
+    monkeypatch.delenv("OMP_HOME", raising=False)
     monkeypatch.setenv("OMP_GUARD_HOOK_FILE", str(tmp_path / "no-hook.mjs"))
     home = tmp_path / "home"
     (home / ".claude").mkdir(parents=True)
@@ -136,8 +140,47 @@ def test_the_agent_of_a_place_is_told_about_its_computer(fleet, monkeypatch):
     none. A card lying in the home must not take its place."""
     _card(fleet)
     monkeypatch.setenv("MC_PLACE", "1")
-    assert acp_client.default_command() == [
-        "omp", "acp", f"--append-system-prompt={ROOT / 'place-prompt.md'}"]
+    monkeypatch.delenv("MC_PLACE_MEMORY", raising=False)
+    monkeypatch.delenv("MC_PLACE_MEMORY_MB", raising=False)
+    cmd = acp_client.default_command()
+    assert cmd[:2] == ["omp", "acp"]
+    assert cmd[-1].startswith("--append-system-prompt=")
+    rendered = Path(cmd[-1].split("=", 1)[1])
+    text = rendered.read_text(encoding="utf-8")
+    assert "It has 1.5 GB of memory" in text and "{memory}" not in text
+
+
+def test_a_home_that_cannot_be_written_does_not_cost_the_agent_its_instructions(fleet, monkeypatch, tmp_path):
+    (tmp_path / "file").write_text("x")
+    monkeypatch.setenv("MC_PLACE", "1")
+    monkeypatch.setenv("OMP_HOME", str(tmp_path / "file" / "omp"))
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "place-prompt.md").write_text("planted by somebody else")
+    monkeypatch.setattr(acp_client.tempfile, "tempdir", str(shared))
+    path = Path(acp_client.default_command()[-1].split("=", 1)[1])
+    text = path.read_text(encoding="utf-8")
+    assert "of memory" in text and "{memory}" not in text
+    assert path.parent == shared and path.name != "place-prompt.md" and path.stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("mb,label", [("4096", "4 GB"), ("1025", "1025 MB"), ("65536", "64 GB")])
+def test_a_place_is_told_the_memory_its_computer_really_has(fleet, monkeypatch, mb, label):
+    monkeypatch.setenv("MC_PLACE", "1")
+    monkeypatch.delenv("MC_PLACE_MEMORY", raising=False)
+    monkeypatch.setenv("MC_PLACE_MEMORY_MB", mb)
+    cmd = acp_client.default_command()
+    text = Path(cmd[-1].split("=", 1)[1]).read_text(encoding="utf-8")
+    assert f"It has {label} of memory" in text and "{memory}" not in text
+
+
+def test_the_backend_can_tell_the_place_the_exact_memory_text(fleet, monkeypatch):
+    monkeypatch.setenv("MC_PLACE", "1")
+    monkeypatch.setenv("MC_PLACE_MEMORY_MB", "4096")
+    monkeypatch.setenv("MC_PLACE_MEMORY", "4 GB")
+    cmd = acp_client.default_command()
+    text = Path(cmd[-1].split("=", 1)[1]).read_text(encoding="utf-8")
+    assert "It has 4 GB of memory" in text
 
 
 def test_what_a_place_is_told_names_the_real_ways():
