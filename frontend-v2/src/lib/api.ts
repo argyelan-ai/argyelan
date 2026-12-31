@@ -336,6 +336,9 @@ export type RecordChat = {
   legacyAgentId: string | null;
   /** The agent's own chat — the one the agent row already stands for. */
   agentDefault: boolean;
+  /** The chat's agent is archived (list rows only). Missing on an older
+   *  server: unknown, so the list keeps requiring a listed agent. */
+  agentArchived?: boolean;
   nativeSessionId: string | null;
   pinned: boolean;
   archived: boolean;

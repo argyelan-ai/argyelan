@@ -122,7 +122,7 @@ export type ChatListInput = {
   /** Chats of MC's chat record; empty while the record is off. */
   recordChats?: (Pick<
     RecordChat,
-    "id" | "title" | "harness" | "legacyAgentId" | "agentDefault" | "archived" | "lastActivityAt" | "createdAt" | "core"
+    "id" | "title" | "harness" | "legacyAgentId" | "agentDefault" | "archived" | "lastActivityAt" | "createdAt" | "core" | "agentArchived"
   > &
     Partial<Pick<RecordChat, "model" | "modelLabel" | "harnessLabel" | "boxName" | "project">>)[];
   /** The chat core runs: the list holds only chats of the core. An agent's
@@ -188,8 +188,16 @@ export function buildChatList(input: ChatListInput, now: Date = new Date()): Cha
   const listed = new Map(
     input.agents.filter((a) => a.status !== "archived").map((a) => [a.id, a] as const),
   );
-  const further = (input.recordChats ?? []).filter(
-    (c) =>
+  const further = (input.recordChats ?? []).filter((c) => {
+    const agentListed = !!c.legacyAgentId && listed.has(c.legacyAgentId);
+    // An archived agent's chats stay hidden. A chat of the core whose agent
+    // is known not archived is listed even when the session answers omit its
+    // agent row; an older server sends no `agentArchived` (unknown), so the
+    // old rule stays: only a listed agent.
+    const archivedAgent = c.agentArchived === true;
+    const knownActive = c.agentArchived === false;
+    const agentOk = !archivedAgent && (agentListed || (c.core === true && knownActive));
+    return (
       (!c.agentDefault || input.coreOnly) &&
       !c.archived &&
       // A chat of the core is listed whatever its harness: the core said it
@@ -197,8 +205,9 @@ export function buildChatList(input: ChatListInput, now: Date = new Date()): Cha
       (c.harness === FURTHER_CHAT_HARNESS || c.core === true) &&
       (!input.coreOnly || c.core === true) &&
       c.legacyAgentId &&
-      listed.has(c.legacyAgentId),
-  );
+      agentOk
+    );
+  });
   const created = [...further].filter((c) => !c.agentDefault).sort(
     (a, b) =>
       (a.createdAt ?? "\uffff").localeCompare(b.createdAt ?? "\uffff") || a.id.localeCompare(b.id),
@@ -211,21 +220,25 @@ export function buildChatList(input: ChatListInput, now: Date = new Date()): Cha
     ordinalOf.set(chat.id, n);
   }
   for (const chat of further) {
-    const agent = listed.get(chat.legacyAgentId as string)!;
+    const agent = listed.get(chat.legacyAgentId as string);
+    const agentName = agent?.name ?? null;
+    const id = agent?.id ?? (chat.legacyAgentId as string);
     const n = ordinalOf.get(chat.id)!;
-    const ownTitle = chat.agentDefault || (chat.title && chat.title !== agent.name) ? (chat.title || agent.name) : null;
+    const ownTitle = chat.agentDefault || (chat.title && chat.title !== agentName) ? (chat.title || agentName) : null;
     entries.push({
       key: `chat:${chat.id}`,
       kind: "agent",
-      id: agent.id,
-      title: ownTitle ?? agent.name,
+      id,
+      // Without an agent row the chat's own record title/model stand alone;
+      // the row claims no agent state (never "off").
+      title: ownTitle ?? agentName ?? chat.title,
       // A chat just made from the "New chat" draft has no activity in the
       // record yet (the first line lands a moment later): its creation
       // dates it, so it stands on top of Today, not last in Earlier.
       at: chat.lastActivityAt ?? chat.createdAt ?? null,
       // The agent's state is its own chat's; a further chat claims none.
       state: "idle",
-      href: openIn(chat, `${chatEntryHref("agent", agent.id)}&chat=${encodeURIComponent(chat.id)}`),
+      href: openIn(chat, `${chatEntryHref("agent", id)}&chat=${encodeURIComponent(chat.id)}`),
       chatId: chat.id,
       ordinal: ownTitle ? undefined : n,
       model: chat.model ?? null,

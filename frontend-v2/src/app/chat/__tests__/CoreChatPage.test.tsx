@@ -26,9 +26,9 @@ vi.mock("@/components/layout/AppShell", () => ({
 }));
 vi.mock("next/dynamic", () => ({
   default: () =>
-    function ConversationStub({ chatId, onBack, onOpenChat }: { chatId: string; onBack: () => void; onOpenChat: (id: string) => void }) {
+    function ConversationStub({ chatId, listedAs, onBack, onOpenChat }: { chatId: string; listedAs?: string; onBack: () => void; onOpenChat: (id: string) => void }) {
       return (
-        <div data-testid="conversation-view" data-chat={chatId}>
+        <div data-testid="conversation-view" data-chat={chatId} data-listed-as={listedAs ?? ""}>
           <input aria-label="Stub draft" />
           <button type="button" onClick={onBack}>Stub Back</button>
           <button type="button" onClick={() => onOpenChat("c-next")}>Stub Open</button>
@@ -105,6 +105,23 @@ describe("/chat — one chat in the new view", () => {
     expect(screen.queryByTestId("core-chat-list-failed")).toBeNull();
     expect(screen.getByTestId("conversation-view")).toBe(view);
     expect(screen.getByLabelText("Stub draft")).toHaveValue("half a line");
+    expect(nav.replaced).toEqual([]);
+  });
+
+  it("a core chat whose agent row is not in the session answers opens on the core and reaches its message field", async () => {
+    vi.spyOn(api.agents, "listDockerSessions").mockResolvedValue([] as never);
+    vi.spyOn(api.agents, "listHostSessions").mockResolvedValue([] as never);
+    vi.spyOn(api.groups, "list").mockResolvedValue([] as never);
+    const listChats = vi.spyOn(api.chatRecord, "listChats").mockResolvedValue({
+      chats: [row({ id: "c-1", legacyAgentId: "gone", agentArchived: false, title: "Lost chat" })],
+      enabled: true, coreOn: true,
+    });
+    renderPage();
+    const view = await screen.findByTestId("conversation-view");
+    expect(view).toHaveAttribute("data-chat", "c-1");
+    expect(view).toHaveAttribute("data-listed-as", "Lost chat");
+    expect(screen.getByLabelText("Stub draft")).toBeInTheDocument();
+    expect(listChats).toHaveBeenCalled();
     expect(nav.replaced).toEqual([]);
   });
 

@@ -1702,6 +1702,19 @@ async def list_chats(
     titles = await shown_titles(session, [r[0] for r in rows])
     boxes = await box_names(session, [r[0] for r in rows])
     projects = await _project_names(session, [r[0] for r in rows])
+    # Whether each chat's agent is archived: the session lists hide archived
+    # agents, so the chat rows carry the fact instead of the page guessing.
+    from app.models.agent import Agent
+
+    agent_ids = {r[0].legacy_agent_id for r in rows if r[0].legacy_agent_id is not None}
+    archived_agents: set[uuid.UUID] = set()
+    if agent_ids:
+        archived_agents = {
+            aid
+            for aid in (await session.exec(
+                select(Agent.id).where(Agent.id.in_(agent_ids), Agent.archived_at.is_not(None))
+            )).all()
+        }
     # The catalogue's own names for the models (no probe, nothing made up).
     from app.services import model_catalog
 
@@ -1723,6 +1736,7 @@ async def list_chats(
                 "harnessLabel": HARNESS_LABELS.get(chat.harness or "", chat.harness or None),
                 "boxName": boxes.get(chat.runtime_id) if chat.runtime_id else None,
                 "modelLabel": labels.get(base.get("model") or ""),
+                "agentArchived": chat.legacy_agent_id in archived_agents,
             }
         )
     return out
