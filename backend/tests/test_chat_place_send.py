@@ -248,6 +248,20 @@ async def test_a_message_kept_for_the_disk_goes_out_by_itself_once_there_is_room
     assert (await row(rig.place)).state == "on"
 
 
+async def test_an_unknown_swap_limit_keeps_the_message_for_the_next_round(rig):
+    rig.docker.swap_limit = "false"
+    rig.docker.info = (1, "", "no answer")
+    mid = str(uuid.uuid4())
+    r = await rig.send(mid=mid)
+    assert r.status_code == 200, r.text
+    assert r.json()["place"] == {"status": "deferred", "reason": "swap_limit_unknown"}
+    await rig.manager.hand_over_waiting()
+    assert (await _row(rig.chat.id, mid)).state is None, "still waits: nothing is lost"
+    rig.docker.info = None
+    await rig.manager.hand_over_waiting()
+    assert rig.daemon.prompts(mid) == [mid]
+
+
 async def test_a_deferred_start_keeps_the_message_until_docker_answers(rig):
     rig.docker.drained = True
     mid = str(uuid.uuid4())

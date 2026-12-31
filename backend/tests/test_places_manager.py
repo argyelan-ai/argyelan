@@ -136,6 +136,18 @@ async def test_a_disk_that_cannot_be_read_defers_the_start(rig):
     assert not {"run", "start"} & {c[0] for c in docker.calls}
 
 
+async def test_an_unknown_swap_limit_defers_the_start(rig):
+    manager, docker, daemon, guard, clock, runtime = rig
+    docker.swap_limit = "false"  # the container says -1 for swap, so MC has to ask
+    docker.info = (1, "", "no answer")
+    new = await make_place(runtime)
+    assert (await manager.ensure_on(new)) == places.Outcome("deferred", "swap_limit_unknown")
+    assert (await row(new)).state == "off"
+    assert docker.status(manager.name(new)) == "exited"  # unchecked, so it does not keep running
+    docker.info = None
+    assert (await manager.ensure_on(new)).status == "ready"
+
+
 async def test_a_place_that_is_on_or_paused_is_not_refused_for_the_disk(rig):
     manager, docker, daemon, guard, clock, runtime = rig
     (pid,) = await _on(manager, runtime)

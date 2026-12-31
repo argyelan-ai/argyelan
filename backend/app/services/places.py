@@ -878,7 +878,9 @@ class PlaceManager:
             await self._set(place_id, state=previous)
             return Outcome("deferred")
         except _Fail as exc:
-            return await self._failed(place_id, exc.reason)
+            # Nothing is known about this machine yet: ask again later.
+            later = previous if exc.reason == "swap_limit_unknown" else None
+            return await self._failed(place_id, exc.reason, later=later)
 
     async def _reserve(self, place_id: uuid.UUID) -> Outcome | None:
         """Count and reserve in one step; None = reserved (state starting)."""
@@ -967,15 +969,16 @@ class PlaceManager:
                     place_id, self._mono() - began, renewed, previous)
         return Outcome("ready", "renewed" if renewed else None)
 
-    async def _failed(self, place_id: uuid.UUID, reason: str) -> Outcome:
-        logger.warning("place_start_failed place=%s reason=%s", place_id, reason)
+    async def _failed(self, place_id: uuid.UUID, reason: str, *, later: str | None = None) -> Outcome:
+        """``later``: the start is only deferred and the row goes back to that state."""
+        logger.warning("place_start_%s place=%s reason=%s", "deferred" if later else "failed", place_id, reason)
         await self._stop(place_id)
-        await self._set(place_id, state="failed")
+        await self._set(place_id, state=later or "failed")
         try:
             await self._send_list()
         except _Fail:
             pass
-        return Outcome("failed", reason)
+        return Outcome("deferred" if later else "failed", reason)
 
     async def pause(self, place_id: uuid.UUID, *, wait: bool = True) -> Outcome:
         """Quiet long enough, nobody watching, nothing running: freeze it."""
