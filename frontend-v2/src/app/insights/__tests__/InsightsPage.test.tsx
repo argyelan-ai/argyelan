@@ -99,11 +99,12 @@ describe("InsightsPage", () => {
     expect(sheet).toHaveTextContent("No priceGrok 4.7. Missing from the list price.");
   });
 
-  it("puts tokens before the price on Local and leaves the boxes out on Cloud", async () => {
+  it("leads with the list price on Local as on Cloud, the tokens beside it, and leaves the boxes out on Cloud", async () => {
     show(overview());
     await screen.findByTestId("hero-list");
     fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
-    expect(screen.getByTestId("hero-local")).toHaveTextContent("7.0Manswer tokens$1425% of everything");
+    expect(screen.getByTestId("hero-list")).toHaveTextContent(/^\$14list price/);
+    expect(screen.getByTestId("hero-local")).toHaveTextContent(/^7\.0Manswer tokens25% of everything$/);
     expect(screen.queryByTestId("hero-paid")).toBeNull();
     fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Cloud" }));
     expect(screen.queryByTestId("source-boxes")).toBeNull();
@@ -243,9 +244,8 @@ describe.each(Object.keys(RECORDED) as (keyof typeof RECORDED)[])("recorded answ
     });
     const tokens = lines.reduce((a, l) => a + l.tokens, 0);
     const usd = lines.reduce((a, l) => a + l.usd, 0);
-    if (metric === "local") expect(screen.getByTestId("hero-local")).toHaveTextContent(`${formatTokens(tokens, "en")}answer tokens${formatMoney(usd, "en")}`);
-    else expect(screen.getByTestId("hero-list")).toHaveTextContent(`${formatMoney(usd, "en")}list price`);
-    if (metric === "cloud") expect(screen.getByTestId("hero-cloud")).toHaveTextContent(`${formatTokens(tokens, "en")}answer tokens`);
+    expect(screen.getByTestId("hero-list")).toHaveTextContent(`${formatMoney(usd, "en")}list price`);
+    if (metric !== "all") expect(screen.getByTestId(`hero-${metric}`)).toHaveTextContent(`${formatTokens(tokens, "en")}answer tokens`);
   });
 });
 

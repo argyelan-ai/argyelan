@@ -24,7 +24,7 @@ import { PAGE_WIDE } from "@/components/layout/AppShellWidth";
 import { api, getStoredUser } from "@/lib/api";
 import { NEW_CHAT_HREF } from "@/lib/chatLinks";
 import { C, STATUS_TEXT } from "@/lib/colors";
-import { answeredEarly, browserTimeZone, formatMoney, formatTokens, hasUsage, knownPeriod, periodEnd, periodTotals, pick as side, type HeatMetric, type Period, type UsageOverview } from "@/lib/insights";
+import { answeredEarly, browserTimeZone, formatMoney, hasUsage, knownPeriod, periodEnd, periodTotals, pick as side, type HeatMetric, type Period, type UsageOverview } from "@/lib/insights";
 import { useEscapeKey } from "@/hooks/useEscapeKey";
 import { useAppStore } from "@/lib/store";
 import { MetricSwitch } from "@/components/insights/MetricSwitch";
@@ -198,7 +198,7 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
   const shown = side(totals.now, metric);
   const value = !hasUsage(shown)
     ? t("hero.none")
-    : metric === "local" ? `${formatTokens(shown.tokens, locale)} ${t("sources.tokens")}` : shown.list_usd === null ? t("noPrice") : formatMoney(shown.list_usd, locale);
+    : shown.list_usd === null ? t("noPrice") : formatMoney(shown.list_usd, locale);
 
   return (
     <>
