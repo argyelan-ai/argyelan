@@ -37,6 +37,7 @@ TOOLS: dict[str, dict] = {
 
 _HTTP_TIMEOUT = 15.0
 _OMP_ASSET_NAME = "omp-linux-arm64"
+_OMP_ASSET_NAME_AMD64 = "omp-linux-x64"
 _KIMI_ASSET_PLATFORM = "linux-arm64"
 _DOCKER_TIMEOUT = 10
 
@@ -61,16 +62,34 @@ def read_manifest() -> dict:
         return json.load(f)
 
 
-def bump_manifest(tool: str, version: str, sha256: str | None = None) -> dict:
-    """Sets tool's version (+ optional sha256) in the manifest. Returns the
+def bump_manifest(
+    tool: str,
+    version: str,
+    sha256: str | None = None,
+    sha256_amd64: str | None = None,
+) -> dict:
+    """Sets tool's version (+ optional checksums) in the manifest. Returns the
     OLD entry (or {} if the tool was not present) so a caller can roll back
-    via restore_manifest_entry() if the follow-up image build fails."""
+    via restore_manifest_entry() if the follow-up image build fails.
+
+    omp carries one checksum per architecture; both are required so a version
+    can never be written half-pinned."""
     manifest = read_manifest()
     old_entry = manifest.get(tool, {})
 
     new_entry: dict = {"version": version}
-    if sha256 is not None:
+    if tool == "omp":
+        if not sha256 or not sha256_amd64:
+            raise ValueError(
+                "omp manifest entry requires both sha256 (arm64) and sha256_amd64"
+            )
         new_entry["sha256"] = sha256
+        new_entry["sha256_amd64"] = sha256_amd64
+    else:
+        if sha256 is not None:
+            new_entry["sha256"] = sha256
+        if sha256_amd64 is not None:
+            new_entry["sha256_amd64"] = sha256_amd64
     manifest[tool] = new_entry
 
     _write_manifest(manifest)
@@ -188,11 +207,21 @@ async def fetch_latest(tool: str) -> dict:
         version = data["tag_name"].lstrip("v")
 
         sha256 = None
+        sha256_amd64 = None
         for asset in data.get("assets", []):
-            if asset.get("name") == _OMP_ASSET_NAME:
-                digest = asset.get("digest")
-                if digest and digest.startswith("sha256:"):
-                    sha256 = digest.removeprefix("sha256:")
-                break
+            name = asset.get("name")
+            digest = asset.get("digest")
+            if not digest or not digest.startswith("sha256:"):
+                value = None
+            else:
+                value = digest.removeprefix("sha256:")
+            if name == _OMP_ASSET_NAME:
+                sha256 = value
+            elif name == _OMP_ASSET_NAME_AMD64:
+                sha256_amd64 = value
 
-        return {"version": version, "sha256": sha256}
+        return {
+            "version": version,
+            "sha256": sha256,
+            "sha256_amd64": sha256_amd64,
+        }

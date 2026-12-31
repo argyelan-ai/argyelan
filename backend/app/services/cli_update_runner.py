@@ -62,7 +62,9 @@ _PROGRESS_TTL = 1800  # progress record expires so a hard crash can't pin "build
 
 # Build poll cadence + ceiling. Module-level so tests can shrink them.
 POLL_INTERVAL = 5
-BUILD_TIMEOUT = 900  # 15 min — an ARM image build + omp download is slow
+BUILD_TIMEOUT = 900  # 15 min — an agent image build + omp download is slow
+# Two ~250 MB omp release assets on a slow line; the bridge hashes them.
+_OMP_SHA_TIMEOUT = 900
 
 # Tool → harness (== HARNESS_IMAGES keys); identical to the tool name today
 # but kept explicit so the coupling is visible if the two ever diverge.
@@ -112,6 +114,8 @@ async def _bridge_post(path: str, body: dict, timeout: float = 30.0) -> httpx.Re
     try:
         async with _client(timeout) as client:
             return await client.post(path, json=body)
+    except httpx.TimeoutException as e:
+        raise UpdateError(f"Host bridge timeout after {timeout:g}s") from e
     except httpx.HTTPError as e:
         raise BridgeUnreachable(_BRIDGE_UNREACHABLE) from e
 
@@ -162,22 +166,48 @@ async def _resolve_latest(tool: str, redis) -> dict:
         if raw:
             entry = json.loads(raw).get(tool)
             if entry and entry.get("latest"):
-                return {"version": entry["latest"], "sha256": None}
+                return {
+                    "version": entry["latest"],
+                    "sha256": None,
+                    "sha256_amd64": None,
+                }
     except Exception:  # noqa: BLE001 — cache is optional
         pass
     return await fetch_latest(tool)
 
 
-async def _fetch_omp_sha256(version: str) -> str:
-    """TOFU: ask the host bridge to download the omp release asset and hash it."""
-    resp = await _bridge_post("/agent-images/omp-sha256", {"version": version})
+async def _fetch_omp_sha256(
+    version: str,
+    sha256: str | None = None,
+    sha256_amd64: str | None = None,
+) -> dict:
+    """TOFU fallback: ask the host bridge to download only the omp release
+    assets whose digest is still missing, with time for two ~250 MB files on a
+    slow line. Both digests are required — a version without the amd64 digest
+    must never be written half-pinned."""
+    body: dict = {"version": version}
+    if sha256:
+        body["sha256"] = sha256
+    if sha256_amd64:
+        body["sha256_amd64"] = sha256_amd64
+    resp = await _bridge_post(
+        "/agent-images/omp-sha256", body, timeout=_OMP_SHA_TIMEOUT
+    )
     if resp.status_code != 200:
         detail = _error_detail(resp)
         raise UpdateError(f"omp SHA256 konnte nicht ermittelt werden: {detail}")
-    sha = resp.json().get("sha256")
-    if not sha:
-        raise UpdateError("omp SHA256 konnte nicht ermittelt werden: leere Antwort")
-    return sha
+    data = resp.json()
+    arm64 = data.get("sha256") or sha256
+    amd64 = data.get("sha256_amd64") or sha256_amd64
+    if arm64 and not amd64:
+        raise UpdateError(
+            "omp SHA256 response has no sha256_amd64 — restart the host bridge"
+        )
+    if not arm64 or not amd64:
+        raise UpdateError(
+            "omp SHA256 could not be resolved: arm64 or amd64 digest missing"
+        )
+    return {"sha256": arm64, "sha256_amd64": amd64}
 
 
 def _error_detail(resp: httpx.Response) -> str:
@@ -262,10 +292,27 @@ async def _run_update(
         latest = await _resolve_latest(tool, redis)
         to_version = latest["version"]
         sha256 = latest.get("sha256")
-        # omp images are pinned by content hash (TOFU). Get the sha BEFORE
-        # bumping the manifest so a bridge failure leaves the manifest clean.
-        if tool == "omp" and not sha256:
-            sha256 = await _fetch_omp_sha256(to_version)
+        sha256_amd64 = latest.get("sha256_amd64")
+        # omp images are pinned by content hash on both architectures. Take
+        # the release's published digests first (only for this exact target
+        # version); fall back to the bridge download only when one is missing,
+        # BEFORE bumping the manifest so a failure leaves it clean and never
+        # half-pinned.
+        if tool == "omp" and not (sha256 and sha256_amd64):
+            try:
+                release = await fetch_latest("omp")
+            except httpx.HTTPError as e:  # the bridge's download is the way out
+                logger.warning("cli update: omp release digests not available (%s)", type(e).__name__)
+                release = {}
+            if release.get("version") == to_version:
+                sha256 = sha256 or release.get("sha256")
+                sha256_amd64 = sha256_amd64 or release.get("sha256_amd64")
+            if not (sha256 and sha256_amd64):
+                digests = await _fetch_omp_sha256(
+                    to_version, sha256=sha256, sha256_amd64=sha256_amd64
+                )
+                sha256 = sha256 or digests["sha256"]
+                sha256_amd64 = sha256_amd64 or digests["sha256_amd64"]
         # kimi ships an official per-platform checksum in its release
         # manifest — the update-check cache carries no sha, so a cache hit
         # must re-fetch it upstream (no TOFU download needed).
@@ -276,7 +323,9 @@ async def _run_update(
                     "kimi sha256 konnte nicht aus dem Release-Manifest gelesen werden."
                 )
 
-        old_entry = bump_manifest(tool, to_version, sha256=sha256)
+        old_entry = bump_manifest(
+            tool, to_version, sha256=sha256, sha256_amd64=sha256_amd64
+        )
         manifest_bumped = True
         await _write_progress(redis, "manifest", tool, from_version, to_version)
 
@@ -316,7 +365,12 @@ async def _run_update(
         await _write_progress(redis, "build", tool, from_version, to_version)
         resp = await _bridge_post(
             "/agent-images/build",
-            {"tool": tool, "version": to_version, "sha256": sha256},
+            {
+                "tool": tool,
+                "version": to_version,
+                "sha256": sha256,
+                "sha256_amd64": sha256_amd64,
+            },
         )
         if resp.status_code == 409:
             raise UpdateError("Ein Image-Build läuft bereits (Bridge meldet 409).")

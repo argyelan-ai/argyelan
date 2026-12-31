@@ -98,9 +98,8 @@ def test_registry_anchors_are_not_hardcoded_bare_names():
 
 
 def test_local_only_anchors_stay_bare():
-    """omp/kimi deliberately stay local: their binaries are pinned to arm64,
-    the images are never published. A prefix would send compose to
-    a pull that can only fail."""
+    """omp/kimi deliberately stay local: they are built locally and never
+    published. A prefix would send compose to a pull that can only fail."""
     data = yaml.safe_load(TEMPLATE.read_text(encoding="utf-8"))
     assert data["x-omp-agent-base"]["image"] == OMP_IMAGE
     assert data["x-kimi-agent-base"]["image"] == KIMI_IMAGE

@@ -94,7 +94,7 @@ x-openclaude-agent-base: &openclaude-agent-base
 
 # omp (ADR-045) — headless. Window 0 runs `bridge.py --serve`, no
 # interactive UI. Talks OpenAI completions directly.
-# Bare name on purpose: omp and kimi are arm64-pinned and are never
+# Bare name on purpose: omp and kimi are built locally and are never
 # published — a registry prefix would send compose to a pull that
 # can only fail.
 x-omp-agent-base: &omp-agent-base

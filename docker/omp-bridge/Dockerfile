@@ -9,9 +9,10 @@
 #
 # omp is NOT an npm package — the npm name "omp" is an unrelated squat. omp is a
 # standalone Bun-compiled binary distributed as a GitHub release asset. We fetch
-# omp-linux-arm64 (the Mac-Mini-M4 / DGX-Spark target is arm64) and verify its
-# sha256 against the pin. glibc-linked -> a glibc base (debian-slim), NOT Alpine
-# (musl), or the binary's loader is missing at runtime.
+# the release asset for the architecture this build targets (omp-linux-arm64 or
+# omp-linux-x64) and verify its sha256 against that architecture's pin.
+# glibc-linked -> a glibc base (debian-slim), NOT Alpine (musl), or the binary's
+# loader is missing at runtime.
 
 FROM debian:bookworm-slim
 
@@ -93,28 +94,38 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Not omp's own runtime: `BUN_BE_BUN=1 omp` is Bun, but its `--check` RUNS the
 # file instead of parsing it, and the variable leaks into child processes (an
 # `omp` started from such a script answers as Bun). So: real Node.
-# Official nodejs.org release tarball, linux-arm64 like omp below (the image is
-# arm64-only). NODE_SHA256 = the tarball's line in the release's signed
-# SHASUMS256.txt. Only bin/ and lib/ are unpacked (node, npm, npx, corepack),
-# plus the LICENSE; headers and docs are left out — nothing here compiles
-# native addons.
+# Official nodejs.org release tarball, selected by the architecture of this
+# build (linux-arm64 or linux-x64). NODE_SHA256_ARM64 / NODE_SHA256_AMD64 = the
+# tarballs' lines in the release's signed SHASUMS256.txt. Only bin/ and lib/ are
+# unpacked (node, npm, npx, corepack), plus the LICENSE; headers and docs are
+# left out — nothing here compiles native addons.
 # This layer sits BEFORE omp on purpose: a changed layer rebuilds every layer
 # after it, and the in-app CLI update (ADR-058) bumps omp — with Node after
 # omp, every omp bump downloaded Node again and failed when nodejs.org was down.
 # Override at build: --build-arg NODE_VERSION=<ver> --build-arg NODE_SHA256=<sha>
+# (the generic NODE_SHA256 applies to the architecture being built).
 # tests/test_image_has_node.py guards the pin and, with MC_OMP_IMAGE set, the
 # built image.
 ARG NODE_VERSION=24.22.1
-ARG NODE_SHA256=33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3
-RUN curl -fsSL \
-        "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-arm64.tar.gz" \
+ARG NODE_SHA256_ARM64=33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3
+ARG NODE_SHA256_AMD64=eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c
+ARG NODE_SHA256=
+RUN ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in \
+         arm64) NODE_ASSET="node-v${NODE_VERSION}-linux-arm64" NODE_SHA="${NODE_SHA256_ARM64}" ;; \
+         amd64) NODE_ASSET="node-v${NODE_VERSION}-linux-x64" NODE_SHA="${NODE_SHA256_AMD64}" ;; \
+         *) echo "mc-omp-agent: unsupported architecture '$ARCH' (supported: arm64, amd64)" >&2 && exit 1 ;; \
+       esac \
+    && NODE_SHA="${NODE_SHA256:-$NODE_SHA}" \
+    && curl -fsSL \
+        "https://nodejs.org/dist/v${NODE_VERSION}/${NODE_ASSET}.tar.gz" \
         -o /tmp/node.tar.gz \
-    && echo "${NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - \
+    && echo "${NODE_SHA}  /tmp/node.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/node.tar.gz -C /usr/local --strip-components=1 --no-same-owner \
-        "node-v${NODE_VERSION}-linux-arm64/bin" "node-v${NODE_VERSION}-linux-arm64/lib" \
+        "${NODE_ASSET}/bin" "${NODE_ASSET}/lib" \
     && mkdir -p /usr/local/share/doc/nodejs \
     && tar -xzf /tmp/node.tar.gz -C /usr/local/share/doc/nodejs --strip-components=1 --no-same-owner \
-        "node-v${NODE_VERSION}-linux-arm64/LICENSE" \
+        "${NODE_ASSET}/LICENSE" \
     && rm /tmp/node.tar.gz \
     && node --version \
     && npm --version \
@@ -133,19 +144,31 @@ ENV NPM_CONFIG_UPDATE_NOTIFIER=false \
 # --- omp install (verified GitHub release binary; pin + sha256 overridable) ---
 # The canonical pin lives in docker/cli-versions.json; scripts/build-agent-images.sh
 # passes it as build args. These defaults mirror that pin so a bare `docker build`
-# installs the same binary. sha256 = the GitHub release asset digest of
-# omp-linux-arm64. Override at build:
+# installs the same binary. sha256 = the arm64 release asset digest
+# (omp-linux-arm64), sha256_amd64 = the amd64 release asset digest (omp-linux-x64).
+# The build architecture selects the asset and its digest. Override at build:
 #   --build-arg OMP_VERSION=<ver> --build-arg OMP_SHA256=<sha>
+# (the generic OMP_SHA256 applies to the architecture being built).
 # A new version can put its question about a plan differently, and an approval
 # must never pass for an ordinary question. Before the pin is raised: do what
 # test_these_are_the_words_of_the_omp_that_is_pinned says
 # (tests/test_acp_chat_plan_approval.py), it is red until then.
 ARG OMP_VERSION=18.14.2
-ARG OMP_SHA256=afbdf04be3ddbe34a07e91c913ddb6d335a3a0210f520ac5a197a245888ad63e
-RUN curl -fsSL \
-        "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/omp-linux-arm64" \
+ARG OMP_SHA256_ARM64=afbdf04be3ddbe34a07e91c913ddb6d335a3a0210f520ac5a197a245888ad63e
+ARG OMP_SHA256_AMD64=cde0bc4ac8ec333c4880039a5242ff33dbfc6544747d67aeb99bb077874aeec1
+ARG OMP_SHA256=
+RUN ARCH="$(dpkg --print-architecture)" \
+    && case "$ARCH" in \
+         arm64) OMP_ASSET="omp-linux-arm64" OMP_SHA="${OMP_SHA256_ARM64}" ;; \
+         amd64) OMP_ASSET="omp-linux-x64" OMP_SHA="${OMP_SHA256_AMD64}" ;; \
+         *) echo "mc-omp-agent: unsupported architecture '$ARCH' (supported: arm64, amd64)" >&2 && exit 1 ;; \
+       esac \
+    && OMP_SHA="${OMP_SHA256:-$OMP_SHA}" \
+    && case "${OMP_SHA}" in "") echo "mc-omp-agent: missing OMP checksum for architecture ${ARCH}" >&2 && exit 1 ;; esac \
+    && curl -fsSL \
+        "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/${OMP_ASSET}" \
         -o /usr/local/bin/omp \
-    && echo "${OMP_SHA256}  /usr/local/bin/omp" | sha256sum -c - \
+    && echo "${OMP_SHA}  /usr/local/bin/omp" | sha256sum -c - \
     && chmod +x /usr/local/bin/omp \
     && /usr/local/bin/omp --version
 LABEL mc.cli.name="omp" mc.cli.version="${OMP_VERSION}"

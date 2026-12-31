@@ -41,7 +41,7 @@ credentials and can run side by side.
 
 The Claude Code agent image is published with every release (amd64 and
 arm64) and is pulled automatically. The local omp agent image is built on
-your machine (arm64 only for now):
+your machine (amd64 and arm64):
 
 ```bash
 ./scripts/build-agent-images.sh omp      # for the local omp agent (one-time, ~6 min on a Pi 4)

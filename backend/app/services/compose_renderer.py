@@ -155,9 +155,9 @@ CLAUDE_IMAGE = _agent_image("mc-claude-agent")
 OPENCLAUDE_IMAGE = _agent_image("mc-agent-base")
 # ADR-045: third harness image — omp headless driver (bridge.py --serve) instead
 # of an interactive openclaude pane. Selected by runtime_type == "omp".
-# omp/kimi stay BARE local names on purpose: their binaries are pinned
-# arm64-only, the images will never be published to a registry, and a
-# prefixed name would send `docker compose` on a pull that can only fail
+# omp/kimi stay BARE local names on purpose: they are built locally, the
+# images will never be published to a registry, and a prefixed name would
+# send `docker compose` on a pull that can only fail
 # (adversarial-review finding, 2026-08-06).
 OMP_IMAGE = "mc-omp-agent:latest"
 # Fourth harness image — Kimi Code CLI (tmux+poll.sh like claude, own binary).

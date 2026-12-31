@@ -85,7 +85,7 @@ def test_legacy_bare_anchor_forces_it_for_openclaude_too():
 
 
 def test_local_only_images_stay_inherited():
-    """omp/kimi are arm64-pinned and never carry a prefix — anchor and
+    """omp/kimi are local-only and never carry a prefix — anchor and
     resolved value are the same, the line would be just noise."""
     out = _insert_new_agent_blocks(
         _LEGACY_FILE, [("gamma", OMP_IMAGE)], vault_writers=set()

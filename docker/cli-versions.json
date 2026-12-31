@@ -7,7 +7,8 @@
   },
   "omp": {
     "version": "18.14.2",
-    "sha256": "afbdf04be3ddbe34a07e91c913ddb6d335a3a0210f520ac5a197a245888ad63e"
+    "sha256": "afbdf04be3ddbe34a07e91c913ddb6d335a3a0210f520ac5a197a245888ad63e",
+    "sha256_amd64": "cde0bc4ac8ec333c4880039a5242ff33dbfc6544747d67aeb99bb077874aeec1"
   },
   "kimi": {
     "version": "0.29.1",
