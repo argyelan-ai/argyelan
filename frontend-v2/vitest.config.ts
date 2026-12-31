@@ -2,6 +2,7 @@ import { defineConfig, configDefaults } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import os from "os";
 import path from "path";
+import { testLimits } from "./vitest.limits";
 
 // Test files that must run in a plain `forks` worker instead of a VM context.
 // In the VM pool the test's global object IS jsdom's window, so jsdom's real
@@ -30,8 +31,7 @@ const EXCLUDE = [...configDefaults.exclude, "playwright/**"];
 // always a different file). Replacing a worker at 40 % of RAM / workers keeps
 // the sum of all workers around half of RAM; the price is one process respawn
 // (~3 s) per ~40 files.
-const WORKERS = os.availableParallelism();
-const WORKER_HEAP_LIMIT_BYTES = Math.floor((os.totalmem() * 0.4) / WORKERS);
+const { workers, heapLimit } = testLimits(os.totalmem(), process.constrainedMemory(), os.availableParallelism());
 
 export default defineConfig({
   plugins: [react()],
@@ -43,10 +43,11 @@ export default defineConfig({
     // Above `asyncUtilTimeout` in test-setup.ts: a wait that fails says itself
     // what it did not see, before the test runs out of time.
     testTimeout: 20_000,
-    // One worker per CPU. Vitest's default is CPUs − 1, i.e. 3 of the 4
+    // One worker per CPU, as far as the memory goes (vitest.limits.ts).
+    // Vitest's default is CPUs − 1, i.e. 3 of the 4
     // vCPUs on a GitHub runner; the main process only hands out files.
-    maxWorkers: "100%",
-    vmMemoryLimit: WORKER_HEAP_LIMIT_BYTES,
+    maxWorkers: workers,
+    vmMemoryLimit: heapLimit,
     projects: [
       {
         extends: true,
