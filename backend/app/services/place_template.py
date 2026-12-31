@@ -105,10 +105,9 @@ def cpus_text(cpus: Decimal | None = None) -> str:
 
 
 def cpus_nanos(cpus: Decimal | None = None) -> int:
-    """Docker's NanoCpus for the ``--cpus`` text: the CLI reads it as float64
-    and truncates to nanoseconds (the same arithmetic as Python's float)."""
+    """Docker's NanoCpus for the ``--cpus`` text: exact decimal cores in ns."""
     text = cpus_text(cpus)
-    return 0 if not text else int(float(text) * 1_000_000_000)
+    return 0 if not text else int(Decimal(text) * 1_000_000_000)
 
 
 def memory_text(mb: int | None = None) -> str:

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -55,8 +56,8 @@ def _doc_from_run(args: list[str], image_ids: dict[str, str]) -> dict:
         elif arg == "--cpu-shares":
             host["CpuShares"] = int(next(it))
         elif arg == "--cpus":
-            # As Docker's CLI: decimal cores through float64, truncated to ns.
-            host["NanoCpus"] = int(float(next(it)) * 1_000_000_000)
+            # Docker calculates the decimal cores exactly (measured, 29.8).
+            host["NanoCpus"] = int(Decimal(next(it)) * 1_000_000_000)
         elif arg == "--restart":
             host["RestartPolicy"] = {"Name": next(it)}
         elif arg == "--entrypoint":

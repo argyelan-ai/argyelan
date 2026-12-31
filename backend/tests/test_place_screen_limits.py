@@ -210,13 +210,22 @@ def test_no_cpus_setting_leaves_the_start_command_and_inspect_as_today(monkeypat
     assert check_place_inspect(doc, t, IMAGE_ID) == []
 
 
-@pytest.mark.parametrize("text,nanos", [("0.7", 700_000_000), ("1.1", 1_100_000_000),
-                                        ("2.01", 2_009_999_999)])
-def test_a_new_place_uses_the_configured_cpus_and_checks_its_nanocpus(monkeypatch, text, nanos):
+# Measured on Docker 29.8 (create, then inspect NanoCpus).
+@pytest.mark.parametrize("text,nanos", [
+    ("2.01", 2_010_000_000),
+    ("1.1", 1_100_000_000),
+    ("0.7", 700_000_000),
+    ("2.33", 2_330_000_000),
+    ("1.13", 1_130_000_000),
+    (".5", 500_000_000),
+    ("4", 4_000_000_000),
+])
+def test_docker_measured_cpus_map_to_exact_nanocpus(monkeypatch, text, nanos):
     monkeypatch.setattr(settings, "chat_place_cpus", Decimal(text))
     t = _template()
     run = t.run_args()
-    assert run[run.index("--cpus") + 1] == text
+    assert run[run.index("--cpus") + 1] == format(Decimal(text).normalize(), "f")
+    assert t.cpus_nanos == nanos
     doc = _made(t)
     assert doc["HostConfig"]["NanoCpus"] == nanos
     assert check_place_inspect(doc, t, IMAGE_ID) == []
