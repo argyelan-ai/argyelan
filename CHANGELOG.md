@@ -11,6 +11,13 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   It never leaves for an own address now. If that address was a service that
   wanted this very key, voice notes are no longer transcribed there; set
   `STT_PROVIDER=cloud` for OpenAI itself.
+- Fix: Jarvis Telegram voice notes now use the shared speech-to-text chain
+  (`STT_PROVIDER` / `STT_BASE_URL` / `STT_MODEL`). With `STT_PROVIDER=local`
+  no recording goes to the cloud and no OpenAI key is sent; an unknown provider
+  turns voice notes off. Before, this channel called the OpenAI endpoint with
+  the OpenAI key directly and ignored those settings.
+  If `STT_BASE_URL` is set and `STT_PROVIDER` is empty, these voice notes now go
+  to that address instead of OpenAI; `STT_PROVIDER=cloud` keeps OpenAI.
 - Insights' server answer (`GET /api/v1/intelligence/overview`) takes an
   optional `from`/`to` calendar pair in the asked zone: sources, models,
   services and paid money then speak of those days, `period` names them (null

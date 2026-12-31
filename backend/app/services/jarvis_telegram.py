@@ -37,7 +37,7 @@ MAX_HISTORY_MESSAGES = 20
 # instead of endangering the backend start.
 try:
     from jarvis_core import mc_client
-    from jarvis_core.brain import JarvisBrain, transcribe_audio
+    from jarvis_core.brain import JarvisBrain
     from jarvis_core.channels import TELEGRAM
     from jarvis_core.persona import build_instructions
 
@@ -163,21 +163,22 @@ class JarvisTelegramHandler:
     # ── Voice → text ─────────────────────────────────────────────────────
 
     async def _transcribe_voice(self, voice: dict) -> str | None:
-        """Downloads the Telegram voice note (ogg/opus) + transcribes via OpenAI."""
+        """Downloads the Telegram voice note (ogg/opus) + uses the shared STT chain."""
         file_id = voice.get("file_id")
         if not file_id:
+            return None
+        from app.services.voice_transcription import get_voice_transcriber
+
+        transcriber = await get_voice_transcriber()
+        if transcriber is None:
+            logger.info("Jarvis voice: no speech-to-text configured")
             return None
         audio = await self.bot.get_file_bytes(file_id)
         if not audio:
             logger.warning("Jarvis voice: file download failed for %s", file_id)
             return None
         try:
-            return await transcribe_audio(
-                audio,
-                filename="voice.ogg",
-                api_key=await _api_key(),
-                model=settings.jarvis_stt_model,
-            )
+            return await transcriber(audio, filename="voice.ogg")
         except Exception as e:  # noqa: BLE001
             logger.warning("Jarvis voice transcription failed: %s", e)
             return None
