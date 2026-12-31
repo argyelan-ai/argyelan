@@ -197,6 +197,17 @@ def test_the_order_and_the_daemons_code(start):
         assert line in env
 
 
+def test_the_pictures_folder_leads_into_the_sessions_at_every_start(start):
+    place = start()
+    agent = place.tmp / "home/.omp/profiles/mc-agent/agent"
+    for _ in range(2):  # a computer is started again and again
+        assert place.run()[0] == 7
+        assert os.readlink(agent / "blobs") == "sessions/.blobs"
+        assert (agent / "blobs").is_dir() and not (agent / "blobs" / "blobs").exists()
+        (agent / "blobs" / "kept").write_text("x")
+    assert (agent / "sessions/.blobs/kept").read_text() == "x"
+
+
 def test_a_secret_or_a_gap_in_the_environment_stops_it_first(start):
     for name in ("INTERNAL_BOOTSTRAP_SECRET", "GH_TOKEN", "MC_TOKEN", "MC_TOKEN_SOMEBODY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         place = start()

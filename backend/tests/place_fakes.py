@@ -19,6 +19,7 @@ from app.services import docker_gateway, places
 from app.services.place_guard_client import PlaceGuardError
 from tests.conftest import test_engine
 
+LINKED = "linked"
 IMAGE = "place-image:test"
 IMAGE_ID = "sha256:" + "a" * 64
 MODEL_ID = "model-for-places"
@@ -98,6 +99,10 @@ class FakeDocker:
         self.keepers: list[tuple[str, list[str]]] = []  # (container, exec options) per keeper start
         self.no_screen_user: set[str] = set()  # containers of an image from before the screen
         self.layer = 10**8
+        #: omp's pictures folder per container: missing (never made), its files,
+        #: or LINKED (a computer that keeps them in the omp folder)
+        self.pictures: dict[str, dict | str] = {}
+        self.cp_fails = False
 
     def status(self, name: str) -> str | None:
         doc = self.containers.get(name)
@@ -148,13 +153,38 @@ class FakeDocker:
         if verb == "unpause":
             return self._set(args[-1], "running")
         if verb == "rm":
+            self.pictures.pop(args[-1], None)  # its own layer goes with it
             if self.containers.pop(args[-1], None) is None:
                 return places.Ran(1, "", f"Error: No such container: {args[-1]}")
             return places.Ran(0, args[-1])
+        if verb == "cp":
+            return self._cp(args[1], Path(args[2]))
         if verb == "ps":
             return places.Ran(0, "".join(f"{n}\t{d['State']['Status']}\n" for n, d in self.containers.items()))
         raise AssertionError(f"unexpected docker call {args}")
 
+
+    def _cp(self, source: str, dest: Path) -> places.Ran:
+        """``docker cp <name>:<folder> <dest>`` as measured (29.x): a link is
+        copied as a link; what was never made is "Could not find the file"."""
+        name, _, path = source.partition(":")
+        if name not in self.containers:
+            return places.Ran(1, "", f"Error response from daemon: No such container: {name}")
+        if self.cp_fails:
+            return places.Ran(1, "", "Error response from daemon: no space left on device")
+        files = self.pictures.get(name)
+        if files is None:
+            return places.Ran(1, "", f"Error response from daemon: Could not find the file {path} in container {name}")
+        if files == LINKED:
+            dest.symlink_to("sessions/.blobs")
+            return places.Ran(0, "")
+        dest.mkdir()
+        for leaf, content in files.items():
+            if isinstance(content, Path):
+                (dest / leaf).symlink_to(content)
+            else:
+                (dest / leaf).write_bytes(content)
+        return places.Ran(0, "")
 
     def _exec(self, args: list[str]) -> places.Ran:
         name = next(a for a in args[1:] if a.startswith(("mc-place-", "argt-")))

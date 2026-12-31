@@ -247,6 +247,23 @@ the host or 10 GB in Docker; a card above 5 GB per place **[A]**. After 30
 days unused a place's folders go (never unsaved git work, never Files without
 the operator's yes) — **live before the first place is 30 days old.**
 
+(Added 2027-01-01.) **The pictures of a chat are part of its sessions.** omp
+keeps what its model saw in `agent/blobs`, beside the mounted sessions folder,
+so a renewed computer had lost them; omp then leaves each missing picture out
+of the next request and tells nobody (measured, omp 18.14.2; the reference
+stays in the session, so a file put back counts again). The entrypoint links
+`agent/blobs` to `sessions/.blobs`: inside the mount that was there already,
+so the outside check and an older MC see no difference, and no folder, mount
+or setting is new. A computer made before has the pictures in its own layer:
+before MC removes a computer to make it new, it copies them into
+`<id>/omp/.blobs` (`docker cp`, also from a stopped or paused one, first into
+a folder no computer mounts; only omp's file names, no link followed). If the
+copy fails the computer is not removed: a start says it failed, a renewal
+says no and changes nothing. They count as host disk, no longer towards the
+computer's own 5 GB, and go with the chat's omp folder. Both halves are
+needed: the backend and the omp image. Pictures lost before are not coming
+back.
+
 ### 7a. Showing what the agent made [T]
 
 (Added 2026-12-27.) A turn that wrote a showable file below `/workspace/files`

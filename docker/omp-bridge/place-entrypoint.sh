@@ -147,6 +147,14 @@ for setting in "startup.setupWizard false" "setupVersion 1" "skills.enableClaude
     omp config set $setting >/dev/null 2>&1 || echo "[place] WARN: omp config set $setting failed"
 done
 
+# The pictures of the chat (ADR-121 §7): omp keeps them in agent/blobs, which
+# is this computer's own layer. The link puts them into the mounted sessions
+# folder, so they outlive the computer. MC fills the same folder from an older
+# computer before it removes it.
+AGENT_DIR="$OMP_HOME/profiles/$OMP_PROFILE/agent"
+mkdir -p "$AGENT_DIR/sessions/.blobs"
+[ -L "$AGENT_DIR/blobs" ] || ln -sT sessions/.blobs "$AGENT_DIR/blobs"
+
 # ── 5. The chat daemon, watched together with the forwarder ─────────────────
 python3 "$BRIDGE_DIR/acp_chat.py" --serve &
 DAEMON_PID=$!
