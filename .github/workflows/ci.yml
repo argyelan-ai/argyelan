@@ -545,6 +545,31 @@ jobs:
             -v "$PWD/docker/playwright-mcp:/t:ro" \
             mc-playwright-mcp-test --test --test-timeout=20000 /t/test/router.test.mjs
 
+      # The omp agent image (ADR-045) is built for the runner's amd64 here.
+      # scripts/build-agent-images.sh materializes the mc CLI and guards into
+      # the context before building; the smoke runs as the agent user with no
+      # network, proving omp, Node and headless Chromium start on amd64.
+      - name: Build omp agent image
+        env:
+          BUILD_MIN_FREE_GB: "5"
+        run: |
+          . ./docker/shared/disk-preflight.sh
+          mc_disk_preflight
+          ./scripts/build-agent-images.sh omp
+
+      - name: Smoke omp agent image
+        run: |
+          docker run --rm --network none --user agent --group-add 990 \
+            --entrypoint bash mc-omp-agent:latest -c '
+              set -euo pipefail
+              test "$(id -un)" = agent
+              omp --version
+              node --version
+              chromium --version
+              timeout 20 chromium --headless=new --no-sandbox --disable-gpu \
+                --disable-dev-shm-usage --dump-dom about:blank >/dev/null
+            '
+
       # The agent images are node:alpine — BusyBox grep on musl, NOT GNU/BSD.
       # The fixtures in test_context_detect.sh catch most regressions on any
       # grep; this step exists for the NARROW class of divergences that only

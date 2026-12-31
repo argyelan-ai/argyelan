@@ -782,7 +782,8 @@ def list_sessions() -> list[dict]:
 # Builds the mc-claude-agent / mc-agent-base / mc-omp-agent images via
 # scripts/build-agent-images.sh in a background thread. The version is set as
 # an env override (task-1 contract: OPENCLAUDE_VERSION / CLAUDE_VERSION /
-# OMP_VERSION / OMP_SHA256 win over docker/cli-versions.json).
+# OMP_VERSION / OMP_SHA256_ARM64 / OMP_SHA256_AMD64 win over
+# docker/cli-versions.json).
 BUILD_LOG_FILE = HOME / ".mc" / "logs" / "agent-image-build.log"
 BUILD_SCRIPT = Path(__file__).parent / "build-agent-images.sh"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -914,7 +915,12 @@ def _build_log_tail(n=80) -> str:
     return "\n".join(lines[-n:])
 
 
-def _run_agent_image_build(tool: str, version: str, sha256: Optional[str]):
+def _run_agent_image_build(
+    tool: str,
+    version: str,
+    sha256: Optional[str],
+    sha256_amd64: Optional[str] = None,
+):
     """Runs in a background thread — executes build-agent-images.sh, writes the log."""
     env = os.environ.copy()
     # launchd starts the bridge with a minimal PATH (no /usr/local/bin) —
@@ -930,7 +936,9 @@ def _run_agent_image_build(tool: str, version: str, sha256: Optional[str]):
     elif tool == "omp":
         env["OMP_VERSION"] = version
         if sha256:
-            env["OMP_SHA256"] = sha256
+            env["OMP_SHA256_ARM64"] = sha256
+        if sha256_amd64:
+            env["OMP_SHA256_AMD64"] = sha256_amd64
 
     harness_arg = _HARNESS_ARG[tool]
     log(f"Agent image build started: tool={tool} version={version}")
@@ -960,7 +968,12 @@ def _run_agent_image_build(tool: str, version: str, sha256: Optional[str]):
     log(f"Agent image build finished: tool={tool} returncode={returncode}")
 
 
-def _start_agent_image_build(tool: str, version: str, sha256: Optional[str]) -> Optional[str]:
+def _start_agent_image_build(
+    tool: str,
+    version: str,
+    sha256: Optional[str],
+    sha256_amd64: Optional[str] = None,
+) -> Optional[str]:
     """Start the build thread. Returns an error message if a build is already running."""
     with _build_lock:
         thread = _build_state.get("thread")
@@ -972,7 +985,9 @@ def _start_agent_image_build(tool: str, version: str, sha256: Optional[str]) -> 
         _build_state["tool"] = tool
         _build_state["returncode"] = None
         new_thread = threading.Thread(
-            target=_run_agent_image_build, args=(tool, version, sha256), daemon=True,
+            target=_run_agent_image_build,
+            args=(tool, version, sha256, sha256_amd64),
+            daemon=True,
         )
         _build_state["thread"] = new_thread
         new_thread.start()
@@ -980,30 +995,42 @@ def _start_agent_image_build(tool: str, version: str, sha256: Optional[str]) -> 
 
 
 def _fetch_omp_sha256(version: str) -> dict:
-    """Download the omp release binary temporarily, compute sha256, delete it again (TOFU)."""
+    """Download the omp release binaries for arm64 and amd64 temporarily,
+    compute their sha256, delete them again (TOFU)."""
     import hashlib
     import tempfile
     import urllib.request
     import urllib.error
 
-    url = f"https://github.com/can1357/oh-my-pi/releases/download/v{version}/omp-linux-arm64"
-    fd, tmp_path = tempfile.mkstemp(prefix="omp-sha256-")
-    os.close(fd)
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "mission-control-cli-bridge"})
-        with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
-            shutil.copyfileobj(resp, out)
-        h = hashlib.sha256()
-        with open(tmp_path, "rb") as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                h.update(chunk)
-        return {"ok": True, "sha256": h.hexdigest()}
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
-        log(f"ERROR omp-sha256 download failed (version={version}): {e}")
-        return {"ok": False, "error": str(e)}
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+    result: dict = {"ok": True}
+    for asset, key in (
+        ("omp-linux-arm64", "sha256"),
+        ("omp-linux-x64", "sha256_amd64"),
+    ):
+        url = (
+            "https://github.com/can1357/oh-my-pi/releases/download/"
+            f"v{version}/{asset}"
+        )
+        fd, tmp_path = tempfile.mkstemp(prefix="omp-sha256-")
+        os.close(fd)
+        try:
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "mission-control-cli-bridge"}
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
+                shutil.copyfileobj(resp, out)
+            h = hashlib.sha256()
+            with open(tmp_path, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            result[key] = h.hexdigest()
+        except (urllib.error.URLError, OSError, TimeoutError) as e:
+            log(f"ERROR omp-sha256 download failed (version={version}, asset={asset}): {e}")
+            return {"ok": False, "error": str(e)}
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+    return result
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1330,16 +1357,21 @@ class Handler(BaseHTTPRequestHandler):
             tool = body.get("tool", "")
             version = body.get("version", "")
             sha256 = body.get("sha256")
+            sha256_amd64 = body.get("sha256_amd64")
             if tool not in _HARNESS_ARG:
                 self._json({"error": f"unbekanntes tool: {tool}"}, status=400)
                 return
             if not version or not _VERSION_RE.match(version):
                 self._json({"error": "version required (charset [0-9A-Za-z._-], max 64)"}, status=400)
                 return
-            if sha256 is not None and not _VERSION_RE.match(str(sha256)):
-                self._json({"error": "sha256 has an invalid format"}, status=400)
+            for name, value in (("sha256", sha256), ("sha256_amd64", sha256_amd64)):
+                if value is not None and not _VERSION_RE.match(str(value)):
+                    self._json({"error": f"{name} has an invalid format"}, status=400)
+                    return
+            if tool == "omp" and not (sha256 and sha256_amd64):
+                self._json({"error": "omp build requires sha256 and sha256_amd64"}, status=400)
                 return
-            error = _start_agent_image_build(tool, version, sha256)
+            error = _start_agent_image_build(tool, version, sha256, sha256_amd64)
             if error:
                 self._json({"error": error}, status=409)
                 return
@@ -1373,7 +1405,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             result = _fetch_omp_sha256(version)
             if result["ok"]:
-                self._json({"sha256": result["sha256"]})
+                self._json({
+                    "sha256": result["sha256"],
+                    "sha256_amd64": result["sha256_amd64"],
+                })
             else:
                 self._json({"error": result["error"]}, status=502)
 

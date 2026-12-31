@@ -24,9 +24,9 @@ Two layers:
   ``MC_OMP_IMAGE=mc-omp-agent:latest``): a throwaway container without
   network runs ``node -e``, ``node --check`` (a valid file passes WITHOUT
   running, a broken one fails), ``npx`` as the image's own user — also
-  under a PTY, the way omp's bash tool runs it in the native TUI. CI does
-  not build this image — omp is pinned arm64-only (release.yml) — so these
-  skip there.
+  under a PTY, the way omp's bash tool runs it in the native TUI. CI builds
+  this image and runs its own smoke; these deeper checks still skip unless
+  ``MC_OMP_IMAGE`` is set.
 
 Why real Node and not the Bun inside omp (``BUN_BE_BUN=1 omp`` is Bun
 1.4.3): Bun's ``--check`` RUNS the file instead of only parsing it, and the
@@ -36,6 +36,7 @@ pin both differences.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -47,10 +48,26 @@ import pytest
 
 HERE = Path(__file__).resolve().parent
 DOCKERFILE = HERE.parent / "Dockerfile"
+MANIFEST = DOCKERFILE.parents[2] / "docker" / "cli-versions.json"
 
-NODE_URL = ("https://nodejs.org/dist/v${NODE_VERSION}/"
-            "node-v${NODE_VERSION}-linux-arm64.tar.gz")
-NODE_DIR = "node-v${NODE_VERSION}-linux-arm64"
+NODE_URL_FRAGMENT = "https://nodejs.org/dist/v${NODE_VERSION}/"
+NODE_FILES = {
+    "arm64": "node-v${NODE_VERSION}-linux-arm64",
+    "amd64": "node-v${NODE_VERSION}-linux-x64",
+}
+NODE_SHA_ARGS = {
+    "arm64": "NODE_SHA256_ARM64",
+    "amd64": "NODE_SHA256_AMD64",
+}
+OMP_URL_FRAGMENT = "https://github.com/can1357/oh-my-pi/releases/download/v${OMP_VERSION}/"
+OMP_FILES = {
+    "arm64": "omp-linux-arm64",
+    "amd64": "omp-linux-x64",
+}
+OMP_SHA_ARGS = {
+    "arm64": "OMP_SHA256_ARM64",
+    "amd64": "OMP_SHA256_AMD64",
+}
 
 
 def instructions() -> list[str]:
@@ -97,9 +114,9 @@ def env_of(ins: list[str]) -> dict[str, str]:
 
 def arg(name: str) -> str:
     for ins in instructions():
-        m = re.fullmatch(rf"ARG\s+{name}=(\S+)", ins)
+        m = re.fullmatch(rf"ARG\s+{name}=(.*)", ins)
         if m:
-            return m.group(1)
+            return m.group(1).strip()
     raise AssertionError(f"no `ARG {name}=<default>` in the Dockerfile")
 
 
@@ -113,11 +130,20 @@ def position_of(pattern: str) -> int:
 def node_install() -> tuple[int, str]:
     """(position, text) of the RUN that downloads Node."""
     for i, ins in enumerate(instructions()):
-        if ins.startswith("RUN ") and NODE_URL in ins:
+        if ins.startswith("RUN ") and NODE_URL_FRAGMENT in ins:
             return i, ins
     raise AssertionError(
-        f"no RUN downloads the official Node tarball {NODE_URL} — the image "
-        "has no node, and an agent cannot check its own JS")
+        f"no RUN downloads the official Node tarball {NODE_URL_FRAGMENT} — "
+        "the image has no node, and an agent cannot check its own JS")
+
+
+def omp_install() -> tuple[int, str]:
+    """(position, text) of the RUN that downloads omp."""
+    for i, ins in enumerate(instructions()):
+        if ins.startswith("RUN ") and OMP_URL_FRAGMENT in ins:
+            return i, ins
+    raise AssertionError(
+        f"no RUN downloads the omp release asset {OMP_URL_FRAGMENT}")
 
 
 def steps(run: str) -> list[str]:
@@ -136,24 +162,71 @@ def test_node_is_pinned_to_an_lts_release_and_its_checksum():
     # Node's LTS lines are the even majors (22, 24, 26 …).
     assert int(m.group(1)) % 2 == 0, f"Node {version} is not an LTS line"
     assert int(m.group(1)) >= 22, f"Node {version} is past end of life"
-    assert re.fullmatch(r"[0-9a-f]{64}", arg("NODE_SHA256")), (
-        "NODE_SHA256 must be the sha256 of the tarball (64 hex characters)")
+    for name in NODE_SHA_ARGS.values():
+        assert re.fullmatch(r"[0-9a-f]{64}", arg(name)), (
+            f"{name} must be the sha256 of the tarball (64 hex characters)")
+    assert arg(NODE_SHA_ARGS["arm64"]) != arg(NODE_SHA_ARGS["amd64"]), (
+        "arm64 and amd64 Node tarballs cannot share one checksum")
+    assert arg("NODE_SHA256") == "", (
+        "NODE_SHA256 is the generic override and must default empty")
+
+
+def _assert_arch_select(run: str, prefix: str, files: dict, sha_args: dict):
+    """The RUN picks the asset and checksum by dpkg's architecture and stops
+    on anything else instead of installing a binary for the wrong CPU."""
+    assert "dpkg --print-architecture" in run, (
+        f"{prefix} does not read dpkg --print-architecture")
+    for arch in ("arm64", "amd64"):
+        assert files[arch] in run, f"{prefix} does not name {files[arch]}"
+        pattern = (
+            rf'{arch}\)\s+{prefix}_ASSET="{re.escape(files[arch])}"\s+'
+            rf'{prefix}_SHA="\$\{{{re.escape(sha_args[arch])}\}}"'
+        )
+        assert re.search(pattern, run), (
+            f"{prefix} does not map {arch} to {files[arch]} / {sha_args[arch]}")
+    assert re.search(
+        r'\*\)\s+echo\s+"[^"]*unsupported architecture[^"]*"\s+>&2\s+&&\s+exit 1\s+;;',
+        run,
+    ), f"{prefix} does not refuse an unknown architecture"
+    assert f'{prefix}_SHA="${{{prefix}_SHA256:-${prefix}_SHA}}"' in run, (
+        f"{prefix}_SHA256 override is not applied to the architecture being built")
 
 
 def test_the_tarball_is_verified_before_it_is_unpacked():
     _, run = node_install()
-    chain = steps(run)
-    download = re.search(rf"curl -fsSL \"{re.escape(NODE_URL)}\" -o (\S+)", chain[0])
-    assert download, f"the first step is not the Node download: {chain[0]!r}"
-    tarball = download.group(1)
-    check = [i for i, s in enumerate(chain) if re.fullmatch(
-        rf"echo \"\$\{{NODE_SHA256\}}  {re.escape(tarball)}\" \| sha256sum -c -", s)]
-    unpack = [i for i, s in enumerate(chain)
-              if re.match(rf"tar\s+-\w*x\w*\s+{re.escape(tarball)}\b", s)]
-    assert check, f"{tarball} is not checked against NODE_SHA256 on its own step"
+    _assert_arch_select(run, "NODE", NODE_FILES, NODE_SHA_ARGS)
+    download = re.search(
+        r'curl -fsSL "https://nodejs\.org/dist/v\$\{NODE_VERSION\}/\$\{NODE_ASSET\}\.tar\.gz" '
+        r"-o /tmp/node\.tar\.gz",
+        run,
+    )
+    assert download, "the Node RUN does not download ${NODE_ASSET}.tar.gz"
+    check = re.search(
+        r'echo "\$\{NODE_SHA\}  /tmp/node\.tar\.gz" \| sha256sum -c -', run
+    )
+    assert check, "the Node tarball is not checked against ${NODE_SHA} on its own step"
+    unpack = re.search(r"tar -xzf /tmp/node\.tar\.gz -C /usr/local\b", run)
     assert unpack, "the Node tarball is never unpacked"
-    assert check[0] < min(unpack), (
+    assert check.start() < unpack.start(), (
         "the tarball is unpacked before its checksum is checked")
+
+
+def test_omp_asset_is_selected_and_verified_by_architecture():
+    _, run = omp_install()
+    _assert_arch_select(run, "OMP", OMP_FILES, OMP_SHA_ARGS)
+    assert re.search(
+        r'curl -fsSL "https://github\.com/can1357/oh-my-pi/releases/download/'
+        r'v\$\{OMP_VERSION\}/\$\{OMP_ASSET\}" -o /usr/local/bin/omp',
+        run,
+    ), "the omp RUN does not download ${OMP_ASSET}"
+    check = re.search(
+        r'echo "\$\{OMP_SHA\}  /usr/local/bin/omp" \| sha256sum -c -', run
+    )
+    assert check, "omp is not checked against ${OMP_SHA} on its own step"
+    chmod = run.index("chmod +x /usr/local/bin/omp")
+    version = run.index("/usr/local/bin/omp --version")
+    assert check.start() < chmod < version, (
+        "omp is made executable or run before its checksum is checked")
 
 
 def test_no_step_of_the_node_install_can_fail_quietly():
@@ -163,7 +236,8 @@ def test_no_step_of_the_node_install_can_fail_quietly():
     whose status is the pipe's status."""
     _, run = node_install()
     assert "||" not in run, f"a step of the Node install swallows a failure: {run!r}"
-    assert ";" not in run, f"`;` ignores the status of the step before it: {run!r}"
+    assert not re.search(r"(?<!;);(?!;)", run), (
+        f"`;` ignores the status of the step before it: {run!r}")
     piped = [s for s in steps(run) if "|" in s]
     assert all(s.endswith("| sha256sum -c -") for s in piped), (
         f"a pipe hides the status of a Node install step: {piped!r}")
@@ -218,10 +292,20 @@ def test_node_license_ships_in_the_image():
     """Only bin/ and lib/ are unpacked; Node's LICENSE sits at the tarball
     root and goes to /usr/local/share/doc/nodejs/."""
     _, run = node_install()
-    assert any(re.fullmatch(
-        rf"tar\s+-\w*x\w*\s+\S+\s+-C\s+/usr/local/share/doc/nodejs\s+.*"
-        rf"\"{re.escape(NODE_DIR)}/LICENSE\"", s) for s in steps(run)), (
-        "Node's LICENSE is not unpacked to /usr/local/share/doc/nodejs/")
+    assert re.search(
+        r"tar\s+-\w*x\w*\s+\S+\s+-C\s+/usr/local/share/doc/nodejs\s+.*"
+        r'"\$\{NODE_ASSET\}/LICENSE"',
+        run,
+    ), "Node's LICENSE is not unpacked to /usr/local/share/doc/nodejs/"
+
+
+def test_default_omp_args_equal_the_manifest_for_both_architectures():
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))["omp"]
+    assert arg("OMP_VERSION") == manifest["version"]
+    assert arg("OMP_SHA256_ARM64") == manifest["sha256"]
+    assert arg("OMP_SHA256_AMD64") == manifest["sha256_amd64"]
+    assert arg("OMP_SHA256") == "", (
+        "OMP_SHA256 is the generic override and must default empty")
 
 
 def test_the_parser_reads_the_real_dockerfile():
@@ -230,7 +314,8 @@ def test_the_parser_reads_the_real_dockerfile():
     ins = instructions()
     assert ins[0].startswith("FROM debian:")
     assert "ENTRYPOINT [\"/usr/local/bin/entrypoint.sh\"]" in ins
-    assert re.fullmatch(r"[0-9a-f]{64}", arg("OMP_SHA256"))
+    for name in (*NODE_SHA_ARGS.values(), *OMP_SHA_ARGS.values()):
+        assert re.fullmatch(r"[0-9a-f]{64}", arg(name))
     assert env_of(ins).get("OMP_PROFILE") == "mc-agent"
     assert env_of(['ENV A=1 B="x y"', "ENV C hello world", "ENV A=2"]) == {
         "A": "2", "B": "x y", "C": "hello world"}

@@ -38,11 +38,13 @@ class FakeManifest:
     def read(self) -> dict:
         return {k: dict(v) for k, v in self.data.items()}
 
-    def bump(self, tool: str, version: str, sha256=None) -> dict:
+    def bump(self, tool: str, version: str, sha256=None, sha256_amd64=None) -> dict:
         old = self.data.get(tool, {})
         entry: dict = {"version": version}
         if sha256 is not None:
             entry["sha256"] = sha256
+        if sha256_amd64 is not None:
+            entry["sha256_amd64"] = sha256_amd64
         self.data[tool] = entry
         return dict(old)
 
@@ -257,9 +259,13 @@ async def test_omp_tofu_fetches_sha_before_bump(async_session, fake_redis):
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/agent-images/omp-sha256":
-            return httpx.Response(200, json={"sha256": "abc123"})
+            return httpx.Response(
+                200, json={"sha256": "abc123", "sha256_amd64": "def456"}
+            )
         if request.url.path == "/agent-images/build":
-            seen["build_sha"] = json.loads(request.content)["sha256"]
+            body = json.loads(request.content)
+            seen["build_sha"] = body["sha256"]
+            seen["build_sha_amd64"] = body["sha256_amd64"]
             return httpx.Response(200, json={"status": "started"})
         if request.url.path == "/agent-images/build/status":
             return httpx.Response(200, json={
@@ -274,12 +280,79 @@ async def test_omp_tofu_fetches_sha_before_bump(async_session, fake_redis):
     ):
         await runner.run_update("omp", session=async_session)
 
-    # sha256 flowed from the TOFU bridge call into both the build and manifest
+    # both checksums flowed from the TOFU bridge call into the build and manifest
     assert seen["build_sha"] == "abc123"
-    assert manifest.data["omp"] == {"version": "3.1.0", "sha256": "abc123"}
+    assert seen["build_sha_amd64"] == "def456"
+    assert manifest.data["omp"] == {
+        "version": "3.1.0", "sha256": "abc123", "sha256_amd64": "def456",
+    }
 
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "done"
+
+
+async def test_omp_update_writes_both_checksums_from_latest(async_session, fake_redis):
+    manifest = FakeManifest({
+        "omp": {"version": "3.0.0", "sha256": "old", "sha256_amd64": "old64"},
+    })
+    seen: dict = {}
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.path)
+        if request.url.path == "/agent-images/build":
+            body = json.loads(request.content)
+            seen["sha256"] = body["sha256"]
+            seen["sha256_amd64"] = body["sha256_amd64"]
+            return httpx.Response(200, json={"status": "started"})
+        if request.url.path == "/agent-images/build/status":
+            return httpx.Response(200, json={
+                "state": "success", "returncode": 0, "log_tail": "ok",
+            })
+        return httpx.Response(404)
+
+    async with _harness(
+        fake_redis, manifest=manifest,
+        latest={
+            "version": "3.1.0",
+            "sha256": "arm64sha",
+            "sha256_amd64": "amd64sha",
+        },
+        handler=handler,
+    ):
+        await runner.run_update("omp", session=async_session)
+
+    assert "/agent-images/omp-sha256" not in called
+    assert seen == {"sha256": "arm64sha", "sha256_amd64": "amd64sha"}
+    assert manifest.data["omp"] == {
+        "version": "3.1.0", "sha256": "arm64sha", "sha256_amd64": "amd64sha",
+    }
+
+
+async def test_omp_missing_x64_digest_fails_before_bump(async_session, fake_redis):
+    manifest = FakeManifest({
+        "omp": {"version": "3.0.0", "sha256": "old", "sha256_amd64": "old64"},
+    })
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/agent-images/omp-sha256":
+            return httpx.Response(200, json={"sha256": "arm64sha"})
+        return httpx.Response(404)
+
+    async with _harness(
+        fake_redis, manifest=manifest,
+        latest={"version": "3.1.0", "sha256": None},
+        handler=handler,
+    ) as mocks:
+        await runner.run_update("omp", session=async_session)
+
+    prog = await _read_progress(fake_redis)
+    assert prog["phase"] == "failed"
+    assert "SHA256" in prog["error"]
+    assert manifest.data["omp"] == {
+        "version": "3.0.0", "sha256": "old", "sha256_amd64": "old64",
+    }
+    mocks["mark"].assert_not_awaited()
 
 
 async def test_omp_sha_failure_fails_before_bump(async_session, fake_redis):

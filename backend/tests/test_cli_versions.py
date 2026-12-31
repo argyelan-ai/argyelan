@@ -20,6 +20,7 @@ MANIFEST = {
     "omp": {
         "version": "16.2.13",
         "sha256": "7cc62ef691d38c837141d7040c0730ed9c66da16a2d77ae5ccec025c099ea89d",
+        "sha256_amd64": "8dd73bf801f0a66b8c1bd97e98e4b70f8ec52291f11b1c55e48a4c8d0e5f8a21",
     },
 }
 
@@ -85,12 +86,59 @@ def test_bump_manifest_writes_new_version_and_returns_old_entry(manifest_repo):
 
 
 def test_bump_manifest_with_sha256(manifest_repo):
-    old_entry = cli_versions.bump_manifest("omp", "16.3.7", sha256="abc123")
+    old_entry = cli_versions.bump_manifest("claude", "2.1.210", sha256="abc123")
+
+    assert old_entry == MANIFEST["claude"]
+
+    manifest = json.loads(manifest_repo.read_text(encoding="utf-8"))
+    assert manifest["claude"] == {"version": "2.1.210", "sha256": "abc123"}
+
+
+def test_bump_manifest_omp_writes_both_architecture_checksums(manifest_repo):
+    old_entry = cli_versions.bump_manifest(
+        "omp", "16.3.7", sha256="arm64sha", sha256_amd64="amd64sha"
+    )
 
     assert old_entry == MANIFEST["omp"]
 
     manifest = json.loads(manifest_repo.read_text(encoding="utf-8"))
-    assert manifest["omp"] == {"version": "16.3.7", "sha256": "abc123"}
+    assert manifest["omp"] == {
+        "version": "16.3.7",
+        "sha256": "arm64sha",
+        "sha256_amd64": "amd64sha",
+    }
+
+
+def test_bump_manifest_omp_refuses_missing_amd64_checksum(manifest_repo):
+    before = manifest_repo.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sha256_amd64"):
+        cli_versions.bump_manifest("omp", "16.3.7", sha256="arm64sha")
+
+    assert manifest_repo.read_text(encoding="utf-8") == before
+
+
+def test_bump_manifest_omp_refuses_missing_arm64_checksum(manifest_repo):
+    before = manifest_repo.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sha256"):
+        cli_versions.bump_manifest("omp", "16.3.7", sha256_amd64="amd64sha")
+
+    assert manifest_repo.read_text(encoding="utf-8") == before
+
+
+def test_repo_manifest_pins_omp_for_arm64_and_amd64():
+    manifest_path = Path(__file__).resolve().parents[2] / "docker" / "cli-versions.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    omp = manifest["omp"]
+
+    assert omp["version"] == "18.14.2"
+    assert omp["sha256"] == (
+        "afbdf04be3ddbe34a07e91c913ddb6d335a3a0210f520ac5a197a245888ad63e"
+    )
+    assert omp["sha256_amd64"] == (
+        "cde0bc4ac8ec333c4880039a5242ff33dbfc6544747d67aeb99bb077874aeec1"
+    )
 
 
 def test_bump_manifest_new_tool_has_no_old_entry(manifest_repo):
@@ -217,6 +265,10 @@ async def test_fetch_latest_github_returns_version_and_digest(monkeypatch):
                         "name": "omp-linux-arm64",
                         "digest": "sha256:32a29b9b742ee67b9ee37411dc1c05ef3746c1a7e06ddc02d3dd4f3f2fa5015a",
                     },
+                    {
+                        "name": "omp-linux-x64",
+                        "digest": "sha256:64b6a4ef3d4b5b7a1c30a6fd1e6f3bc2a5f3d8e0f2e1c0b9a8d7e6f5a4b3c2d1",
+                    },
                 ],
             },
         )
@@ -236,6 +288,42 @@ async def test_fetch_latest_github_returns_version_and_digest(monkeypatch):
     assert result == {
         "version": "16.3.6",
         "sha256": "32a29b9b742ee67b9ee37411dc1c05ef3746c1a7e06ddc02d3dd4f3f2fa5015a",
+        "sha256_amd64": "64b6a4ef3d4b5b7a1c30a6fd1e6f3bc2a5f3d8e0f2e1c0b9a8d7e6f5a4b3c2d1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_fetch_latest_github_missing_x64_asset_returns_none_amd64_sha(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "tag_name": "v16.3.6",
+                "assets": [
+                    {
+                        "name": "omp-linux-arm64",
+                        "digest": "sha256:32a29b9b742ee67b9ee37411dc1c05ef3746c1a7e06ddc02d3dd4f3f2fa5015a",
+                    },
+                ],
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+
+    original_async_client = httpx.AsyncClient
+
+    def fake_async_client(*args, **kwargs):
+        kwargs["transport"] = transport
+        return original_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(cli_versions.httpx, "AsyncClient", fake_async_client)
+
+    result = await cli_versions.fetch_latest("omp")
+
+    assert result == {
+        "version": "16.3.6",
+        "sha256": "32a29b9b742ee67b9ee37411dc1c05ef3746c1a7e06ddc02d3dd4f3f2fa5015a",
+        "sha256_amd64": None,
     }
 
 
@@ -256,7 +344,7 @@ async def test_fetch_latest_github_no_matching_asset_returns_none_sha(monkeypatc
 
     result = await cli_versions.fetch_latest("omp")
 
-    assert result == {"version": "16.3.6", "sha256": None}
+    assert result == {"version": "16.3.6", "sha256": None, "sha256_amd64": None}
 
 
 @pytest.mark.asyncio

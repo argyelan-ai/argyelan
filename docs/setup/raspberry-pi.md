@@ -64,7 +64,7 @@ where an SSD pays off.
 
 - Host-side agents (launchd) are macOS-only; on a Pi agents run as Docker
   containers.
-- The omp and kimi agent images pin `arm64` binaries and are built locally;
-  they work on a Pi but are not published.
+- The omp agent image builds for `arm64` and `amd64`, the kimi agent image
+  pins an `arm64` binary, and both are built locally; neither is published.
 - Local LLMs are out of scope for a Pi — point agents at a runtime on another
   box (see [AI providers](ai-providers.md)).

@@ -32,9 +32,10 @@ SHARED_SIGFORWARD_SRC="$ROOT/docker/shared/sigforward.sh"
 
 # Reads docker/cli-versions.json (Single Source of Truth for pinned CLI
 # versions) and exports OPENCLAUDE_VERSION / CLAUDE_VERSION / OMP_VERSION /
-# OMP_SHA256. Env-var overrides win over the manifest, so callers can still
-# do `OMP_VERSION=16.3.0 scripts/build-agent-images.sh omp` without touching
-# the file.
+# OMP_SHA256_ARM64 / OMP_SHA256_AMD64. Env-var overrides win over the manifest,
+# so callers can still do `OMP_VERSION=16.3.0 scripts/build-agent-images.sh omp`
+# without touching the file. `OMP_SHA256` overrides the checksum for the
+# architecture being built.
 read_manifest() {
   local manifest_json
   manifest_json="$(python3 -c '
@@ -45,22 +46,33 @@ print(data["openclaude"]["version"])
 print(data["claude"]["version"])
 print(data["omp"]["version"])
 print(data["omp"]["sha256"])
+print(data["omp"]["sha256_amd64"])
 print(data.get("kimi", {}).get("version", ""))
 print(data.get("kimi", {}).get("sha256", ""))
 ' "$VERSIONS_MANIFEST")"
 
-  local manifest_openclaude manifest_claude manifest_omp manifest_omp_sha256 manifest_kimi manifest_kimi_sha256
-  { read -r manifest_openclaude; read -r manifest_claude; read -r manifest_omp; read -r manifest_omp_sha256; read -r manifest_kimi; read -r manifest_kimi_sha256; } <<<"$manifest_json"
+  local manifest_openclaude manifest_claude manifest_omp manifest_omp_sha256 manifest_omp_sha256_amd64 manifest_kimi manifest_kimi_sha256
+  { read -r manifest_openclaude; read -r manifest_claude; read -r manifest_omp; read -r manifest_omp_sha256; read -r manifest_omp_sha256_amd64; read -r manifest_kimi; read -r manifest_kimi_sha256; } <<<"$manifest_json"
 
   OPENCLAUDE_VERSION="${OPENCLAUDE_VERSION:-$manifest_openclaude}"
   CLAUDE_VERSION="${CLAUDE_VERSION:-$manifest_claude}"
   OMP_VERSION="${OMP_VERSION:-$manifest_omp}"
-  OMP_SHA256="${OMP_SHA256:-$manifest_omp_sha256}"
+  OMP_SHA256_ARM64="${OMP_SHA256_ARM64:-$manifest_omp_sha256}"
+  OMP_SHA256_AMD64="${OMP_SHA256_AMD64:-$manifest_omp_sha256_amd64}"
   KIMI_VERSION="${KIMI_VERSION:-$manifest_kimi}"
   KIMI_SHA256="${KIMI_SHA256:-$manifest_kimi_sha256}"
 }
 
 read_manifest
+
+OMP_BUILD_ARGS=(
+  --build-arg "OMP_VERSION=$OMP_VERSION"
+  --build-arg "OMP_SHA256_ARM64=$OMP_SHA256_ARM64"
+  --build-arg "OMP_SHA256_AMD64=$OMP_SHA256_AMD64"
+)
+if [ -n "${OMP_SHA256:-}" ]; then
+  OMP_BUILD_ARGS+=(--build-arg "OMP_SHA256=$OMP_SHA256")
+fi
 
 # Disk-space preflight (docker/shared/disk-preflight.sh). Sourced because
 # this script is the only way to build the agent images — and because
@@ -252,7 +264,7 @@ case "$WHICH" in
     build_image mc-agent-base:latest "$ROOT/docker/mc-agent-base" --build-arg "OPENCLAUDE_VERSION=$OPENCLAUDE_VERSION"
     ;;
   omp|mc-omp-agent)
-    build_image_omp mc-omp-agent:latest "$ROOT/docker/omp-bridge" --build-arg "OMP_VERSION=$OMP_VERSION" --build-arg "OMP_SHA256=$OMP_SHA256"
+    build_image_omp mc-omp-agent:latest "$ROOT/docker/omp-bridge" "${OMP_BUILD_ARGS[@]}"
     ;;
   kimi|mc-kimi-agent)
     build_image_kimi mc-kimi-agent:latest "$ROOT/docker/mc-kimi-agent" --build-arg "KIMI_VERSION=$KIMI_VERSION" --build-arg "KIMI_SHA256=$KIMI_SHA256"
@@ -267,7 +279,7 @@ case "$WHICH" in
   all)
     build_image mc-claude-agent:latest "$ROOT/docker/mc-claude-agent" --build-arg "CLAUDE_VERSION=$CLAUDE_VERSION"
     build_image mc-agent-base:latest "$ROOT/docker/mc-agent-base" --build-arg "OPENCLAUDE_VERSION=$OPENCLAUDE_VERSION"
-    build_image_omp mc-omp-agent:latest "$ROOT/docker/omp-bridge" --build-arg "OMP_VERSION=$OMP_VERSION" --build-arg "OMP_SHA256=$OMP_SHA256"
+    build_image_omp mc-omp-agent:latest "$ROOT/docker/omp-bridge" "${OMP_BUILD_ARGS[@]}"
     build_image_kimi mc-kimi-agent:latest "$ROOT/docker/mc-kimi-agent" --build-arg "KIMI_VERSION=$KIMI_VERSION" --build-arg "KIMI_SHA256=$KIMI_SHA256"
     ;;
 esac

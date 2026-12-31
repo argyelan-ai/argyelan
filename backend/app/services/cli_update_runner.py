@@ -62,7 +62,7 @@ _PROGRESS_TTL = 1800  # progress record expires so a hard crash can't pin "build
 
 # Build poll cadence + ceiling. Module-level so tests can shrink them.
 POLL_INTERVAL = 5
-BUILD_TIMEOUT = 900  # 15 min — an ARM image build + omp download is slow
+BUILD_TIMEOUT = 900  # 15 min — an agent image build + omp download is slow
 
 # Tool → harness (== HARNESS_IMAGES keys); identical to the tool name today
 # but kept explicit so the coupling is visible if the two ever diverge.
@@ -162,22 +162,32 @@ async def _resolve_latest(tool: str, redis) -> dict:
         if raw:
             entry = json.loads(raw).get(tool)
             if entry and entry.get("latest"):
-                return {"version": entry["latest"], "sha256": None}
+                return {
+                    "version": entry["latest"],
+                    "sha256": None,
+                    "sha256_amd64": None,
+                }
     except Exception:  # noqa: BLE001 — cache is optional
         pass
     return await fetch_latest(tool)
 
 
-async def _fetch_omp_sha256(version: str) -> str:
-    """TOFU: ask the host bridge to download the omp release asset and hash it."""
+async def _fetch_omp_sha256(version: str) -> dict:
+    """TOFU: ask the host bridge to download both omp release assets and hash
+    them. Both digests are required — a version without the amd64 digest must
+    never be written half-pinned."""
     resp = await _bridge_post("/agent-images/omp-sha256", {"version": version})
     if resp.status_code != 200:
         detail = _error_detail(resp)
         raise UpdateError(f"omp SHA256 konnte nicht ermittelt werden: {detail}")
-    sha = resp.json().get("sha256")
-    if not sha:
-        raise UpdateError("omp SHA256 konnte nicht ermittelt werden: leere Antwort")
-    return sha
+    data = resp.json()
+    arm64 = data.get("sha256")
+    amd64 = data.get("sha256_amd64")
+    if not arm64 or not amd64:
+        raise UpdateError(
+            "omp SHA256 could not be resolved: arm64 or amd64 digest missing"
+        )
+    return {"sha256": arm64, "sha256_amd64": amd64}
 
 
 def _error_detail(resp: httpx.Response) -> str:
@@ -262,10 +272,14 @@ async def _run_update(
         latest = await _resolve_latest(tool, redis)
         to_version = latest["version"]
         sha256 = latest.get("sha256")
-        # omp images are pinned by content hash (TOFU). Get the sha BEFORE
-        # bumping the manifest so a bridge failure leaves the manifest clean.
-        if tool == "omp" and not sha256:
-            sha256 = await _fetch_omp_sha256(to_version)
+        sha256_amd64 = latest.get("sha256_amd64")
+        # omp images are pinned by content hash (TOFU) on both architectures.
+        # Get both shas BEFORE bumping the manifest so a bridge failure leaves
+        # the manifest clean and never half-pinned.
+        if tool == "omp" and not (sha256 and sha256_amd64):
+            digests = await _fetch_omp_sha256(to_version)
+            sha256 = digests["sha256"]
+            sha256_amd64 = digests["sha256_amd64"]
         # kimi ships an official per-platform checksum in its release
         # manifest — the update-check cache carries no sha, so a cache hit
         # must re-fetch it upstream (no TOFU download needed).
@@ -276,7 +290,9 @@ async def _run_update(
                     "kimi sha256 konnte nicht aus dem Release-Manifest gelesen werden."
                 )
 
-        old_entry = bump_manifest(tool, to_version, sha256=sha256)
+        old_entry = bump_manifest(
+            tool, to_version, sha256=sha256, sha256_amd64=sha256_amd64
+        )
         manifest_bumped = True
         await _write_progress(redis, "manifest", tool, from_version, to_version)
 
@@ -316,7 +332,12 @@ async def _run_update(
         await _write_progress(redis, "build", tool, from_version, to_version)
         resp = await _bridge_post(
             "/agent-images/build",
-            {"tool": tool, "version": to_version, "sha256": sha256},
+            {
+                "tool": tool,
+                "version": to_version,
+                "sha256": sha256,
+                "sha256_amd64": sha256_amd64,
+            },
         )
         if resp.status_code == 409:
             raise UpdateError("Ein Image-Build läuft bereits (Bridge meldet 409).")

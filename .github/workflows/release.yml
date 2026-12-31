@@ -52,7 +52,7 @@ jobs:
           # Agent images: shared sources (mc-cli, poll.sh, recycler-lib.sh)
           # must be materialized into the context first — same step the local
           # build script runs. CLI versions come from docker/cli-versions.json.
-          # omp/kimi are NOT published: their binaries are pinned arm64-only.
+          # omp/kimi are NOT published: they are built locally.
           - image: mc-claude-agent
             context: ./docker/mc-claude-agent
             agent_prep: true
