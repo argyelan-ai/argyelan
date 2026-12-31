@@ -233,7 +233,8 @@ def test_a_question_the_agent_asked_by_itself_ends_too(tmp_path):
     sess = session(tmp_path, clock, client)
     sess._ask_question(7, "which?", QUESTION)
     (asked, entry), = sess._elicitations.items()
-    assert entry["timer"].interval == acp_chat.QUESTION_OPEN_S and entry["timer"].daemon
+    clock_of_it = entry["timer"]
+    assert clock_of_it.interval == acp_chat.QUESTION_OPEN_S and clock_of_it.daemon and clock_of_it.is_alive()
     sess._question_left_open(asked)
     assert sess.state()["elicitations"] == [] and codes(sess) == ["question_unanswered"]
     assert cancels(client) == 1
@@ -295,6 +296,22 @@ def test_after_a_sleeping_machine_the_agent_is_asked_first(tmp_path):
     client.script = [60 * HOUR]
     turn(sess, "next")
     assert len(asked) == 1 and codes(sess) == ["agent_silent"], "a silent model is not kept by pings"
+    sess.close()
+
+
+def test_the_first_ping_after_a_sleep_may_miss_without_a_tool_running(tmp_path, monkeypatch):
+    monkeypatch.setattr(acp_chat, "STOP_ANSWER_S", 0.01)
+    clock = Clock()
+    client = Agent(clock)
+    asked = pinger(client, clock, False, True)
+    sess = session(tmp_path, clock, client)
+
+    def slept():
+        clock.now += 2 * HOUR
+
+    client.script = [slept, 600, said("awake")]
+    turn(sess)
+    assert len(asked) == 2 and codes(sess) == [] and replies(sess) == "awake"
     sess.close()
 
 
