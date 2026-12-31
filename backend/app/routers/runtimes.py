@@ -199,17 +199,18 @@ def _trim(v):
 
 
 def _endpoint_origin(endpoint: str | None):
-    """Where a request to ``endpoint`` goes: (scheme, host, port), read by the
-    client that sends it. A value without a readable host (rows older than the
-    address check) only equals itself."""
+    """Where a request to ``endpoint`` goes: (scheme, host, port). A value
+    that has no single reading only equals itself: no readable host, or a
+    backslash, which clients split differently."""
     raw = (endpoint or "").strip()
     try:
         url = httpx.URL(raw)
-    except httpx.InvalidURL:
+        host = url.host  # decodes punycode, which can fail on its own
+    except (httpx.InvalidURL, UnicodeError):
         return raw
-    if not url.host:
+    if not host or "\\" in raw:
         return raw
-    return (url.scheme, url.host, url.port or {"http": 80, "https": 443}.get(url.scheme))
+    return (url.scheme, host, url.port or {"http": 80, "https": 443}.get(url.scheme))
 
 
 class RuntimeCreate(BaseModel):
@@ -1481,6 +1482,19 @@ async def update_runtime_db(
     ):
         await session.commit()  # ends the read transaction; nothing is pending
         running_before = await runtime_membership.is_running(session, rt)
+    # Read again under a row lock: the address and key compared below must be
+    # the ones this write replaces, not those from before another PATCH (or
+    # before the probe above).
+    rt = (
+        await session.exec(
+            select(Runtime)
+            .where(Runtime.slug == slug)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).first()
+    if not rt:
+        raise HTTPException(status_code=404, detail=f"Runtime '{slug}' not found")
     changes = body.model_dump(exclude_none=True)
     changes.pop("host_id", None)
     changes.pop("api_key_secret_id", None)

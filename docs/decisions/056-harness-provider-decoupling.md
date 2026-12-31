@@ -89,7 +89,7 @@ single source of truth for "is this combination even valid?".
      > inherited the Ollama Cloud key as its Bearer token, risking an
      > unnoticed fallback from a free local agent onto a paid cloud key. No
      > fallback is scoped by default; callers already treat "no key" as a
-       > valid state for local runtimes.
+     > valid state for local runtimes.
 
      > **Amendment (2026-12-31, key and address):** `runtime.api_key_secret_id`
      > belongs to the address it was entered for. A `PATCH /runtimes/db/{slug}`
