@@ -840,11 +840,18 @@ def test_a_place_gets_what_every_omp_agent_gets():
     assert {k: env.get(k) for k in fleet} == fleet
 
 
-def test_the_agent_is_told_the_memory_its_place_really_has():
-    """``free`` shows the host's; the limit stands in two files."""
+def test_the_agent_is_told_the_memory_its_place_really_has(monkeypatch):
+    """``free`` shows the host's; the agent hears the real limit of its place."""
     from pathlib import Path
 
-    from app.services.place_template import MEMORY_LIMIT_BYTES
+    from app.config import settings
+    from app.services.place_template import memory_text
 
     told = Path(__file__).resolve().parents[2] / "docker/omp-bridge/place-prompt.md"
-    assert f"It has {MEMORY_LIMIT_BYTES / 1024**3:g} GB of memory" in told.read_text(encoding="utf-8")
+    template = told.read_text(encoding="utf-8")
+    assert "{memory}" in template
+    for mb, text in ((1536, "1.5 GB"), (4096, "4 GB"), (1025, "1025 MB")):
+        monkeypatch.setattr(settings, "chat_place_memory_mb", mb)
+        env = place_env("m")
+        assert env["MC_PLACE_MEMORY_MB"] == str(mb)
+        assert env["MC_PLACE_MEMORY"] == memory_text(mb) == text

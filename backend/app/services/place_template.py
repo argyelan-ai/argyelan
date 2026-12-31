@@ -17,6 +17,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
+from app.config import (CHAT_PLACE_MEMORY_MB_DEFAULT, CHAT_PLACE_MEMORY_MB_MAX, CHAT_PLACE_MEMORY_MB_MIN,
+                        settings)
 from app.egress_proxy.binding import PLACEHOLDER_TOKEN
 from app.services.harness_compat import OMP_STREAM_IDLE_TIMEOUT_ENV
 from app.services.sealed_workloads import is_credential_name
@@ -29,12 +31,15 @@ CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")
 PIDS_LIMIT = 2048
 #: Far below the default (1024): a place may use what is free, MC goes first.
 CPU_SHARES = 128
-#: ADR-122 §6. Measured: omp idle 0.2-0.24 GiB; screen, browser and one page
-#: about 0.6 GiB, while omp works in it up to 0.83 GiB.
-MEMORY_LIMIT_BYTES = 1536 * 1024 ** 2
+#: ADR-122 §6. Default memory of a place (CHAT_PLACE_MEMORY_MB; measured: omp
+#: idle 0.2-0.24 GiB; screen, browser and one page about 0.6 GiB, while omp
+#: works in it up to 0.83 GiB).
+MEMORY_LIMIT_BYTES = CHAT_PLACE_MEMORY_MB_DEFAULT * 1024 ** 2
 #: Memory plus swap = memory: no hidden second amount of swap (without it
 #: Docker gives as much swap again).
 MEMORY_SWAP_BYTES = MEMORY_LIMIT_BYTES
+MEMORY_LIMIT_BYTES_MIN = CHAT_PLACE_MEMORY_MB_MIN * 1024 ** 2
+MEMORY_LIMIT_BYTES_MAX = CHAT_PLACE_MEMORY_MB_MAX * 1024 ** 2
 #: Docker's default seccomp profile plus what Chromium's sandbox needs
 #: (ADR-122 §3). The Docker CLI reads the file and sends its content; inspect
 #: shows it again as ``seccomp=<json>``.
@@ -43,6 +48,7 @@ SECCOMP_PROFILE = Path(__file__).with_name("place_seccomp.json")
 #: while it runs (a turn may be running in it) and is made new at its next
 #: start; nothing renews a running place.
 PREVIOUS_LIMITS = {"memory": 1024 ** 3, "pids": 512}
+PREVIOUS_SWAP_BYTES = 2 * PREVIOUS_LIMITS["memory"]
 #: The screen (ADR-122 §2): its keeper and the watching helper run as this
 #: user of the image, never as the agent.
 SCREEN_USER = "screen"
@@ -84,6 +90,20 @@ _PROJECT_ENV = {"OMP_DEFAULT_CWD": PROJECT_TARGET, "MC_DELIVERABLES_DIR": WORK_T
                 "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": PROJECT_TARGET}
 
 
+def memory_limit_bytes() -> int:
+    """The memory limit of a new place, from CHAT_PLACE_MEMORY_MB."""
+    return settings.chat_place_memory_mb * 1024 ** 2
+
+
+def memory_text(mb: int | None = None) -> str:
+    """What the agent is told about its place's memory: exact in GB when it is
+    a whole or half GB, else the exact MB."""
+    mb = settings.chat_place_memory_mb if mb is None else mb
+    if mb % 512 == 0:
+        return f"{mb / 1024:g} GB"
+    return f"{mb} MB"
+
+
 def place_env(model_id: str, extra: Mapping[str, str] | None = None, *, project: bool = False) -> dict[str, str]:
     """The container's environment. The proxy variables are here and not only
     in the entrypoint: a ``docker exec`` does not see what PID 1 exported.
@@ -101,6 +121,8 @@ def place_env(model_id: str, extra: Mapping[str, str] | None = None, *, project:
         "OMP_ACP_PERMISSIONS": "yolo",
         **OMP_STREAM_IDLE_TIMEOUT_ENV,
         "OMP_IMAGE_COUNT_BUDGET": str(IMAGE_BUDGET),
+        "MC_PLACE_MEMORY_MB": str(settings.chat_place_memory_mb),
+        "MC_PLACE_MEMORY": memory_text(settings.chat_place_memory_mb),
         "OMP_DEFAULT_CWD": WORK_TARGET,
         "AGENT_NAME": "place",
         "HTTPS_PROXY": FORWARDER, "HTTP_PROXY": FORWARDER,
@@ -123,6 +145,7 @@ class Template:
     label: str = "mc.place"
     extra_labels: tuple[str, ...] = ()
     sockets_volume: str = SOCKETS_VOLUME
+    memory_bytes: int = field(default_factory=memory_limit_bytes)
 
     def mounts(self) -> list[dict[str, Any]]:
         """``HostConfig.Mounts`` as Docker reports it for this place."""
@@ -145,8 +168,8 @@ class Template:
         for cap in CAPABILITIES:
             args += ["--cap-add", cap]
         args += ["--security-opt", "no-new-privileges", "--security-opt", f"seccomp={SECCOMP_PROFILE}",
-                 "--pids-limit", str(PIDS_LIMIT), "--memory", str(MEMORY_LIMIT_BYTES),
-                 "--memory-swap", str(MEMORY_SWAP_BYTES), "--cpu-shares", str(CPU_SHARES),
+                 "--pids-limit", str(PIDS_LIMIT), "--memory", str(self.memory_bytes),
+                 "--memory-swap", str(self.memory_bytes), "--cpu-shares", str(CPU_SHARES),
                  "--restart", "no", "--entrypoint", ENTRYPOINT]
         for m in self.mounts():
             spec = f"type={m['Type']},src={m['Source']},dst={m['Target']}"
@@ -210,17 +233,28 @@ def check_place_inspect(doc: Mapping[str, Any], t: Template, image_id: str | Non
     if any("unconfined" in o or o.replace("=", ":").startswith("label:disable") for o in opts):
         v.append("security_profile_unconfined")
     profiles = _seccomp_of(opts)
+    memory = host.get("Memory")
+    swap = host.get("MemorySwap")
     old = previous and host.get("PidsLimit") == PREVIOUS_LIMITS["pids"] \
-        and host.get("Memory") == PREVIOUS_LIMITS["memory"] and not profiles
+        and memory == PREVIOUS_LIMITS["memory"] and swap == PREVIOUS_SWAP_BYTES and not profiles
     if not old:
         if profiles != [seccomp_profile()]:
             v.append("seccomp_profile_not_the_template")
         if host.get("PidsLimit") != PIDS_LIMIT:
             v.append("pids_limit")
-        if host.get("Memory") != MEMORY_LIMIT_BYTES:
-            v.append("memory_limit")
-        if host.get("MemorySwap") != MEMORY_SWAP_BYTES:
-            v.append("memory_swap")
+        if previous:
+            # A running place may have been made with any allowed limit; the
+            # next start compares it strictly with CHAT_PLACE_MEMORY_MB.
+            if not isinstance(memory, int) or isinstance(memory, bool) \
+                    or not MEMORY_LIMIT_BYTES_MIN <= memory <= MEMORY_LIMIT_BYTES_MAX:
+                v.append("memory_limit")
+            if memory is None or swap != memory:
+                v.append("memory_swap")
+        else:
+            if memory != t.memory_bytes:
+                v.append("memory_limit")
+            if swap != t.memory_bytes:
+                v.append("memory_swap")
     if host.get("CpuShares") != CPU_SHARES:
         v.append("cpu_shares")
     if (host.get("RestartPolicy") or {}).get("Name") not in ("no", ""):

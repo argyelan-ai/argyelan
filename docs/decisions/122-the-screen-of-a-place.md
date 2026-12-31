@@ -127,6 +127,12 @@ Measured on omp 18.14.2 with a real model: after a hand-back the agent loaded th
 - Measured in a place, input as the app sends it (one text event per key on a desktop, one piece of text for a paste or the phone keyboard), the real keeper, display and Chromium: before, click and type 0 of 3 and a tab of the keeper's typed at once 0 of 2; now click and type, typed at once, paste and phone text, in a fresh browser, after a crash, after a crash during a take-over, and in a second tab the person opened with "+", 23 of 23 arrived.
 - **Rejected:** Chromium without a window of its own, the keeper opening the first tab (click and type arrived, typed at once did not: the app gives the picture the keyboard at a take-over, so a person can type without a click); Chromium's new tab page as the start (its address bar does not take the cursor here either).
 
+### Addendum 2026-12-31 (§6): the memory limit is a setting
+
+The memory limit of a chat's computer is an operator setting, `CHAT_PLACE_MEMORY_MB` (MB): default 1536, so nothing changes for an install that does not set it; allowed 1024 to 65536; any other value stops the backend at start with a clear message, never silently corrected. Swap stays equal to memory. Processes, CPU shares and everything else in §6 stay.
+
+A computer that is running with another allowed limit stays valid and works on (the outside check accepts every allowed limit while it runs, with swap equal to memory); it is made new with the current limit at its next start. The agent is told the real limit of its computer; a computer that is made new is told the new number. A container from before ADR-122 (`PREVIOUS_LIMITS`: 1 GiB, Docker's second gigabyte of swap, 512 processes, Docker's default seccomp) stays valid while it runs and is replaced at its next start. Limits with no limit, outside 1024..65536 MB, or swap unequal to memory are still refused, also while a computer runs.
+
 ## Alternatives
 
 - **omp starts a visible browser itself.** Rejected: the sandbox is switched off in omp's code, the browser dies with omp, and nothing stands between agent and browser when a person takes over.

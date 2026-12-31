@@ -852,6 +852,8 @@ class PlaceManager:
         image_id = await self._image_id()
         t = self._template(place_id, github, env)
         doc = await self._inspect(place_id)
+        # Strict (without previous): a stopped place made with another allowed
+        # memory limit is removed and made new with CHAT_PLACE_MEMORY_MB.
         if doc is not None and check_place_inspect(doc, t, image_id):
             await self._remove(place_id)  # new image, another switch, or touched: renew
             doc = None
@@ -1187,8 +1189,9 @@ class PlaceManager:
                     await self._set(place_id, state="off")
                     logger.warning("place_start_left place=%s now=off", place_id)
             elif row.state in ("on", "paused") and live:
-                # previous=True: a place made before a change of the limits runs
-                # on until its next start makes it new (never during a turn).
+                # previous=True: a place made before ADR-122 or with another
+                # allowed memory limit runs on until its next start makes it
+                # new (never during a turn).
                 if why := await self._check(place_id, self._template(place_id, row.github, {}), row.image,
                                             previous=True):
                     await self._set(place_id, state="failed")
