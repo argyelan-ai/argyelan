@@ -879,8 +879,7 @@ class PlaceManager:
             return Outcome("deferred")
         except _Fail as exc:
             # Nothing is known about this machine yet: ask again later.
-            later = previous if exc.reason == "swap_limit_unknown" else None
-            return await self._failed(place_id, exc.reason, later=later)
+            return await self._failed(place_id, exc.reason, later=exc.reason == "swap_limit_unknown")
 
     async def _reserve(self, place_id: uuid.UUID) -> Outcome | None:
         """Count and reserve in one step; None = reserved (state starting)."""
@@ -969,11 +968,12 @@ class PlaceManager:
                     place_id, self._mono() - began, renewed, previous)
         return Outcome("ready", "renewed" if renewed else None)
 
-    async def _failed(self, place_id: uuid.UUID, reason: str, *, later: str | None = None) -> Outcome:
-        """``later``: the start is only deferred and the row goes back to that state."""
+    async def _failed(self, place_id: uuid.UUID, reason: str, *, later: bool = False) -> Outcome:
+        """``later``: the answer is ``deferred``, so a message stays and the start is
+        tried again. The row says ``failed`` all the same: nothing unchecked counts as on."""
         logger.warning("place_start_%s place=%s reason=%s", "deferred" if later else "failed", place_id, reason)
         await self._stop(place_id)
-        await self._set(place_id, state=later or "failed")
+        await self._set(place_id, state="failed")
         try:
             await self._send_list()
         except _Fail:

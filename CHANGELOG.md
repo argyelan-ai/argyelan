@@ -6,6 +6,10 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Fix: when the machine does not say whether it can limit swap, a message to a
+  chat computer stays waiting and the start is tried again; before, the message
+  was marked as lost. A failed backup is also still reported when reading the
+  earlier notices fails.
 - Fix: with an own speech-to-text address (`STT_BASE_URL`) and an OpenAI key both
   configured, voice notes from the channels sent the OpenAI key to that address.
   It never leaves for an own address now. If that address was a service that

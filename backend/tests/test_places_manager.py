@@ -142,10 +142,43 @@ async def test_an_unknown_swap_limit_defers_the_start(rig):
     docker.info = (1, "", "no answer")
     new = await make_place(runtime)
     assert (await manager.ensure_on(new)) == places.Outcome("deferred", "swap_limit_unknown")
-    assert (await row(new)).state == "off"
+    assert (await row(new)).state == "failed"  # the chat says that it does not start
     assert docker.status(manager.name(new)) == "exited"  # unchecked, so it does not keep running
     docker.info = None
     assert (await manager.ensure_on(new)).status == "ready"
+
+
+@pytest.mark.parametrize("was", ["on", "paused"])
+async def test_an_unchecked_computer_that_could_not_be_stopped_is_never_ready(rig, monkeypatch, was):
+    manager, docker, daemon, guard, clock, runtime = rig
+    (pid,) = await _on(manager, runtime)
+    await manager._set(pid, state=was)
+    del docker.containers[manager.name(pid)]
+    docker.swap_limit = "false"
+    docker.info = (1, "", "no answer")
+
+    async def stop_fails(_place_id):
+        return False
+
+    monkeypatch.setattr(manager, "_stop", stop_fails)
+    for _ in range(2):  # the second time it is checked, not believed to be ready
+        assert (await manager.ensure_on(pid)) == places.Outcome("deferred", "swap_limit_unknown")
+        assert (await row(pid)).state == "failed"
+        assert docker.status(manager.name(pid)) == "running"
+    docker.info = None
+    assert (await manager.ensure_on(pid)).status == "ready"
+
+
+async def test_a_start_that_cannot_inspect_still_fails(rig, monkeypatch):
+    manager, docker, daemon, guard, clock, runtime = rig
+
+    async def no_answer(_place_id):
+        raise places._Fail("inspect_failed")
+
+    monkeypatch.setattr(manager, "_inspect", no_answer)
+    new = await make_place(runtime)
+    assert (await manager.ensure_on(new)) == places.Outcome("failed", "inspect_failed")
+    assert (await row(new)).state == "failed"
 
 
 async def test_a_place_that_is_on_or_paused_is_not_refused_for_the_disk(rig):

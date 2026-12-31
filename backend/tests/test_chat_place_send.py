@@ -255,6 +255,9 @@ async def test_an_unknown_swap_limit_keeps_the_message_for_the_next_round(rig):
     r = await rig.send(mid=mid)
     assert r.status_code == 200, r.text
     assert r.json()["place"] == {"status": "deferred", "reason": "swap_limit_unknown"}
+    async with database.async_session_maker() as db:
+        view = await chat_place.place_view(db, rig.chat)
+    assert (view["state"], view["waiting"]) == ("failed", 1)  # what makes the chat say the message is kept
     await rig.manager.hand_over_waiting()
     assert (await _row(rig.chat.id, mid)).state is None, "still waits: nothing is lost"
     rig.docker.info = None
