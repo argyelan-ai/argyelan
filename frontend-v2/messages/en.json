@@ -7465,6 +7465,8 @@
       "taking": "Taking over …",
       "you": "You are in control. The agent waits.",
       "done": "I'm done",
+      "resume": "Done, keep going",
+      "onlyBack": "Just give it back",
       "givingBack": "Giving back …",
       "keyboard": "Keyboard",
       "keyboardText": "Text for the browser",
@@ -7483,6 +7485,8 @@
       "refusedCutUnconfirmed": "The agent could not be paused safely, so nobody can take over right now. Try again.",
       "refusedDoorTaken": "A program in this computer blocks the browser. Turn the computer off and on again.",
       "refusedFailed": "That did not work. Try again.",
+      "refusedBadNote": "This note can't be sent. Change it or leave it out.",
+      "refusedAlreadyReturned": "The browser is already given back.",
       "keyEnter": "Enter",
       "keyTab": "Tab",
       "keyBackspace": "Backspace",
@@ -7491,7 +7495,10 @@
       "keyUp": "Up arrow",
       "keyDown": "Down arrow",
       "keyRight": "Right arrow",
-      "asleep": "The computer is asleep. Your next message wakes it."
+      "asleep": "The computer is asleep. Your next message wakes it.",
+      "addNote": "Add a note",
+      "note": "For the agent, if you like",
+      "noteCancel": "Without a note"
     },
     "result": {
       "open": "Open",
@@ -7527,6 +7534,18 @@
       "pickNameTruncated": "{name}. Switch result",
       "pickPosition": "{at} of {count}",
       "andMore": "and {count} more"
+    },
+    "returned": {
+      "span": "You had the browser · {from} to {to}",
+      "at": "You had the browser · {at}",
+      "had": "You had the browser",
+      "lostAt": "Connection lost, browser given back · {at}",
+      "lost": "Connection lost, browser given back",
+      "back": "Browser given back",
+      "backAt": "Browser given back · {at}",
+      "otherSpan": "A person had the browser · {from} to {to}",
+      "otherAt": "A person had the browser · {at}",
+      "otherHad": "A person had the browser"
     }
   },
   "errorPage": {

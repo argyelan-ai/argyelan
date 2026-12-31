@@ -19,7 +19,8 @@ type ScreenInputProps = {
   width: number;
   height: number;
   label: string;
-  autoFocus?: boolean;
+  /** Asked once, when the layer appears. */
+  autoFocus?: () => boolean;
 };
 
 type TouchState = {
@@ -74,10 +75,14 @@ export function ScreenInput({ input, rotated, width, height, label, autoFocus }:
   const lastDown = useRef<{ button: ScreenMouseButton; x: number; y: number; at: number; clicks: number } | null>(null);
   const touchRef = useRef<TouchState | null>(null);
   const composingRef = useRef(false);
+  const asked = useRef(false);
 
   useEffect(() => {
-    if (autoFocus) field.current?.focus({ preventScroll: true });
-  }, [autoFocus]);
+    if (asked.current) return; // development runs it twice
+    asked.current = true;
+    if (autoFocus?.()) field.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when it appears: never while somebody types elsewhere
+  }, []);
 
   const boxOf = (): ScreenBox | null => {
     const el = ref.current;

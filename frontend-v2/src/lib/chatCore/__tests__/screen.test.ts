@@ -33,6 +33,27 @@ describe("parseScreenText", () => {
     expect(parseScreenText(JSON.stringify(pointer()))).toEqual(pointer());
   });
 
+  it("hears whether the agent was cut off in its work, and keeps apart that the server does not say it", () => {
+    for (const interrupted of [true, false]) expect(parseScreenText(JSON.stringify(state({ interrupted })))).toEqual(state({ interrupted }));
+    expect(parseScreenText(JSON.stringify(state()))).not.toHaveProperty("interrupted");
+  });
+
+  it("a field it does not know costs no message: the server may be newer than an open page", () => {
+    const more = { later: { any: ["thing"] } };
+    expect(parseScreenText(JSON.stringify(state(more)))).toEqual(state());
+    expect(parseScreenText(JSON.stringify(state({ page: { url: "https://example.com/a", title: "Example", ...more } })))).toEqual(state());
+    expect(parseScreenText(JSON.stringify(state({ screen: "off", page: null, ...more })))).toEqual(state({ screen: "off", page: null }));
+    expect(parseScreenText(JSON.stringify(pointer(more)))).toEqual(pointer());
+    const refused = { type: "refused", op: "done", reason: "failed" };
+    expect(parseScreenText(JSON.stringify({ ...refused, ...more }))).toEqual(refused);
+    // What it knows stays strict beside it.
+    expect(parseScreenText(JSON.stringify(state({ ...more, control: "nobody" })))).toBeNull();
+  });
+
+  it("knows why a note or a second giving back was refused", () => {
+    for (const reason of ["bad_note", "already_returned"]) expect(parseScreenText(JSON.stringify({ type: "refused", op: "done", reason }))).toEqual({ type: "refused", op: "done", reason });
+  });
+
   it("accepts null page and null reason and every screen and control value", () => {
     for (const screen of ["off", "starting", "live", "failed"]) {
       expect(parseScreenText(JSON.stringify(state({ screen, page: null, reason: null })))?.type).toBe("state");
@@ -74,12 +95,15 @@ describe("parseScreenText", () => {
       { ...state(), page: { url: 1, title: "x" } },
       { ...state(), page: { url: "https://example.com", title: 2 } },
       { ...state(), page: [] },
-      { ...state(), extra: true },
+      { ...state(), interrupted: null },
+      { ...state(), interrupted: "yes" },
     ];
     for (const bad of cases) expect(parseScreenText(JSON.stringify(bad))).toBeNull();
-    const missing = state();
-    delete (missing as Record<string, unknown>).height;
-    expect(parseScreenText(JSON.stringify(missing))).toBeNull();
+    for (const field of ["screen", "reason", "width", "height", "page", "control"]) {
+      const missing: Record<string, unknown> = state();
+      delete missing[field];
+      expect(parseScreenText(JSON.stringify(missing)), field).toBeNull();
+    }
   });
 
   it("rejects each wrong pointer field and out-of-range coordinates", () => {
@@ -91,7 +115,6 @@ describe("parseScreenText", () => {
       { ...pointer(), y: -1 },
       { ...pointer(), y: 1.1 },
       { ...pointer(), click: "false" },
-      { ...pointer(), extra: 1 },
     ];
     for (const bad of cases) expect(parseScreenText(JSON.stringify(bad))).toBeNull();
     expect(parseScreenText(JSON.stringify(pointer({ x: 0, y: 0 })))).toEqual(pointer({ x: 0, y: 0 }));

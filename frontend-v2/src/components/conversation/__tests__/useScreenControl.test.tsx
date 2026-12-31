@@ -167,6 +167,23 @@ describe("useScreen control", () => {
     expect(sentOf(ws)).toEqual([{ type: "take", lang: "de" }]);
   });
 
+  it("a server that says `interrupted` hears how the browser comes back; one that does not hears `done` alone", async () => {
+    const { result, ws } = await start();
+    const say = (extra: Record<string, unknown>) => act(async () => ws.onmessage?.(new MessageEvent("message", { data: stateMessage("you", extra) })));
+    await say({ interrupted: false });
+    expect(result.current.state?.interrupted).toBe(false);
+    await say({ interrupted: true });
+    expect(result.current.state?.interrupted).toBe(true);
+    act(() => result.current.send.done({ resume: false }));
+    await giveControl(ws, "agent");
+    // The next state without the field: an older server again, nothing is kept.
+    expect(result.current.state).not.toHaveProperty("interrupted");
+    act(() => result.current.send.done({ resume: true, note: "Take December." }));
+    await giveControl(ws, "you");
+    act(() => result.current.send.done());
+    expect(sentOf(ws)).toEqual([{ type: "done", resume: false }, { type: "done", resume: true, note: "Take December." }, { type: "done" }]);
+  });
+
   it("sends done once until answered", async () => {
     const { result, ws } = await start();
     await giveControl(ws, "you");

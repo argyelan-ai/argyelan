@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useRef, useState, type ReactNode } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ScreenState } from "@/lib/chatCore/screen";
 import type { ScreenHook } from "../useScreen";
+import { useAppStore } from "@/lib/store";
 import de from "../../../../messages/de.json";
 import en from "../../../../messages/en.json";
 
@@ -207,6 +209,429 @@ describe("ScreenTakeOver states", () => {
 });
 
 describe("ScreenTakeOver layer and keyboard", () => {
+  it.each([false, true])("a server that does not say `interrupted`: one button as before, no note, nothing it does not know (touch %s)", (touch) => {
+    setTouch(touch);
+    const words = en.conversation.screen;
+    const hook = setScreen({ state: { control: "you", screen: "live" } });
+    renderLive("en");
+    const names = screen.getAllByRole("button").map((b) => b.textContent);
+    expect(names).toEqual([words.done, ...(touch ? [words.keyboard] : []), words.fullscreen]);
+    fireEvent.click(screen.getByRole("button", { name: words.done }));
+    expect(hook.send.done).toHaveBeenLastCalledWith();
+    // Also in full screen.
+    fireEvent.click(screen.getByRole("button", { name: words.fullscreen }));
+    const full = within(screen.getByTestId("screen-fullscreen"));
+    expect(full.getByRole("button", { name: words.done })).toBeEnabled();
+    expect(full.queryByRole("button", { name: words.resume })).toBeNull();
+    expect(full.queryByRole("button", { name: words.onlyBack })).toBeNull();
+  });
+
+  it.each([undefined, false, true])("on the phone the buttons stand under the sentence, not in its row (interrupted: %s)", (interrupted) => {
+    setTouch(true);
+    const words = en.conversation.screen;
+    setScreen({ state: { control: "you", screen: "live", ...(interrupted === undefined ? {} : { interrupted }) } });
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId="chat-1" active actions={<button type="button">Close</button>} />
+      </NextIntlClientProvider>,
+    );
+    const row = screen.getByTestId("screen-back-row");
+    expect(within(row).getByRole("button", { name: interrupted === undefined ? words.done : words.resume })).toBeEnabled();
+    expect(within(row).getByRole("button", { name: words.keyboard })).toBeEnabled();
+    expect(within(row).queryByRole("button", { name: "Close" })).toBeNull();
+    expect(screen.getByTestId("screen-status").parentElement).toBe(row.parentElement);
+  });
+
+  it("two ways back: the agent goes on, or stays; cut off in its work it goes on anyway, so there is one", () => {
+    const words = en.conversation.screen;
+    const hook = setScreen({ state: { control: "you", screen: "live", interrupted: false } });
+    const { unmount } = renderLive("en");
+    fireEvent.click(screen.getByRole("button", { name: words.onlyBack }));
+    expect(hook.send.done).toHaveBeenLastCalledWith({ resume: false });
+    fireEvent.click(screen.getByRole("button", { name: words.resume }));
+    expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true });
+    // Words for the agent start it: then there is nothing to choose.
+    fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+    fireEvent.change(screen.getByRole("textbox", { name: words.note }), { target: { value: "x" } });
+    expect(screen.queryByRole("button", { name: words.onlyBack })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: words.noteCancel }));
+    expect(screen.getByRole("button", { name: words.onlyBack })).toBeEnabled();
+    // One Escape, one layer: only the field closes, and the panel does not hear of it.
+    fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+    expect(fireEvent.keyDown(screen.getByRole("textbox", { name: words.note }), { key: "Escape" })).toBe(false);
+    expect(screen.queryByRole("textbox", { name: words.note })).toBeNull();
+    expect(screen.getByRole("button", { name: words.addNote })).toHaveFocus();
+    unmount();
+    setScreen({ state: { control: "you", screen: "live", interrupted: true } });
+    renderLive("en");
+    expect(screen.getByRole("button", { name: words.resume })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: words.onlyBack })).toBeNull();
+  });
+
+  it("only the way that was pressed says that it is on its way, and both are off", () => {
+    const words = en.conversation.screen;
+    setScreen({ state: { control: "you", screen: "live", interrupted: false } });
+    const { rerender } = renderLive("en");
+    fireEvent.click(screen.getByRole("button", { name: words.onlyBack }));
+    setScreen({ state: { control: "you", screen: "live", interrupted: false }, asking: "done" });
+    rerender(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId="chat-1" active />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.getByRole("button", { name: words.givingBack })).toBeDisabled();
+    expect(screen.getByRole("button", { name: words.resume })).toBeDisabled();
+  });
+
+  it("giving back is quiet; a note is a choice, sent with it, and dropped with the control", () => {
+    const words = en.conversation.screen;
+    const hook = setScreen({ state: { control: "you", screen: "live", interrupted: false } });
+    const { rerender } = renderLive("en");
+    expect(screen.queryByRole("textbox", { name: words.note })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+    const field = screen.getByRole("textbox", { name: words.note });
+    // Blank words are no note.
+    fireEvent.change(field, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: words.resume }));
+    expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true });
+    fireEvent.change(field, { target: { value: "  Take December.  " } });
+    fireEvent.click(screen.getByRole("button", { name: words.resume }));
+    expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true, note: "Take December." });
+    // Enter in the field gives back, too.
+    fireEvent.submit(field.closest("form")!);
+    expect(hook.send.done).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole("button", { name: words.noteCancel }));
+    expect(screen.queryByRole("textbox", { name: words.note })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+    setScreen({ state: { control: "agent", screen: "live" } });
+    rerender(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId="chat-1" active />
+      </NextIntlClientProvider>,
+    );
+    expect(screen.queryByRole("textbox", { name: words.note })).toBeNull();
+  });
+
+  describe("the note for the agent", () => {
+    const words = en.conversation.screen;
+    const HELD = { control: "you", screen: "live", interrupted: false } as const;
+    const view = (props: Partial<{ chatId: string; actions: ReactNode }> = {}) => (
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId="note-chat" active {...props} />
+      </NextIntlClientProvider>
+    );
+    const field = () => screen.queryByRole("textbox", { name: words.note });
+    const begin = (text = "Take December.") => {
+      const hook = setScreen({ state: HELD });
+      const page = render(view());
+      fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+      fireEvent.change(field()!, { target: { value: text } });
+      const now = (more: Parameters<typeof setScreen>[0]) => {
+        const next = setScreen(more);
+        page.rerender(view());
+        return next;
+      };
+      return { hook, page, now };
+    };
+    // Given back for good: nothing of one test is left for the next.
+    afterEach(() => {
+      cleanup();
+      setScreen({ state: { control: "agent", screen: "live" } });
+      render(view());
+    });
+
+    it("is gone once the browser is back, also when it is taken again", () => {
+      const { now } = begin();
+      now({ state: { control: "agent", screen: "live", interrupted: false } });
+      now({ state: HELD });
+      expect(field()).toBeNull();
+      expect(screen.getByRole("button", { name: words.addNote })).toBeInTheDocument();
+    });
+
+    it("outlives a new line, another app on the phone and another tab of the panel", () => {
+      const { now, page } = begin();
+      now({ connection: "lost", state: HELD });
+      // What the server says first on a new line, before it knows more.
+      now({ frame: null, state: { control: "agent", screen: "starting", interrupted: false } });
+      now({ state: HELD });
+      expect(field()).toHaveValue("Take December.");
+      now({ frame: null, state: { control: "agent", screen: "failed", interrupted: false } });
+      now({ state: HELD });
+      expect(field()).toHaveValue("Take December.");
+      const hook = setScreen({ state: HELD, frame: null, connection: "connecting" });
+      hook.state = null;
+      page.rerender(view());
+      now({ state: HELD });
+      expect(field()).toHaveValue("Take December.");
+      page.unmount();
+      render(view());
+      expect(field()).toHaveValue("Take December.");
+      cleanup();
+      // It belongs to its chat, and to the person who wrote it.
+      render(view({ chatId: "other-chat" }));
+      expect(field()).toBeNull();
+      cleanup();
+      act(() => useAppStore.setState({ currentUser: { id: "somebody", email: "b@example.com", name: "B", role: "admin" } }));
+      render(view());
+      expect(field()).toBeNull();
+      act(() => useAppStore.setState({ currentUser: null }));
+    });
+
+    it("keeps the focus over a lost line and a refusal: what is typed on never goes into the page", () => {
+      const { now } = begin();
+      field()!.focus();
+      now({ connection: "lost", state: HELD });
+      now({ state: HELD });
+      expect(field()).toHaveFocus();
+      now({ frame: null, state: { control: "agent", screen: "starting", interrupted: false } });
+      now({ state: HELD });
+      expect(field()).toHaveFocus();
+      now({ state: HELD, asking: "done" });
+      expect(field()).toHaveAttribute("readonly");
+      expect(field()).toHaveFocus();
+      fireEvent.keyDown(field()!, { key: "Escape" });
+      expect(field()).toHaveValue("Take December.");
+      now({ state: HELD, refused: { op: "done", reason: "bad_note" } });
+      expect(field()).toHaveFocus();
+      expect(field()).not.toHaveAttribute("readonly");
+      expect(screen.getByRole("alert")).toHaveTextContent(words.refusedBadNote);
+    });
+
+    it("with a note begun the picture does not take the focus from another field either", () => {
+      const { now } = begin();
+      const other = document.body.appendChild(document.createElement("textarea"));
+      other.focus();
+      now({ connection: "lost", state: HELD });
+      now({ frame: null, state: { control: "agent", screen: "starting", interrupted: false } });
+      now({ state: HELD });
+      expect(other).toHaveFocus();
+      other.remove();
+    });
+
+    it("goes nowhere while the line is not open, and is as long as the server takes it", () => {
+      const { hook, now } = begin();
+      expect(field()).toHaveAttribute("maxlength", "2000");
+      // Letters made of two keys: Escape there belongs to the keyboard.
+      fireEvent.keyDown(field()!, { key: "Escape", isComposing: true });
+      expect(field()).toBeInTheDocument();
+      const lost = now({ connection: "lost", state: HELD });
+      for (const name of [words.resume]) expect(screen.getByRole("button", { name })).toBeDisabled();
+      fireEvent.submit(field()!.closest("form")!);
+      expect(lost.send.done).not.toHaveBeenCalled();
+      expect(hook.send.done).not.toHaveBeenCalled();
+    });
+
+    it("in full screen it can be read and left out, and both ways are there without one", () => {
+      const { now } = begin();
+      fireEvent.click(screen.getByRole("button", { name: words.fullscreen }));
+      const full = () => within(screen.getByTestId("screen-fullscreen"));
+      expect(full().getByText("Take December.")).toBeInTheDocument();
+      expect(full().queryByRole("button", { name: words.onlyBack })).toBeNull();
+      const hook = now({ state: HELD });
+      fireEvent.click(full().getByRole("button", { name: words.resume }));
+      expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true, note: "Take December." });
+      const height = () => parseFloat(screen.getByTestId("screen-fullscreen-picture").style.height);
+      const beside = height();
+      fireEvent.click(full().getByRole("button", { name: words.noteCancel }));
+      expect(full().queryByText("Take December.")).toBeNull();
+      expect(height()).toBeGreaterThan(beside); // the picture made room, nothing lies on it
+      fireEvent.click(full().getByRole("button", { name: words.onlyBack }));
+      expect(hook.send.done).toHaveBeenLastCalledWith({ resume: false });
+    });
+
+    it("an empty field is no note: both ways stay", () => {
+      begin("  ");
+      expect(screen.getByRole("button", { name: words.onlyBack })).toBeEnabled();
+    });
+  });
+
+  describe("the focus after a break goes back to where it was, and nowhere else", () => {
+    const words = en.conversation.screen;
+    const HELD = { control: "you", screen: "live", interrupted: false } as const;
+    const view = (chatId: string) => (
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId={chatId} active />
+        <textarea aria-label="composer" />
+      </NextIntlClientProvider>
+    );
+    type Now = (more: Parameters<typeof setScreen>[0], noState?: boolean) => void;
+    const STARTING = { frame: null, state: { control: "agent", screen: "starting", interrupted: false } } as const;
+    const back = (now: Now) => {
+      now(STARTING);
+      // The state comes before the first picture: nothing may be pressed by the next key.
+      now({ frame: null, state: HELD });
+      press();
+      now({ state: HELD });
+    };
+    const BREAKS: Record<string, (now: Now) => void> = {
+      "a lost line": (now) => {
+        now({ connection: "lost", state: HELD });
+        press();
+        back(now);
+      },
+      "a refusal": (now) => {
+        now({ asking: "done", state: HELD });
+        press();
+        now({ refused: { op: "done", reason: "failed" }, state: HELD });
+      },
+      "another app": (now) => {
+        now({ frame: null, connection: "connecting" }, true);
+        press();
+        back(now);
+      },
+    };
+    const picture = () => screen.getByTestId("screen-input").querySelector("textarea")!;
+    const note = () => screen.getByRole("textbox", { name: words.note });
+    let sent: ReturnType<typeof setScreen>["send"][] = [];
+    /** What the browser does with Space and Enter: a focused button is pressed, a form is sent. */
+    const press = () => {
+      const at = document.activeElement;
+      if (at instanceof HTMLButtonElement && !at.disabled) fireEvent.click(at);
+    };
+    const given = () => sent.flatMap((s) => (s.done as ReturnType<typeof vi.fn>).mock.calls);
+    let chat = 0;
+
+    for (const [name, happens] of Object.entries(BREAKS)) {
+      for (const begun of [false, true]) {
+        for (const where of ["picture", "note", "button", "nowhere", "composer"] as const) {
+          if (where === "note" && !begun) continue;
+          it(`${name}, ${begun ? "with a note" : "no note"}, it was in: ${where}`, async () => {
+            sent = [setScreen({ state: HELD }).send];
+            const id = `focus-${++chat}`;
+            const page = render(view(id));
+            const now: Now = (more, noState) => {
+              const hook = setScreen(more);
+              if (noState) hook.state = null;
+              sent.push(hook.send);
+              page.rerender(view(id));
+            };
+            expect(picture()).toHaveFocus(); // taken over: the picture is what one types into
+            if (begun) {
+              fireEvent.click(screen.getByRole("button", { name: words.addNote }));
+              expect(note()).toHaveFocus();
+              fireEvent.change(note(), { target: { value: "Take December" } });
+            }
+            if (where === "picture") fireEvent.pointerDown(screen.getByTestId("screen-input"), { pointerType: "mouse", button: 0 });
+            if (where === "note") note().focus();
+            if (where === "composer") screen.getByRole("textbox", { name: "composer" }).focus();
+            if (where === "button") screen.getByRole("button", { name: words.resume }).focus();
+            if (where === "nowhere") (document.activeElement as HTMLElement).blur();
+            await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+            happens(now);
+            await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+            const active = document.activeElement;
+            if (where === "picture") expect(active).toBe(picture());
+            else if (where === "note") expect(active).toBe(note());
+            else if (where === "composer") expect(active).toBe(screen.getByRole("textbox", { name: "composer" }));
+            // A browser may leave it on the button the person had chosen; the page never puts it there.
+            else expect([document.body, screen.getByRole("button", { name: words.resume })]).toContain(active);
+            if (where === "nowhere") expect(active).toBe(document.body);
+            if (where !== "button") press();
+            expect(given()).toEqual([]);
+            if (begun) expect(note()).toHaveValue("Take December");
+          });
+        }
+      }
+    }
+
+    it("a button that goes away gives the focus to no other button", () => {
+      setScreen({ state: HELD });
+      const page = render(view("focus-gone"));
+      screen.getByRole("button", { name: words.onlyBack }).focus();
+      setScreen({ state: { ...HELD, interrupted: true } });
+      page.rerender(view("focus-gone"));
+      expect(document.body).toHaveFocus();
+    });
+
+    it("taken over anew the picture has the focus, whatever was before", () => {
+      setScreen({ state: HELD });
+      const page = render(view("focus-anew"));
+      const now = (more: Parameters<typeof setScreen>[0]) => {
+        setScreen(more);
+        page.rerender(view("focus-anew"));
+      };
+      screen.getByRole("button", { name: words.resume }).focus();
+      now({ connection: "lost", state: HELD });
+      now({ state: { control: "agent", screen: "live", interrupted: false } });
+      now({ state: HELD });
+      expect(picture()).toHaveFocus();
+      // Also when the browser only starts for it.
+      now(STARTING);
+      const take = screen.getByRole("button", { name: words.take });
+      take.focus();
+      fireEvent.click(take);
+      now({ state: HELD });
+      expect(picture()).toHaveFocus();
+    });
+
+    it("full screen that closes because the picture went away: the keys go on into the picture", () => {
+      const Panel = () => {
+        const [open, setOpen] = useState(true);
+        const trigger = useRef<HTMLButtonElement>(null);
+        return (
+          <NextIntlClientProvider locale="en" messages={en}>
+            <button ref={trigger} type="button">Full</button>
+            <ScreenView chatId="focus-full" active layout="panel" fullscreen={{ open, onOpenChange: setOpen, trigger }} />
+          </NextIntlClientProvider>
+        );
+      };
+      setScreen({ state: HELD });
+      const page = render(<Panel />);
+      const now = (more: Parameters<typeof setScreen>[0]) => {
+        setScreen(more);
+        page.rerender(<Panel />);
+      };
+      expect(picture()).toHaveFocus();
+      now(STARTING);
+      now({ state: HELD });
+      expect(screen.queryByTestId("screen-fullscreen")).toBeNull();
+      expect(picture()).toHaveFocus();
+    });
+
+    it("a browser that reports the picture's layer as left when it is taken away does not lose the place", async () => {
+      setScreen({ state: HELD });
+      const page = render(view("focus-taken-away"));
+      const now = (more: Parameters<typeof setScreen>[0]) => {
+        setScreen(more);
+        page.rerender(view("focus-taken-away"));
+      };
+      fireEvent.focusOut(picture());
+      now({ connection: "lost", state: HELD });
+      await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
+      now({ state: HELD });
+      expect(picture()).toHaveFocus();
+    });
+  });
+
+  it("on the phone there is no second row of buttons behind full screen", () => {
+    const words = en.conversation.screen;
+    setScreen({ state: { control: "you", screen: "live", interrupted: false } });
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <ScreenView chatId="chat-1" active actions={<button type="button">Close</button>} />
+      </NextIntlClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: words.fullscreen }));
+    expect(screen.getAllByRole("button", { name: words.resume, hidden: true })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: words.onlyBack, hidden: true })).toHaveLength(1);
+  });
+
+  it("without a line both ways are off", () => {
+    const words = en.conversation.screen;
+    setScreen({ state: { control: "you", screen: "live", interrupted: false }, connection: "lost" });
+    renderLive("en");
+    for (const name of [words.resume, words.onlyBack]) expect(screen.getByRole("button", { name })).toBeDisabled();
+  });
+
+  it("says in German what each way does", () => {
+    const hook = setScreen({ state: { control: "you", screen: "live", interrupted: false } });
+    renderLive("de");
+    fireEvent.click(screen.getByRole("button", { name: "Nur zurückgeben" })); // lang-de-ok
+    expect(hook.send.done).toHaveBeenLastCalledWith({ resume: false });
+    fireEvent.click(screen.getByRole("button", { name: "Fertig, mach weiter" })); // lang-de-ok
+    expect(hook.send.done).toHaveBeenLastCalledWith({ resume: true });
+  });
+
   it("mounts the layer only while in control", () => {
     setScreen({ state: { control: "agent", screen: "live" } });
     renderLive();

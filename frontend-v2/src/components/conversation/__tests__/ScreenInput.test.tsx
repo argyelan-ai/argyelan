@@ -239,9 +239,16 @@ describe("ScreenInput", () => {
     expect(el.value).toBe("");
   });
 
+  it("asks once whether it may have the focus, also in development", () => {
+    const autoFocus = vi.fn(() => false);
+    render(<ScreenInput input={vi.fn()} rotated={false} width={200} height={100} label="Remote screen" autoFocus={autoFocus} />, { reactStrictMode: true });
+    expect(autoFocus).toHaveBeenCalledTimes(1);
+    expect(document.body).toHaveFocus();
+  });
+
   it("focuses on take over and on pointer down", () => {
     const input = vi.fn();
-    render(<ScreenInput input={input} rotated={false} width={200} height={100} label="Remote screen" autoFocus />);
+    render(<ScreenInput input={input} rotated={false} width={200} height={100} label="Remote screen" autoFocus={() => true} />);
     const el = screen.getByTestId("screen-input");
     const field = screen.getByRole("textbox");
     expect(field).toHaveFocus();

@@ -169,11 +169,13 @@ interface TurnProps {
   latest?: boolean;
   /** The chat's computer for the running last turn. */
   screen?: ReactNode;
+  /** The person just gave the browser back: that line above says why it goes on. */
+  handedBack?: boolean;
   /** Files of the chat's files folder this turn wrote last, one per line, main first (`newestResults`). */
   results?: string;
 }
 
-export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false, screen, results }: TurnProps) {
+export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false, screen, handedBack = false, results }: TurnProps) {
   const t = useTranslations("conversation");
   const { turn } = item;
   const steps = item.steps.filter((s) => !inSight(s));
@@ -216,7 +218,7 @@ export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen,
       {away && above ? <Divider>{away.label}</Divider> : null}
       {turn || steps.length ? (
         <div className="flex flex-col">
-          {turn?.trigger === "harness" ? <p className="pb-1 text-xs text-ui-muted-foreground">{t("turn.byItself")}</p> : null}
+          {turn?.trigger === "harness" && !handedBack ? <p className="pb-1 text-xs text-ui-muted-foreground">{t("turn.byItself")}</p> : null}
           {turn && !saidBelow ? (
             <button
               type="button"

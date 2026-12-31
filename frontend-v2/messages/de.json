@@ -7465,6 +7465,8 @@
       "taking": "Übernehme …",
       "you": "Du steuerst. Der Agent wartet.",
       "done": "Ich bin fertig",
+      "resume": "Fertig, mach weiter",
+      "onlyBack": "Nur zurückgeben",
       "givingBack": "Gebe zurück …",
       "keyboard": "Tastatur",
       "keyboardText": "Text für den Browser",
@@ -7483,6 +7485,8 @@
       "refusedCutUnconfirmed": "Der Agent konnte nicht sicher angehalten werden, deshalb kann gerade niemand übernehmen. Versuche es noch einmal.",
       "refusedDoorTaken": "Ein Programm auf diesem Computer blockiert den Browser. Schalte den Computer aus und wieder ein.",
       "refusedFailed": "Das hat nicht geklappt. Versuche es noch einmal.",
+      "refusedBadNote": "Diese Notiz geht so nicht. Ändere sie oder lass sie weg.",
+      "refusedAlreadyReturned": "Der Browser ist schon zurückgegeben.",
       "keyEnter": "Eingabetaste",
       "keyTab": "Tabulator",
       "keyBackspace": "Rücktaste",
@@ -7491,7 +7495,10 @@
       "keyUp": "Pfeil oben",
       "keyDown": "Pfeil unten",
       "keyRight": "Pfeil rechts",
-      "asleep": "Der Computer schläft. Deine nächste Nachricht weckt ihn."
+      "asleep": "Der Computer schläft. Deine nächste Nachricht weckt ihn.",
+      "addNote": "Etwas dazu sagen",
+      "note": "Für den Agenten, wenn du willst",
+      "noteCancel": "Ohne Notiz"
     },
     "result": {
       "open": "Öffnen",
@@ -7527,6 +7534,18 @@
       "pickNameTruncated": "{name}. Ergebnis wechseln",
       "pickPosition": "{at} von {count}",
       "andMore": "und {count} weitere"
+    },
+    "returned": {
+      "span": "Du hattest den Browser · {from} bis {to}",
+      "at": "Du hattest den Browser · {at}",
+      "had": "Du hattest den Browser",
+      "lostAt": "Verbindung verloren, Browser zurückgegeben · {at}",
+      "lost": "Verbindung verloren, Browser zurückgegeben",
+      "back": "Browser zurückgegeben",
+      "backAt": "Browser zurückgegeben · {at}",
+      "otherSpan": "Eine Person hatte den Browser · {from} bis {to}",
+      "otherAt": "Eine Person hatte den Browser · {at}",
+      "otherHad": "Eine Person hatte den Browser"
     }
   },
   "errorPage": {

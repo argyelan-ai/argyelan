@@ -3,6 +3,9 @@
 /** One step of the chain: icon on the line, what it did, what came of it. */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import { IconPlugConnectedX, IconPointer } from "@tabler/icons-react";
+import { useAppStore } from "@/lib/store";
+import type { NoteEvent } from "@/lib/chatCore/types";
 import { Spinner } from "@/components/foundation/Indicators";
 import type { LineDiff } from "@/lib/chatCore/lineDiff";
 import { exact, plain, stepDiffs, testSummary, type Note, type Step, type StepKind } from "@/lib/chatCore/steps";
@@ -142,6 +145,43 @@ function Compacted({ before, after }: { before: number; after: number }) {
   const t = useTranslations("conversation");
   const number = new Intl.NumberFormat(useLocale());
   return <span className="tabular-nums">{t("step.compacted", { before: number.format(before), after: number.format(after) })}</span>;
+}
+
+/** Only the server names an entry so; no journal and no transcript can
+ *  (`_key_ok` in chat_core/journal.py). Whatever else says `browser_returned`
+ *  is the agent's own word. */
+const RETURNED = /^returned:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const isBrowserReturned = (key: string, note: Note): note is NoteEvent =>
+  note.kind === "notice" && note.code === "browser_returned" && RETURNED.test(key);
+
+/** A person had the browser and it is back: one quiet line instead of a message
+ *  in their name. That the agent goes on shows in the turn below it. */
+export function BrowserReturned({ data }: { data: Record<string, string | number | boolean> }) {
+  const t = useTranslations("conversation.returned");
+  const locale = useLocale();
+  const time = (v: unknown) => {
+    const at = typeof v === "string" ? Date.parse(v) : NaN;
+    return Number.isNaN(at) ? null : new Intl.DateTimeFormat(locale === "de" ? "de-CH" : "en-GB", { timeStyle: "short" }).format(at);
+  };
+  const [from, to] = [time(data.from), time(data.to)];
+  const me = useAppStore((s) => s.currentUser?.id);
+  const mine = !!me && data.by === me;
+  const left = data.why === "connection";
+  const Icon = left ? IconPlugConnectedX : IconPointer;
+  return (
+    <span data-returned className="inline-flex items-start gap-2 text-xs">
+      <Icon aria-hidden className="mt-px size-3.5 shrink-0" stroke={1.75} />
+      <span>
+        {left
+          ? to ? t("lostAt", { at: to }) : t("lost")
+          : data.why !== "done"
+            ? to ? t("backAt", { at: to }) : t("back")
+            : from && to
+              ? from === to ? t(mine ? "at" : "otherAt", { at: to }) : t(mine ? "span" : "otherSpan", { from, to })
+              : t(mine ? "had" : "otherHad")}
+      </span>
+    </span>
+  );
 }
 
 /** One quiet sentence for what is neither a message nor a step. */
