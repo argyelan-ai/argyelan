@@ -13,12 +13,13 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field
+from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
 
-from app.config import (CHAT_PLACE_MEMORY_MB_DEFAULT, CHAT_PLACE_MEMORY_MB_MAX, CHAT_PLACE_MEMORY_MB_MIN,
-                        settings)
+from app.config import (CHAT_PLACE_CPUS_MIN, CHAT_PLACE_MEMORY_MB_DEFAULT, CHAT_PLACE_MEMORY_MB_MAX,
+                        CHAT_PLACE_MEMORY_MB_MIN, settings)
 from app.egress_proxy.binding import PLACEHOLDER_TOKEN
 from app.services.harness_compat import OMP_STREAM_IDLE_TIMEOUT_ENV
 from app.services.sealed_workloads import is_credential_name
@@ -31,6 +32,8 @@ CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID")
 PIDS_LIMIT = 2048
 #: Far below the default (1024): a place may use what is free, MC goes first.
 CPU_SHARES = 128
+#: ADR-122 §6: the smallest CPU limit a place may have, in nanoseconds.
+CPU_LIMIT_NANOS_MIN = int(CHAT_PLACE_CPUS_MIN * 1_000_000_000)
 #: ADR-122 §6. Default memory of a place (CHAT_PLACE_MEMORY_MB; measured: omp
 #: idle 0.2-0.24 GiB; screen, browser and one page about 0.6 GiB, while omp
 #: works in it up to 0.83 GiB).
@@ -95,6 +98,19 @@ def memory_limit_bytes() -> int:
     return settings.chat_place_memory_mb * 1024 ** 2
 
 
+def cpus_text(cpus: Decimal | None = None) -> str:
+    """The ``--cpus`` text of a new place, or empty for no limit."""
+    cpus = settings.chat_place_cpus if cpus is None else cpus
+    return "" if not cpus else format(cpus.normalize(), "f")
+
+
+def cpus_nanos(cpus: Decimal | None = None) -> int:
+    """Docker's NanoCpus for the ``--cpus`` text: the CLI reads it as float64
+    and truncates to nanoseconds (the same arithmetic as Python's float)."""
+    text = cpus_text(cpus)
+    return 0 if not text else int(float(text) * 1_000_000_000)
+
+
 def memory_text(mb: int | None = None) -> str:
     """What the agent is told about its place's memory: exact in GB when it is
     a whole or half GB, else the exact MB."""
@@ -146,6 +162,11 @@ class Template:
     extra_labels: tuple[str, ...] = ()
     sockets_volume: str = SOCKETS_VOLUME
     memory_bytes: int = field(default_factory=memory_limit_bytes)
+    cpus: Decimal = field(default_factory=lambda: settings.chat_place_cpus)
+
+    @property
+    def cpus_nanos(self) -> int:
+        return cpus_nanos(self.cpus)
 
     def mounts(self) -> list[dict[str, Any]]:
         """``HostConfig.Mounts`` as Docker reports it for this place."""
@@ -169,8 +190,10 @@ class Template:
             args += ["--cap-add", cap]
         args += ["--security-opt", "no-new-privileges", "--security-opt", f"seccomp={SECCOMP_PROFILE}",
                  "--pids-limit", str(PIDS_LIMIT), "--memory", str(self.memory_bytes),
-                 "--memory-swap", str(self.memory_bytes), "--cpu-shares", str(CPU_SHARES),
-                 "--restart", "no", "--entrypoint", ENTRYPOINT]
+                 "--memory-swap", str(self.memory_bytes), "--cpu-shares", str(CPU_SHARES)]
+        if cpus := cpus_text(self.cpus):
+            args += ["--cpus", cpus]
+        args += ["--restart", "no", "--entrypoint", ENTRYPOINT]
         for m in self.mounts():
             spec = f"type={m['Type']},src={m['Source']},dst={m['Target']}"
             if m.get("Subpath"):
@@ -264,6 +287,12 @@ def check_place_inspect(doc: Mapping[str, Any], t: Template, image_id: str | Non
                 v.append("memory_limit")
             if not _swap_is_memory(swap, t.memory_bytes, swap_limited):
                 v.append("memory_swap")
+    cpus = host.get("NanoCpus")
+    if previous:
+        if type(cpus) is not int or not (cpus == 0 or cpus >= CPU_LIMIT_NANOS_MIN):
+            v.append("cpu_limit")
+    elif type(cpus) is not int or cpus != t.cpus_nanos:
+        v.append("cpu_limit")
     if host.get("CpuShares") != CPU_SHARES:
         v.append("cpu_shares")
     if (host.get("RestartPolicy") or {}).get("Name") not in ("no", ""):

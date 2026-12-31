@@ -137,6 +137,14 @@ A backend from before this addendum knows only 1536 MB: it would stop a running 
 
 On a machine whose kernel cannot limit swap (`docker info`: `SwapLimit` false; seen on a NAS system) Docker reports `-1` for swap whatever was asked, and every computer was refused. There, and only when Docker itself says so, `-1` is accepted. The question is asked only for a computer that says `-1`; while Docker gives no clear answer nothing is started, stopped or replaced. The memory limit holds as before; without swap on the machine nothing else changes, with swap a computer may use some of it, which the log says once.
 
+### Addendum 2026-12-31 (§6): the CPU limit is a setting
+
+The CPU limit of a chat's computer is an operator setting, `CHAT_PLACE_CPUS` (decimal cores): empty or 0 means no limit, so nothing changes for an install that does not set it; otherwise at least 0.5, at most the machine's cores (`os.cpu_count()`; not checked when unknown), with at most two decimals. Any other value, including more cores than the machine has, stops the backend and worker at start with a clear message, never silently corrected. The start command gets `--cpus` only when a limit is set; with no limit it stays byte for byte as before. `docker run` remains the last authority when the core count is unknown to the setting.
+
+A computer started with a limit keeps it until its next start. The outside check reads `HostConfig.NanoCpus` (0 for no limit): strict after a start, and while the computer runs it accepts 0 or any limit of at least 0.5 cores; the next start makes it new with the current value. Containers made before this addendum report `NanoCpus` 0 and are therefore valid while running and renewed at their next start, by the same `previous` check as memory. The expected `NanoCpus` comes from Docker's own conversion of the same `--cpus` text, so float rounding cannot fail a valid limit.
+
+Backend and worker should carry the same value (compose maps one setting). If they differ, a running computer is not refused by either; the process that starts a stopped computer renews it with its own value.
+
 ## Alternatives
 
 - **omp starts a visible browser itself.** Rejected: the sandbox is switched off in omp's code, the browser dies with omp, and nothing stands between agent and browser when a person takes over.
