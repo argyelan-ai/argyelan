@@ -123,3 +123,10 @@ describe("newChatChoices — the core runs (one chat view)", () => {
     expect(c.onlyOne.map((a) => a.id)).toEqual(["hermes"]);
   });
 });
+
+describe("isAgentAliveForNewChat — container_state null (needs no agent container)", () => {
+  it("a container-less agent whose chat gets a place is alive even while its status says offline", () => {
+    const a = agent({ id: "p", container_state: null, status: "offline", last_seen_at: null });
+    expect(isAgentAliveForNewChat(a, NOW)).toBe(true);
+  });
+});

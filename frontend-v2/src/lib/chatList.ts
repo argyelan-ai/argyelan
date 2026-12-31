@@ -31,9 +31,10 @@ import { modelDisplayName } from "@/lib/modelDisplayName";
 export type ChatListState = "waiting" | "working" | "off" | "idle";
 
 /** What the session lists say about an agent's session beyond its status:
- *  host rows carry `session_running`, container rows `container_state`,
- *  both `last_seen_at` (heartbeat). Each is optional — a row without them
- *  makes no claim either way. */
+ *  host rows carry `session_running`, container rows `container_state`
+ *  (`null` = the agent needs no container of its own: its chats get a place,
+ *  ADR-121), both `last_seen_at` (heartbeat). Each is optional — a row
+ *  without them makes no claim either way. */
 export type SessionFacts = {
   session_running?: boolean;
   container_state?: string | null;
@@ -53,6 +54,8 @@ export const SESSION_ALIVE_MS = 90_000;
  */
 export function isAgentOff(agent: SessionFacts, now: Date = new Date()): boolean {
   if (agent.session_running === false) return true;
+  // Needs no container of its own: no agent session exists to call off.
+  if (agent.container_state === null) return false;
   if (agent.container_state != null && agent.container_state !== "running") return true;
   if (agent.last_seen_at === null) return true;
   if (typeof agent.last_seen_at === "string") {
@@ -324,6 +327,7 @@ export type NewChatAgent = {
   name: string;
   status: string;
   agent_runtime?: string | null;
+  /** `null` = needs no agent container of its own: its chat gets a place. */
   container_state?: string | null;
   last_seen_at?: string | null;
   can_start_chat?: boolean | null;
@@ -348,6 +352,8 @@ export function isAgentAliveForNewChat(agent: NewChatAgent, now: Date = new Date
     const seen = Date.parse(agent.last_seen_at);
     return !Number.isNaN(seen) && now.getTime() - seen < NEW_CHAT_HOST_ALIVE_MS;
   }
+  // Needs no agent container: its chat gets a place of its own and can begin.
+  if (agent.container_state === null) return true;
   if (agent.container_state != null) return agent.container_state === "running";
   return agent.status !== "offline";
 }

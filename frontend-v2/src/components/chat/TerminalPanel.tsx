@@ -21,7 +21,7 @@ import { TERM_MIN_CONTRAST, TERM_FONT_FAMILY, TERM_COLS, TERM_ROWS, useTerminalS
 // One row of the docker/host session lists: the slim `SessionAgent` row the
 // backend sends (not the whole agent) plus the per-list state fields.
 export type AgentWithState = SessionAgent & {
-  container_state?: string;     // for cli-bridge / docker runtime
+  container_state?: string | null;  // null = needs no agent container (its chats get a place)
   session_running?: boolean;    // for host runtime
   session_name?: string;        // for host runtime
 };
@@ -238,11 +238,13 @@ export function TerminalPanel({ agent }: { agent: AgentWithState }) {
   if (!agentIsRunning(agent)) {
     const stateText = agent.agent_runtime === "host"
       ? (agent.session_running ? "running" : "idle")
-      : (agent.container_state ?? "unknown");
+      : agent.container_state === null ? null : (agent.container_state ?? "unknown");
     return (
       <div className="flex flex-col items-center justify-center flex-1 bg-[var(--color-bg-surface)] gap-3 text-xs" style={{ color: "var(--color-text-muted)" }}>
         <MonitorOff size={32} style={{ opacity: 0.3 }} />
-        <div>{t("sessionIs")} <span className="font-mono">{stateText}</span></div>
+        {stateText !== null && (
+          <div>{t("sessionIs")} <span className="font-mono">{stateText}</span></div>
+        )}
       </div>
     );
   }

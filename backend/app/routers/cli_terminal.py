@@ -753,7 +753,9 @@ class SessionAgentRow(BaseModel):
 
 
 class DockerSessionAgentRow(SessionAgentRow):
-    container_state: str
+    # None = the agent needs no container of its own: its chats get a place
+    # of their own (ADR-121) and begin without the agent's session.
+    container_state: str | None = None
 
 
 class HostSessionAgentRow(SessionAgentRow):
@@ -778,14 +780,17 @@ async def list_docker_session_agents(
     session: AsyncSession = Depends(get_session),
     current_user=Depends(require_user),
 ):
-    """All agents with an existing Docker container (running OR stopped).
+    """All agents with an existing Docker container (running OR stopped),
+    plus the agents whose chats get a place of their own (ADR-121).
 
     Filters:
     - cli-bridge runtime (no openclaw/host agents)
-    - Only agents for which their container exists (``mc-agent-{slug}``,
-      ``mc-sealed-{slug}`` for a sealed place)
+    - Either the agent's container exists (``mc-agent-{slug}``,
+      ``mc-sealed-{slug}`` for a sealed place), or its next core chat gets a
+      place: the same question ``chat_new.gets_a_place`` asks at creation.
 
-    Each returned agent gets container_state (running|exited|...).
+    ``container_state`` is (running|exited|...), or null when the agent needs
+    no container of its own.
     """
     result = await session.exec(
         select(Agent)
@@ -811,23 +816,25 @@ async def list_docker_session_agents(
     except Exception as e:
         logger.warning("docker ps failed: %s", e)
 
+    from app.routers.chat_new import gets_a_place
     from app.services.transcript_chat import last_chat_activities
 
-    chat_at = await last_chat_activities(
-        a for a in agents if _session_container(a) in container_state
-    )
-    filtered = []
+    kept: list[tuple[Agent, str | None]] = []
     for agent in agents:
         container_name = _session_container(agent)
         if container_name in container_state:
-            filtered.append(
-                DockerSessionAgentRow(
-                    **SessionAgentRow.of(agent, chat_at.get(agent.id)).model_dump(),
-                    container_state=container_state[container_name],
-                )
-            )
+            kept.append((agent, container_state[container_name]))
+        elif agent.can_start_core_chat and await gets_a_place(session, agent):
+            kept.append((agent, None))
 
-    return filtered
+    chat_at = await last_chat_activities(a for a, _ in kept)
+    return [
+        DockerSessionAgentRow(
+            **SessionAgentRow.of(agent, chat_at.get(agent.id)).model_dump(),
+            container_state=state,
+        )
+        for agent, state in kept
+    ]
 
 
 # ── Host Session Agents ───────────────────────────────────────────────────────
