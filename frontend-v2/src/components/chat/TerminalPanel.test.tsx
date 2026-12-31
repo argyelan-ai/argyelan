@@ -66,6 +66,25 @@ beforeEach(() => {
   };
 });
 
+describe("TerminalPanel — session state", () => {
+  it("a container-less agent shows no state word, never 'unknown'", () => {
+    setRole("admin");
+    render(<TerminalPanel agent={{ ...RUNNING, container_state: null } as AgentWithState} />);
+    expect(screen.queryByText(/unknown/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Session is/)).not.toBeInTheDocument();
+  });
+
+  it("a stopped container still shows its state, and a missing fact says unknown", () => {
+    setRole("admin");
+    const a = render(<TerminalPanel agent={{ ...RUNNING, container_state: "exited" } as AgentWithState} />);
+    expect(screen.getByText("exited")).toBeInTheDocument();
+    a.unmount();
+    const b = render(<TerminalPanel agent={{ ...RUNNING, container_state: undefined } as AgentWithState} />);
+    expect(screen.getByText("unknown")).toBeInTheDocument();
+    b.unmount();
+  });
+});
+
 describe("TerminalPanel — admin-only", () => {
   it.each(["viewer", "operator"])("%s sees a hint and opens no terminal", async (role) => {
     setRole(role);

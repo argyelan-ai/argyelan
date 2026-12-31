@@ -60,6 +60,68 @@ describe("useChatList — the core runs", () => {
     expect(result.current.olderCount).toBe(2); // Rex and the group; Nova is shown
   });
 
+  it("a fresh install with a container-less agent and no chats counts no older chat", async () => {
+    vi.spyOn(api.agents, "listDockerSessions").mockResolvedValue([
+      { ...agent("a1", "Nova"), container_state: null, can_start_core_chat: true,
+        last_chat_activity_at: null, last_task_activity_at: null },
+    ] as never);
+    vi.spyOn(api.agents, "listHostSessions").mockResolvedValue([]);
+    vi.spyOn(api.groups, "list").mockResolvedValue([] as never);
+    vi.spyOn(api.chatRecord, "listChats").mockResolvedValue({ enabled: true, coreOn: true, chats: [] } as never);
+    const { result } = renderHook(() => useChatList(), { wrapper: wrap() });
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.olderCount).toBe(0);
+  });
+
+  it("the empty default chat outside the core does not make 'Older chats' appear after the first new core chat", async () => {
+    vi.spyOn(api.agents, "listDockerSessions").mockResolvedValue([
+      { ...agent("a1", "Nova"), container_state: null, can_start_core_chat: true,
+        last_chat_activity_at: null, last_task_activity_at: null },
+    ] as never);
+    vi.spyOn(api.agents, "listHostSessions").mockResolvedValue([]);
+    vi.spyOn(api.groups, "list").mockResolvedValue([] as never);
+    vi.spyOn(api.chatRecord, "listChats").mockResolvedValue({
+      enabled: true, coreOn: true,
+      chats: [
+        rec({ id: "new-core", agentDefault: false, legacyAgentId: "a1", core: true, title: "New chat" }),
+        rec({ id: "empty-default", agentDefault: true, legacyAgentId: "a1", core: false, title: "Nova", lastActivityAt: null }),
+      ],
+    } as never);
+    const { result } = renderHook(() => useChatList(), { wrapper: wrap() });
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect([...result.current.today, ...result.current.earlier].map((e) => e.key)).toContain("chat:new-core");
+    expect(result.current.olderCount).toBe(0);
+  });
+
+  it("a container-less agent with a transcript time but no record chat still counts as older", async () => {
+    vi.spyOn(api.agents, "listDockerSessions").mockResolvedValue([
+      { ...agent("a1", "Nova"), container_state: null, can_start_core_chat: true,
+        last_chat_activity_at: "2026-12-24T08:00:00Z", last_task_activity_at: null },
+    ] as never);
+    vi.spyOn(api.agents, "listHostSessions").mockResolvedValue([]);
+    vi.spyOn(api.groups, "list").mockResolvedValue([] as never);
+    vi.spyOn(api.chatRecord, "listChats").mockResolvedValue({ enabled: true, coreOn: true, chats: [] } as never);
+    const { result } = renderHook(() => useChatList(), { wrapper: wrap() });
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.olderCount).toBe(1);
+  });
+
+  it("a container-less agent that has an old chat still counts as older", async () => {
+    vi.spyOn(api.agents, "listDockerSessions").mockResolvedValue([
+      { ...agent("a1", "Nova"), container_state: null, can_start_core_chat: true,
+        last_chat_activity_at: null, last_task_activity_at: null },
+    ] as never);
+    vi.spyOn(api.agents, "listHostSessions").mockResolvedValue([]);
+    vi.spyOn(api.groups, "list").mockResolvedValue([] as never);
+    vi.spyOn(api.chatRecord, "listChats").mockResolvedValue({
+      enabled: true, coreOn: true,
+      chats: [rec({ id: "old-1", agentDefault: true, legacyAgentId: "a1", core: false, title: "Nova" })],
+    } as never);
+    const { result } = renderHook(() => useChatList(), { wrapper: wrap() });
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.olderCount).toBe(1);
+  });
+
   it("shows nothing (not the old list for a moment) until the record has answered", async () => {
     let answer: (v: unknown) => void = () => {};
     arrange(new Promise((r) => { answer = r; }));

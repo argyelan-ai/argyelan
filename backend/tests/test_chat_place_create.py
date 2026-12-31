@@ -242,3 +242,32 @@ async def test_container_less_listing_asks_the_same_place_question_as_create(
 
     switches.setattr(settings, "chat_core_mode", "off")
     assert str(good.id) not in await _docker_rows(client, await _admin())
+
+
+async def test_container_less_listing_requires_can_start_core_chat(
+    client, switches, make_agent, monkeypatch
+):
+    from app.services import acp_chat_chats
+
+    runtime = await make_runtime()
+    agent = await make_agent(name="Omp", slug="omp-nocore", harness="omp", runtime_id=runtime.id)
+    monkeypatch.setattr(acp_chat_chats, "can_start_core_chat", lambda _a: False)
+    rows = await _docker_rows(client, await _admin())
+    assert str(agent.id) not in rows
+
+
+async def test_docker_ps_failure_still_answers_container_less_agents(client, switches, make_agent):
+    from unittest.mock import patch
+
+    runtime = await make_runtime()
+    agent = await make_agent(name="Omp", slug="omp-docker-fail", harness="omp", runtime_id=runtime.id)
+
+    async def failing_exec(*args, **kwargs):
+        raise OSError("docker unavailable")
+
+    with patch("asyncio.create_subprocess_exec", side_effect=failing_exec):
+        r = await client.get("/api/v1/docker-sessions/agents", headers=await _admin())
+    assert r.status_code == 200, r.text
+    rows = {row["id"]: row for row in r.json()}
+    assert str(agent.id) in rows
+    assert rows[str(agent.id)]["container_state"] is None

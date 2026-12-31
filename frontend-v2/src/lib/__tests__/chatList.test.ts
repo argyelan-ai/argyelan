@@ -225,6 +225,50 @@ describe("buildChatList — further chats of an agent (chats slice S2)", () => {
     expect(buildChatList(input({ coreOnly: true, recordChats: [] }))).toEqual([]);
   });
 
+  it("coreOnly: a core chat whose agent is known active is listed without the agent row", () => {
+    const list = buildChatList(input({
+      coreOnly: true,
+      agents: [],
+      recordChats: [rec({
+        id: "c-core", core: true, legacyAgentId: "not-listed", agentArchived: false,
+        title: "Lost chat", model: "m1", modelLabel: "Model One",
+      })],
+    }));
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      key: "chat:c-core", id: "not-listed", title: "Lost chat",
+      model: "m1", modelLabel: "Model One", state: "idle",
+      href: "/chat?id=c-core&enter=1",
+    });
+    expect(list[0].state).not.toBe("off");
+  });
+
+  it("coreOnly: an older server without agentArchived keeps today's rule (only a listed agent)", () => {
+    const list = buildChatList(input({
+      coreOnly: true,
+      agents: [],
+      recordChats: [rec({ id: "c-core", core: true, legacyAgentId: "not-listed" })],
+    }));
+    expect(list).toEqual([]);
+  });
+
+  it("coreOnly: an archived agent's chat stays hidden even when the flag says so without an agent row", () => {
+    const list = buildChatList(input({
+      coreOnly: true,
+      agents: [],
+      recordChats: [rec({ id: "c-arch", core: true, legacyAgentId: "archived", agentArchived: true })],
+    }));
+    expect(list).toEqual([]);
+  });
+
+  it("coreOnly: an archived agent's chat is hidden even if its row is still in the agent list", () => {
+    const list = buildChatList(input({
+      coreOnly: true,
+      recordChats: [rec({ id: "c-arch", core: true, legacyAgentId: "a1", agentArchived: true })],
+    }));
+    expect(list).toEqual([]);
+  });
+
   it("without coreOnly the list is as before (another installation: the core is not running)", () => {
     const list = buildChatList(input({ recordChats: [rec({ id: "c-3", createdAt: today(2), core: false, harness: "omp" })] }));
     expect(list.map((e) => e.key)).toContain("group:g1");

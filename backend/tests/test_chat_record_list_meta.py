@@ -128,3 +128,20 @@ async def test_a_name_the_cached_catalogue_holds_is_used_without_asking_the_prov
 async def test_a_model_the_catalogue_does_not_name_has_no_label(make_agent):
     chat = await _chat(make_agent, await _runtime("org/DeepSeek-V4.1-Flash"))
     assert (await _rows())[str(chat.id)]["modelLabel"] is None
+
+
+async def test_a_row_says_when_its_agent_is_archived(make_agent):
+    from app.models.chat_record import Chat
+    from app.utils import utcnow
+
+    rt = await _runtime("M")
+    active = await _chat(make_agent, rt)
+    archived = await make_agent(name="Gone", slug=f"gone-{uuid.uuid4().hex[:6]}", harness="omp",
+                                runtime_id=rt.id, model="m", archived_at=utcnow())
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        other = Chat(title="T", harness="omp", legacy_agent_id=archived.id, agent_default=False)
+        s.add(other)
+        await s.commit()
+    rows = await _rows()
+    assert rows[str(active.id)]["agentArchived"] is False
+    assert rows[str(other.id)]["agentArchived"] is True

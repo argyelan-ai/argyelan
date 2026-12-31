@@ -5,7 +5,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { usePathname } from "next/navigation";
 import { api } from "@/lib/api";
-import { buildChatList, sectionChats, type ChatListSections } from "@/lib/chatList";
+import { buildChatList, sectionChats, type ChatListInput, type ChatListSections } from "@/lib/chatList";
 import { useInbox } from "@/hooks/useInbox";
 
 /**
@@ -120,20 +120,33 @@ export function useChatList(): ChatListResult {
   // The core runs (the record says so): the list holds only its chats.
   const coreOn = record?.coreOn === true;
   const built = useMemo(() => {
-    const input = {
+    const recordChats = Array.isArray(record?.chats) ? record.chats : [];
+    const input: ChatListInput = {
       agents: [...(Array.isArray(dockerAgents) ? dockerAgents : []), ...(Array.isArray(hostAgents) ? hostAgents : [])],
       groups: (Array.isArray(groups) ? groups : []).filter((g) => !g.archived_at),
       headRuns: inbox.headQuestions,
       approvals: inbox.approvals,
-      recordChats: Array.isArray(record?.chats) ? record.chats : [],
+      recordChats,
     };
-    const all = buildChatList(input);
+    // A container-less agent exists in the session answer only to offer a
+    // core chat; with no old session at all it is not an "older chat". One
+    // that has an old session (a transcript time or a chat outside the core)
+    // counts, as every agent row did before.
+    const all = buildChatList({
+      ...input,
+      agents: input.agents.filter(
+        (a) =>
+          a.container_state !== null ||
+          a.last_chat_activity_at != null ||
+          recordChats.some((c) => c.legacyAgentId === a.id && c.core !== true && c.lastActivityAt != null),
+      ),
+    });
     if (!coreOn) return { sections: sectionChats(all), olderWaiting: 0, olderCount: 0 };
     const core = buildChatList({ ...input, coreOnly: true });
     const shown = new Set(core.map((e) => e.key));
     // An agent's own chat that lives in the core is shown as `chat:<id>`; the
     // old list has it as the row `agent:<id>`. It is the same chat: not older.
-    for (const c of input.recordChats) if (c.agentDefault && c.legacyAgentId && shown.has(`chat:${c.id}`)) shown.add(`agent:${c.legacyAgentId}`);
+    for (const c of recordChats) if (c.agentDefault && c.legacyAgentId && shown.has(`chat:${c.id}`)) shown.add(`agent:${c.legacyAgentId}`);
     return {
       sections: sectionChats(core),
       olderWaiting: all.filter((e) => e.state === "waiting" && !shown.has(e.key)).length,
