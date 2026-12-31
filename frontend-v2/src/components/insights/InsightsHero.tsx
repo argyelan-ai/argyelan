@@ -11,8 +11,8 @@
  *   ▇▇▇▇▇▇▇▇▇▇▇▇▇▇                 $0.29  paid
  *   Answers …  four kinds
  *
- * List price and paid money are never added up. On Local the tokens lead and
- * the price stands small beside them.
+ * List price and paid money are never added up. All, Cloud and Local lead with
+ * the list price; on Cloud and Local the tokens and the share stand beside it.
  */
 
 import { useRef, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref } from "react";
@@ -88,23 +88,16 @@ export function InsightsHero({
   return (
     <section data-region="hero" aria-labelledby="hero-heading">
       <div className="mt-1 grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-8 lg:grid-rows-[auto_1fr]">
-        {metric === "local" ? (
-          <div className="lg:row-span-2" data-testid="hero-local">
-            <Fact value={period && !hasUsage(slice) ? nothing : formatTokens(now.local.tokens, locale)} word={period && !hasUsage(slice) ? null : t("tokens")} loud end={localPrice} at={number} />
-            {share !== null ? <Below>{t("share", { share: formatPercent(share, locale) })}{incomplete && <> · <Incomplete why={missing} /></>}</Below> : (below ?? kept)}
-            {split}
-          </div>
-        ) : (
-          <div className="lg:row-span-2" data-testid="hero-list">
-            {!hasUsage(slice) ? (
-              <Fact value={nothing} word={null} loud at={number} />
-            ) : (
-              <Fact value={slice.list_usd === null ? tp("noPrice") : formatMoney(slice.list_usd, locale)} word={slice.list_usd === null ? null : t("list")} loud at={number} />
-            )}
-            {below ?? <Change now={slice.list_usd} before={before && pick(before, metric).list_usd} kind={period?.kind ?? null} none={kept} />}
-            {split}
-          </div>
-        )}
+        {/* What it is worth comes first on all three, so a switch compares like with like. */}
+        <div className="lg:row-span-2" data-testid="hero-list">
+          {!hasUsage(slice) ? (
+            <Fact value={nothing} word={null} loud at={number} />
+          ) : (
+            <Fact value={slice.list_usd === null ? tp("noPrice") : formatMoney(slice.list_usd, locale)} word={slice.list_usd === null ? null : t("list")} loud at={number} />
+          )}
+          {below ?? <Change now={slice.list_usd} before={before && pick(before, metric).list_usd} kind={period?.kind ?? null} none={kept} />}
+          {split}
+        </div>
 
         {metric === "cloud" ? (
           <div data-testid="hero-cloud">
@@ -115,6 +108,12 @@ export function InsightsHero({
           <div data-testid="hero-share">
             {metric === "all" && share !== null && <Fact value={formatPercent(share, locale)} word={t("local")} end={localPrice} />}
             {metric === "all" && share === null && period && <Fact value={"\u00a0"} word={null} />}
+            {metric === "local" && (
+              <div className="mb-8" data-testid="hero-local">
+                <Fact value={formatTokens(now.local.tokens, locale)} word={t("tokens")} />
+                {share !== null ? <Below>{t("share", { share: formatPercent(share, locale) })}</Below> : kept}
+              </div>
+            )}
             <WeekBars weeks={weeks} period={period} onPick={onPick} />
           </div>
         )}

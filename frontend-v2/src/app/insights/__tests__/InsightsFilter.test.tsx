@@ -326,7 +326,7 @@ describe("nothing moves under the finger", () => {
     expect(lines()).toBe(4);
     expect(screen.getByTestId("split-answer")).toHaveTextContent("Answers0$0.00");
     fireEvent.click(screen.getByRole("radio", { name: "Local" }));
-    expect(screen.getByTestId("hero-local").querySelectorAll("li")).toHaveLength(3);
+    expect(lines()).toBe(3);
   });
 
   it("says 0 only where nothing was counted, never for a split nobody knows or that did not load", async () => {
