@@ -13,6 +13,7 @@ not want a cloud dependency must not be forced to configure a cloud key.
 """
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
 from app.config import settings
@@ -119,6 +120,31 @@ async def test_local_endpoint_wins_over_a_configured_cloud_key():
         await transcriber(b"audio")
 
     assert call.await_args.kwargs["base_url"] == "http://host.docker.internal:8585/v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["", "local"])
+async def test_the_openai_key_never_goes_to_the_operators_own_address(provider):
+    """What leaves for that address is read from the request itself: whoever
+    runs it must not receive a credential of another service."""
+    settings.openai_api_key = "sk-test"
+    settings.stt_base_url = "http://192.0.2.7:8585/v1"
+    settings.stt_provider = provider
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"text": "hello"})
+
+    real = httpx.AsyncClient
+    with patch.object(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw)):
+        assert await (await get_voice_transcriber())(b"audio") == "hello"
+
+    (request,) = sent
+    assert request.url.host == "192.0.2.7"
+    # The raw list: printed as text, httpx hides the value of this header.
+    assert not [v for _, v in request.headers.raw if b"sk-test" in v]
+    assert b"sk-test" not in request.content
 
 
 # ── the explicit setting (ADR-120) ───────────────────────────────────────
