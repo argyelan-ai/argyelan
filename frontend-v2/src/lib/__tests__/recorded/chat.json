@@ -212,7 +212,8 @@
      "failedSessions": 0,
      "harnessLabel": "omp",
      "boxName": null,
-     "modelLabel": null
+     "modelLabel": null,
+     "agentArchived": false
     },
     {
      "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -243,7 +244,8 @@
      "failedSessions": 0,
      "harnessLabel": "omp",
      "boxName": null,
-     "modelLabel": null
+     "modelLabel": null,
+     "agentArchived": false
     },
     {
      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -274,7 +276,8 @@
      "failedSessions": 0,
      "harnessLabel": "omp",
      "boxName": null,
-     "modelLabel": null
+     "modelLabel": null,
+     "agentArchived": false
     },
     {
      "id": "99999999-9999-4999-8999-999999999999",
@@ -302,7 +305,8 @@
      "failedSessions": 0,
      "harnessLabel": "omp",
      "boxName": null,
-     "modelLabel": null
+     "modelLabel": null,
+     "agentArchived": false
     },
     {
      "id": "88888888-8888-4888-8888-888888888888",
@@ -330,7 +334,8 @@
      "failedSessions": 0,
      "harnessLabel": "omp",
      "boxName": null,
-     "modelLabel": null
+     "modelLabel": null,
+     "agentArchived": false
     }
    ],
    "enabled": true,
