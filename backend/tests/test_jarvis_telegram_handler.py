@@ -200,6 +200,8 @@ async def test_voice_note_uses_the_shared_stt_choice(
     (request,) = sent_requests
     assert request.url.host == expected_host
     assert request.url.path.endswith("/audio/transcriptions")
+    assert b'filename="voice.ogg"' in request.content
+    assert settings.jarvis_stt_model.encode() in request.content
     # Raw header values: printed as text, httpx hides Authorization.
     raw_values = [v for _, v in request.headers.raw]
     if expect_key:
@@ -207,6 +209,32 @@ async def test_voice_note_uses_the_shared_stt_choice(
     else:
         assert not [v for v in raw_values if b"sk-test" in v]
         assert b"sk-test" not in request.content
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trouble", ["unreachable", "error", "empty"])
+async def test_a_local_failure_never_asks_the_cloud(bot, enable_jarvis, monkeypatch, trouble):
+    """Local is a decision, not a first try."""
+    from tests.conftest import test_engine
+
+    _patch_brain(monkeypatch, text="Mach ich.")
+    monkeypatch.setattr("app.database.engine", test_engine)
+    monkeypatch.setattr(settings, "stt_provider", "local")
+    monkeypatch.setattr(settings, "stt_base_url", "http://192.0.2.7:8585/v1")
+    monkeypatch.setattr(settings, "openai_api_key", "sk-test")
+    hosts: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if trouble == "unreachable":
+            raise httpx.ConnectError("off", request=request)
+        return httpx.Response(500) if trouble == "error" else httpx.Response(200, json={"text": ""})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **kw))
+    await JarvisTelegramHandler(bot).handle_message({"chat": {"id": 12345}, "voice": {"file_id": "AbC"}})
+
+    assert hosts == ["192.0.2.7"]
 
 
 @pytest.mark.asyncio
