@@ -93,10 +93,10 @@ async def get_voice_transcriber():
                 return await brain.transcribe_audio(
                     audio,
                     filename=filename,
-                    # A local server does not check the key, but the OpenAI
-                    # client insists on one — any non-empty value satisfies it
-                    # without pretending a real credential exists.
-                    api_key=api_key or "local",
+                    # Never the OpenAI key: this address is the operator's own
+                    # choice and may be any machine (ADR-120: "sends no key").
+                    # The shared call insists on a value, so it gets a word.
+                    api_key="local",
                     model=(settings.stt_model or "").strip()
                     or settings.jarvis_stt_model,
                     base_url=local_url,

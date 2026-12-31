@@ -6,6 +6,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Fix: with an own speech-to-text address (`STT_BASE_URL`) and an OpenAI key both
+  configured, voice notes from the channels sent the OpenAI key to that address.
+  It never leaves for an own address now. If that address was a service that
+  wanted this very key, voice notes are no longer transcribed there; set
+  `STT_PROVIDER=cloud` for OpenAI itself.
 - Insights' server answer (`GET /api/v1/intelligence/overview`) takes an
   optional `from`/`to` calendar pair in the asked zone: sources, models,
   services and paid money then speak of those days, `period` names them (null
