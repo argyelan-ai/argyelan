@@ -150,6 +150,14 @@ def test_the_agent_of_a_place_is_told_about_its_computer(fleet, monkeypatch):
     assert "It has 1.5 GB of memory" in text and "{memory}" not in text
 
 
+def test_a_home_that_cannot_be_written_does_not_cost_the_agent_its_instructions(fleet, monkeypatch, tmp_path):
+    (tmp_path / "file").write_text("x")
+    monkeypatch.setenv("MC_PLACE", "1")
+    monkeypatch.setenv("OMP_HOME", str(tmp_path / "file" / "omp"))
+    text = Path(acp_client.default_command()[-1].split("=", 1)[1]).read_text(encoding="utf-8")
+    assert "of memory" in text and "{memory}" not in text
+
+
 @pytest.mark.parametrize("mb,label", [("4096", "4 GB"), ("1025", "1025 MB"), ("65536", "64 GB")])
 def test_a_place_is_told_the_memory_its_computer_really_has(fleet, monkeypatch, mb, label):
     monkeypatch.setenv("MC_PLACE", "1")

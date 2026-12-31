@@ -376,6 +376,21 @@ async def test_a_running_place_with_another_allowed_limit_keeps_running_until_it
     assert "MC_PLACE_MEMORY_MB=4096" in run and "MC_PLACE_MEMORY=4 GB" in run
 
 
+async def test_a_new_place_that_got_another_limit_than_asked_does_not_come_up(rig):
+    """The check after a start is strict: every allowed limit is only for one that runs already."""
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+
+    async def shrinks(args):
+        ran = await docker(args)
+        if args[0] == "run":
+            docker.containers[manager.name(pid)]["HostConfig"].update(Memory=2048 * 1024 ** 2, MemorySwap=2048 * 1024 ** 2)
+        return ran
+
+    manager._docker = shrinks
+    assert (await manager.ensure_on(pid)).status != "ready"
+
+
 def test_the_memory_text_tells_the_real_number():
     for mb, text in ((1024, "1 GB"), (1536, "1.5 GB"), (2048, "2 GB"), (4096, "4 GB"),
                      (1025, "1025 MB"), (65536, "64 GB")):

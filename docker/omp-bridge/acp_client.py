@@ -36,6 +36,7 @@ import select
 import signal
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -303,14 +304,16 @@ def _rendered_place_prompt() -> Optional[str]:
     if not text.strip():
         return None
     home = os.environ.get("OMP_HOME") or os.path.join(os.path.expanduser("~"), ".omp")
-    path = os.path.join(home, "place-prompt.md")
-    try:
-        os.makedirs(home, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
-    except OSError:
-        return None
-    return path
+    for folder in (home, tempfile.gettempdir()):
+        path = os.path.join(folder, "place-prompt.md")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            return path
+        except OSError as exc:
+            logger.warning("place prompt: cannot write %s (%s)", path, type(exc).__name__)
+    return None
 
 
 def card_prompt_args() -> list[str]:

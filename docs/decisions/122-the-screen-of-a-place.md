@@ -133,6 +133,8 @@ The memory limit of a chat's computer is an operator setting, `CHAT_PLACE_MEMORY
 
 A computer that is running with another allowed limit stays valid and works on (the outside check accepts every allowed limit while it runs, with swap equal to memory); it is made new with the current limit at its next start. The agent is told the real limit of its computer; a computer that is made new is told the new number. A container from before ADR-122 (`PREVIOUS_LIMITS`: 1 GiB, Docker's second gigabyte of swap, 512 processes, Docker's default seccomp) stays valid while it runs and is replaced at its next start. Limits with no limit, outside 1024..65536 MB, or swap unequal to memory are still refused, also while a computer runs.
 
+A backend from before this addendum knows only 1536 MB: it would stop a running computer with another limit and call it failed. So the setting is changed only after the update has reached backend and worker, and such computers are turned off before going back to an older version.
+
 ## Alternatives
 
 - **omp starts a visible browser itself.** Rejected: the sandbox is switched off in omp's code, the browser dies with omp, and nothing stands between agent and browser when a person takes over.
