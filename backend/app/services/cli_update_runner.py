@@ -299,7 +299,11 @@ async def _run_update(
         # BEFORE bumping the manifest so a failure leaves it clean and never
         # half-pinned.
         if tool == "omp" and not (sha256 and sha256_amd64):
-            release = await fetch_latest("omp")
+            try:
+                release = await fetch_latest("omp")
+            except httpx.HTTPError as e:  # the bridge's download is the way out
+                logger.warning("cli update: omp release digests not available (%s)", type(e).__name__)
+                release = {}
             if release.get("version") == to_version:
                 sha256 = sha256 or release.get("sha256")
                 sha256_amd64 = sha256_amd64 or release.get("sha256_amd64")

@@ -404,6 +404,30 @@ async def test_omp_update_cached_version_uses_release_digests_without_download(
     }
 
 
+async def test_omp_update_downloads_when_the_release_cannot_be_asked(async_session, fake_redis):
+    """GitHub's API refuses or is away: the bridge's download is the way out."""
+    manifest = FakeManifest({"omp": {"version": "3.0.0", "sha256": "old", "sha256_amd64": "old64"}})
+    await fake_redis.set(RedisKeys.cli_versions_cache(), json.dumps({"omp": {"latest": "3.1.0"}}))
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/agent-images/omp-sha256":
+            return httpx.Response(200, json={"sha256": "arm", "sha256_amd64": "x64"})
+        if request.url.path == "/agent-images/build":
+            return httpx.Response(200, json={"status": "started"})
+        if request.url.path == "/agent-images/build/status":
+            return httpx.Response(200, json={"state": "success", "returncode": 0, "log_tail": "ok"})
+        return httpx.Response(404)
+
+    async def refused(tool):
+        raise httpx.ConnectError("rate limit")
+
+    async with _harness(fake_redis, manifest=manifest, latest={}, handler=handler):
+        with patch.object(runner, "fetch_latest", refused):
+            await runner.run_update("omp", session=async_session)
+
+    assert manifest.data["omp"] == {"version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64"}
+
+
 async def test_omp_update_ignores_release_digests_of_another_version(
     async_session, fake_redis
 ):
