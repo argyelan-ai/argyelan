@@ -203,6 +203,7 @@ const ERROR_CODES = [
   "turn_interrupted",
   "stop_incomplete",
   "agent_silent",
+  "question_unanswered",
   "session_held",
   "copy_incomplete",
   "model_unreachable",

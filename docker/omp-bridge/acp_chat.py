@@ -294,7 +294,9 @@ _ALREADY_WORKING = "Agent is already processing"
 _RETRY_BUSY_S = 0.5
 #: A turn has no time limit. It ends by a clock only when the agent has shown
 #: no sign of life for this long and no question waits for a person. While a
-#: tool runs, the agent only has to answer (`ACPClient.answers`).
+#: tool runs, the agent only has to answer (`ACPClient.answers`): a tool that
+#: omp runs without a limit of its own (`timeout: 0`) and that hangs ends by
+#: Stop alone.
 #: Longer than the hour after which omp itself gives up on a silent model
 #: (``PI_STREAM_IDLE_TIMEOUT_MS``), so that omp says first what is wrong.
 QUIET_LIMIT_S = 4500.0
@@ -302,6 +304,16 @@ QUIET_LIMIT_S = 4500.0
 _CALL_OVER = ("completed", "failed", "error", "cancelled")
 AGENT_SILENT = "agent_silent"
 _AGENT_SILENT_TEXT = "The agent gave no sign of life for over an hour, so this reply was stopped."
+#: One ping without an answer ends nothing: so many in a row, so far apart.
+PING_TRIES = 3
+PING_AGAIN_S = 120.0
+#: Looks at the quiet clock further apart than this: the machine slept or was
+#: held, so the agent is asked before the time that passed counts against it.
+LOOK_GAP_S = 60.0
+#: So long a question holds the turn, and with it the chat's computer.
+QUESTION_OPEN_S = 24 * 3600.0
+QUESTION_UNANSWERED = "question_unanswered"
+_QUESTION_UNANSWERED_TEXT = "The question stayed unanswered for a day, so this reply was stopped."
 #: After a time limit: how long to wait for the agent's last words.
 _LAST_WORDS_S = 5.0
 
@@ -456,6 +468,14 @@ class ModeNotSet(acp_client.ACPError):
 class AgentSilent(acp_client.ACPTimeout):
     """No sign of life for `QUIET_LIMIT_S`."""
 
+    code, text = AGENT_SILENT, _AGENT_SILENT_TEXT
+
+
+class QuestionUnanswered(AgentSilent):
+    """A question stood open for `QUESTION_OPEN_S`: the turn ends the same way."""
+
+    code, text = QUESTION_UNANSWERED, _QUESTION_UNANSWERED_TEXT
+
 
 class ChatSession:
     """One long-lived ACP chat session: prompts in, transcript lines out.
@@ -534,7 +554,8 @@ class ChatSession:
         # and the tool calls it has not reported the end of.
         self._quiet_limit = quiet_limit
         self._now: Callable[[], float] = time.monotonic
-        self._alive_at = 0.0
+        self._alive_at = self._looked_at = 0.0
+        self._missed_pings = 0
         self._open_calls: set[str] = set()
         self._task_id = task_id
         # P3: ask the operator (question cards, plan approval). Opt-in per
@@ -3945,8 +3966,7 @@ class ChatSession:
             del self._elicitations[elicitation_id]
             client = self._client
         options = pending.get("options")
-        if options is not None:
-            pending["timer"].cancel()
+        pending["timer"].cancel()
         if action == "accept":
             reply = {"action": "accept", "content": content}
             status = "answered"
@@ -4545,7 +4565,8 @@ class ChatSession:
         # True once a reload in this turn failed: its `process_exit` card
         # already told the operator — no second card for the same cause.
         restart_failed = not_opened = False
-        time_is_up = silent = False
+        time_is_up = False
+        silent: Optional[AgentSilent] = None
         mode_not_set = False
         self._mapper.begin_turn()
         self._full_text = []
@@ -4600,7 +4621,7 @@ class ChatSession:
         except Exception as exc:  # noqa: BLE001 — a dead turn must still report
             error_text = f"{exc}"
             mode_not_set = isinstance(exc, ModeNotSet)
-            silent = isinstance(exc, AgentSilent)
+            silent = exc if isinstance(exc, AgentSilent) else None
             if silent or self._journal is not None and isinstance(exc, acp_client.ACPTimeout):
                 self._time_is_up()
                 time_is_up = True
@@ -4650,7 +4671,7 @@ class ChatSession:
         stop_reason = getattr(result, "stopReason", "") if result is not None else ""
         # A silent agent that had to be ended is replaced by `_finish_stop`;
         # its card says why, not that the process died.
-        alive = self._client_alive() or silent \
+        alive = self._client_alive() or silent is not None \
             or bool((stop or {}).get("opening"))  # nothing was given to it
         # Did the model answer at all (S1-R6)? Decided BEFORE the reply line
         # is written: omp's error line is cut off the end of the reply (the
@@ -4711,7 +4732,7 @@ class ChatSession:
             code, detail = _classify_turn(stop_reason, final_text, error_text, verdict) \
                 if not mode_not_set else (MODE_NOT_SET, error_text)
             if silent and code == "rpc_error":
-                code = AGENT_SILENT
+                code = silent.code
             if code:
                 outcome.update(code=code, detail=detail)
             if code == MODEL_UNREACHABLE:
@@ -4733,7 +4754,7 @@ class ChatSession:
                     if origin == ORIGIN_OPERATOR:
                         data |= retry_data(text, ran)
                 self._emit_error(code, detail, data=data or None,
-                                 text=_AGENT_SILENT_TEXT if code == AGENT_SILENT else None)
+                                 text=silent.text if silent and code == silent.code else None)
         if stop is not None and not self._finish_stop(stop, end_turn, asked=not silent):
             restart_failed = True
         if restart_failed and outcome["code"] is None:
@@ -4890,18 +4911,19 @@ class ChatSession:
         began itself: the message then waits here and goes out as soon as omp
         takes it. Stop ends the waiting (and omp's own work)."""
         self._sign_of_life()  # the clock starts with the message
+        self._looked_at = self._now()
         waited = False
         while True:
             try:
                 with self._asks():
                     return client.prompt(sid, text, timeout=self._quiet_left)
             except acp_client.ACPTimeout as exc:
-                raise AgentSilent(f"no sign of life from the agent for "
-                                  f"{self._quiet_limit / 60:.0f} minutes") from exc
+                raise self._given_up() from exc
             except acp_client.ACPError as exc:
-                if self._journal is None or _ALREADY_WORKING not in f"{exc}" \
-                        or self._quiet_left() <= 0:
+                if self._journal is None or _ALREADY_WORKING not in f"{exc}":
                     raise
+                if self._quiet_left() <= 0:
+                    raise self._given_up() from exc
             if not waited:
                 logger.info("the agent works by itself — the message waits")
             waited = True
@@ -4914,24 +4936,62 @@ class ChatSession:
     QUIET_LOOK_S = 5.0
 
     def _sign_of_life(self) -> None:
-        self._alive_at = self._now()
+        self._alive_at, self._missed_pings = self._now(), 0
+
+    def _question_overdue(self) -> bool:
+        """Caller holds `_lock`. Permission cards have a clock of their own."""
+        return any("options" not in e and self._now() - e["asked"] >= QUESTION_OPEN_S
+                   for e in self._elicitations.values())
+
+    def _given_up(self) -> AgentSilent:
+        with self._lock:
+            if self._question_overdue():
+                return QuestionUnanswered("no answer to the question for 24 hours")
+        return AgentSilent(f"no sign of life from the agent for {self._quiet_limit / 60:.0f} minutes")
+
+    def _question_left_open(self, elicitation_id: str) -> None:
+        """The day is over for a question that no prompt of ours waits on
+        (the agent asked while it worked by itself). Else `_quiet_left` ends
+        the turn."""
+        with self._lock:
+            if self._closed or self._prompt_out or elicitation_id not in self._elicitations:
+                return
+            client, sid = self._client, self._session_id
+        self._expire_elicitations(only=elicitation_id)
+        self._emit_error(QUESTION_UNANSWERED, "", text=_QUESTION_UNANSWERED_TEXT)
+        try:
+            client.cancel(sid)
+        except Exception as exc:  # noqa: BLE001 — the card is closed either way
+            logger.warning("cancel after an unanswered question failed: %s", exc)
 
     def _quiet_left(self) -> float:
         """How long the running prompt is still waited for before this is
-        asked again; 0 = the agent is silent for good. A question that waits
-        for a person is no silence, and neither is a tool that runs in an
-        agent that still answers (omp limits how long a tool may take)."""
+        asked again; 0 = it is given up (`_given_up`). A question that waits
+        for a person is no silence (for a day), and neither is a tool that
+        runs in an agent that still answers."""
         with self._lock:
+            now = self._now()
+            held, self._looked_at = now - self._looked_at > LOOK_GAP_S, now
+            if self._question_overdue():
+                return 0.0
             if self._elicitations:
                 self._sign_of_life()
-            left = self._alive_at + self._quiet_limit - self._now()
-            client, working = self._client, bool(self._open_calls)
-        if left <= 0 and working:
+            left = self._alive_at + self._quiet_limit - now
+            client = self._client
+            ask_first = held or left <= 0 and bool(self._open_calls or self._missed_pings)
+        if ask_first:
             # An in-memory agent has nothing to ask.
             ask = getattr(client, "answers", None)
             if ask is None or ask().wait(STOP_ANSWER_S):
                 self._sign_of_life()
                 left = self._quiet_limit
+            else:
+                self._missed_pings += 1
+                if self._missed_pings >= PING_TRIES:
+                    return 0.0
+                self._alive_at = self._now() - self._quiet_limit + PING_AGAIN_S
+                left = PING_AGAIN_S
+            self._looked_at = self._now()
         return max(0.0, min(left, self.QUIET_LOOK_S))
 
     def _note_call(self, update: dict, su: str) -> None:
@@ -5516,7 +5576,11 @@ class ChatSession:
             self._elicitations[elicitation_id] = {
                 "id": elicitation_id, "rpcId": rpc_id, "message": message,
                 "schema": schema, "at": _now_iso(), "planApproval": plan_approval, "plan": plan,
+                "asked": self._now(), "timer": threading.Timer(
+                    QUESTION_OPEN_S, self._question_left_open, (elicitation_id,)),
             }
+            self._elicitations[elicitation_id]["timer"].daemon = True
+            self._elicitations[elicitation_id]["timer"].start()
             self._write_state()  # first: the next daemon ends the cards it finds there
             self._emit_transcript(self._mapper.map_elicitation(
                 elicitation_id, message, schema, plan_approval=plan_approval, plan_cut=cut, plan_title=plan_title,
