@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from dataclasses import replace
 from decimal import Decimal
 
 import fakeredis.aioredis
@@ -246,6 +247,18 @@ def test_while_running_any_allowed_cpu_limit_is_accepted(monkeypatch, nano, ok):
     assert ("cpu_limit" in check_place_inspect(doc, t, IMAGE_ID, previous=True)) is (not ok)
     if nano != 2_000_000_000:
         assert "cpu_limit" in check_place_inspect(doc, t, IMAGE_ID)
+
+
+def test_a_computer_made_with_a_cpu_limit_is_refused_when_the_limit_goes_back_to_no_limit(monkeypatch):
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("2"))
+    t = _template()
+    old = _made(t)
+    assert check_place_inspect(old, t, IMAGE_ID) == []
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal(0))
+    new = replace(t, cpus=Decimal(0))
+    assert new.cpus_nanos == 0
+    assert "cpu_limit" in check_place_inspect(old, new, IMAGE_ID)
+    assert check_place_inspect(old, new, IMAGE_ID, previous=True) == []
 
 
 def test_missing_nanocpus_fails_even_when_no_limit_is_configured(monkeypatch):
@@ -547,6 +560,27 @@ async def test_a_computer_from_before_the_cpus_setting_is_renewed_at_its_next_st
     assert (await manager.ensure_on(pid)).status == "ready"
     assert ["rm", "-f", name] in docker.calls
     assert docker.containers[name]["HostConfig"]["NanoCpus"] == 2_000_000_000
+
+
+async def test_a_computer_made_with_a_cpu_limit_is_renewed_when_the_limit_goes_back_to_no_limit(rig, monkeypatch):
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("2"))
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert docker.containers[name]["HostConfig"]["NanoCpus"] == 2_000_000_000
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal(0))
+    docker.calls.clear()
+    await manager.reconcile()
+    await manager.ensure_on(pid)
+    assert (await row(pid)).state == "on" and docker.status(name) == "running"
+    assert not any(c[0] in ("stop", "rm", "run") for c in docker.calls)
+    assert docker.containers[name]["HostConfig"]["NanoCpus"] == 2_000_000_000
+    await manager.turn_off(pid)
+    docker.calls.clear()
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert ["rm", "-f", name] in docker.calls
+    assert docker.containers[name]["HostConfig"]["NanoCpus"] == 0
 
 
 async def test_a_machine_that_cannot_limit_swap_still_gets_its_places(rig):

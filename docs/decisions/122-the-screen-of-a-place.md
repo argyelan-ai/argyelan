@@ -143,7 +143,7 @@ The CPU limit of a chat's computer is an operator setting, `CHAT_PLACE_CPUS` (de
 
 A computer started with a limit keeps it until its next start. The outside check reads `HostConfig.NanoCpus` (0 for no limit): strict after a start, and while the computer runs it accepts 0 or any limit of at least 0.5 cores; the next start makes it new with the current value. Containers made before this addendum report `NanoCpus` 0 and are therefore valid while running and renewed at their next start, by the same `previous` check as memory. The expected `NanoCpus` is the exact decimal value in nanoseconds; measured on Docker 29.8, `--cpus 2.01` reports `2010000000`.
 
-Backend and worker should carry the same value (compose maps one setting). If they differ, a running computer is not refused by either; the process that starts a stopped computer renews it with its own value.
+Backend and worker should carry the same value (compose maps one setting). If they differ, a running computer is not refused by either; the process that starts a stopped computer renews it with its own value. A backend from before this addendum accepts a computer with a CPU limit while it runs, and the computer keeps that limit until its next start.
 
 ## Alternatives
 
