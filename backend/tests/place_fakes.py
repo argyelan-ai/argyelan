@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -25,7 +26,7 @@ MODEL_ID = "model-for-places"
 
 def _doc_from_run(args: list[str], image_ids: dict[str, str]) -> dict:
     it = iter(args[2:])
-    host = {"CapAdd": [], "SecurityOpt": [], "Mounts": [], "RestartPolicy": {"Name": ""}}
+    host = {"CapAdd": [], "SecurityOpt": [], "Mounts": [], "RestartPolicy": {"Name": ""}, "NanoCpus": 0}
     config = {"Labels": {}, "Env": [], "User": "agent"}
     name = image = None
     for arg in it:
@@ -54,6 +55,9 @@ def _doc_from_run(args: list[str], image_ids: dict[str, str]) -> dict:
             host["MemorySwap"] = int(next(it))
         elif arg == "--cpu-shares":
             host["CpuShares"] = int(next(it))
+        elif arg == "--cpus":
+            # Docker calculates the decimal cores exactly (measured, 29.8).
+            host["NanoCpus"] = int(Decimal(next(it)) * 1_000_000_000)
         elif arg == "--restart":
             host["RestartPolicy"] = {"Name": next(it)}
         elif arg == "--entrypoint":

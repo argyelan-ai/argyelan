@@ -1,4 +1,6 @@
 import os
+import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
@@ -10,6 +12,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 CHAT_PLACE_MEMORY_MB_MIN = 1024
 CHAT_PLACE_MEMORY_MB_MAX = 65536
 CHAT_PLACE_MEMORY_MB_DEFAULT = 1536
+#: The CPU limit of a chat's computer (ADR-122 §6): 0 = no limit, else at
+#: least half a core, at most the machine's cores, with at most two decimals.
+CHAT_PLACE_CPUS_DEFAULT = Decimal(0)
+CHAT_PLACE_CPUS_MIN = Decimal("0.5")
+CHAT_PLACE_CPUS_PATTERN = re.compile(r"(?:\d+(?:\.\d{1,2})?|\.\d{1,2})")
 
 
 class Settings(BaseSettings):
@@ -494,6 +501,35 @@ class Settings(BaseSettings):
     # affected. Read it through lead_auto_assign_effective().
     lead_auto_assign_new_tasks: bool | None = None
 
+    @field_validator("chat_place_cpus", mode="before")
+    @classmethod
+    def _valid_chat_place_cpus(cls, v):
+        """Cores: 0/empty = no limit, else 0.5..machine cores, two decimals."""
+        raw = v
+        if isinstance(v, bool) or v is None:
+            raise ValueError(
+                f"CHAT_PLACE_CPUS must be a decimal number of cores with at most two decimal places, got {raw!r}"
+            )
+        text = v.strip() if isinstance(v, str) else str(v)
+        if text == "":
+            return CHAT_PLACE_CPUS_DEFAULT
+        if not CHAT_PLACE_CPUS_PATTERN.fullmatch(text):
+            raise ValueError(
+                f"CHAT_PLACE_CPUS must be a decimal number of cores with at most two decimal places, got {raw!r}"
+            )
+        cores = Decimal(text)
+        if cores != 0 and cores < CHAT_PLACE_CPUS_MIN:
+            raise ValueError(
+                f"CHAT_PLACE_CPUS must be 0 (no limit) or at least {CHAT_PLACE_CPUS_MIN} cores, got {raw!r}"
+            )
+        if cores > 0:
+            available = os.cpu_count()
+            if available is not None and cores > available:
+                raise ValueError(
+                    f"CHAT_PLACE_CPUS asks for {cores} cores, but this machine has {available}"
+                )
+        return cores
+
     @field_validator("chat_place_memory_mb", mode="before")
     @classmethod
     def _valid_chat_place_memory_mb(cls, v):
@@ -604,6 +640,11 @@ class Settings(BaseSettings):
     # else stops the process at start, never silently corrected. A running
     # place keeps the limit it was made with until its next start.
     chat_place_memory_mb: int = CHAT_PLACE_MEMORY_MB_DEFAULT
+    # CPU cores of a chat's computer (ADR-122 §6). Env CHAT_PLACE_CPUS;
+    # empty or 0 = no limit, else 0.5 to this machine's cores, at most two
+    # decimals. An invalid value stops the process at start. A running place
+    # keeps the limit it was made with until its next start.
+    chat_place_cpus: Decimal = CHAT_PLACE_CPUS_DEFAULT
     # Seconds between the place manager's rounds (reconcile, quiet clock),
     # in the background-services process. Env PLACES_INTERVAL; 0 = no loop.
     places_interval: int = 60

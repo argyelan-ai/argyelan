@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+from decimal import Decimal
 
 import fakeredis.aioredis
 import pytest
@@ -157,6 +159,101 @@ def test_a_new_place_uses_the_configured_memory(monkeypatch):
 def test_a_new_place_passes_its_own_check():
     t = _template()
     assert check_place_inspect(_made(t), t, IMAGE_ID) == []
+
+
+def test_chat_place_cpus_defaults_empty_zero_and_accepts_two_decimals(monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 64)
+    monkeypatch.delenv("CHAT_PLACE_CPUS", raising=False)
+    assert Settings(_env_file=None).chat_place_cpus == Decimal(0)
+    for raw, expected in (("", 0), ("0", 0), ("0.0", 0), ("0.5", Decimal("0.5")),
+                          ("1.1", Decimal("1.1")), ("0.7", Decimal("0.7")),
+                          ("2.01", Decimal("2.01"))):
+        monkeypatch.setenv("CHAT_PLACE_CPUS", raw)
+        assert Settings(_env_file=None).chat_place_cpus == Decimal(expected)
+
+
+@pytest.mark.parametrize("bad", ["-1", "0.49", "many", "2.333", "1e2", "NaN", "inf", True])
+def test_chat_place_cpus_refuses_anything_else(monkeypatch, bad):
+    from pydantic import ValidationError
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 64)
+    monkeypatch.delenv("CHAT_PLACE_CPUS", raising=False)
+    with pytest.raises(ValidationError, match="CHAT_PLACE_CPUS"):
+        if isinstance(bad, str):
+            monkeypatch.setenv("CHAT_PLACE_CPUS", bad)
+            Settings(_env_file=None)
+        else:
+            Settings(_env_file=None, chat_place_cpus=bad)
+
+
+def test_chat_place_cpus_stops_at_the_machines_core_count(monkeypatch):
+    from pydantic import ValidationError
+
+    monkeypatch.setattr(os, "cpu_count", lambda: 2)
+    monkeypatch.setenv("CHAT_PLACE_CPUS", "3")
+    with pytest.raises(ValidationError, match=r"CHAT_PLACE_CPUS.*3.*2"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("CHAT_PLACE_CPUS", "2")
+    assert Settings(_env_file=None).chat_place_cpus == Decimal(2)
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    monkeypatch.setenv("CHAT_PLACE_CPUS", "64")
+    assert Settings(_env_file=None).chat_place_cpus == Decimal(64)
+
+
+def test_no_cpus_setting_leaves_the_start_command_and_inspect_as_today(monkeypatch):
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal(0))
+    t = _template()
+    run = t.run_args()
+    assert "--cpus" not in run
+    doc = _made(t)
+    assert doc["HostConfig"]["NanoCpus"] == 0
+    assert check_place_inspect(doc, t, IMAGE_ID) == []
+
+
+# Measured on Docker 29.8 (create, then inspect NanoCpus).
+@pytest.mark.parametrize("text,nanos", [
+    ("2.01", 2_010_000_000),
+    ("1.1", 1_100_000_000),
+    ("0.7", 700_000_000),
+    ("2.33", 2_330_000_000),
+    ("1.13", 1_130_000_000),
+    (".5", 500_000_000),
+    ("4", 4_000_000_000),
+])
+def test_docker_measured_cpus_map_to_exact_nanocpus(monkeypatch, text, nanos):
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal(text))
+    t = _template()
+    run = t.run_args()
+    assert run[run.index("--cpus") + 1] == format(Decimal(text).normalize(), "f")
+    assert t.cpus_nanos == nanos
+    doc = _made(t)
+    assert doc["HostConfig"]["NanoCpus"] == nanos
+    assert check_place_inspect(doc, t, IMAGE_ID) == []
+
+
+@pytest.mark.parametrize("nano,ok", [
+    (0, True), (500_000_000, True), (2_000_000_000, True), (2_010_000_000, True),
+    (None, False), (-1, False), (499_999_999, False), (False, False), ("2000000000", False),
+])
+def test_while_running_any_allowed_cpu_limit_is_accepted(monkeypatch, nano, ok):
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("2"))
+    t = _template()
+    doc = _made(t)
+    if nano is None:
+        doc["HostConfig"].pop("NanoCpus", None)
+    else:
+        doc["HostConfig"]["NanoCpus"] = nano
+    assert ("cpu_limit" in check_place_inspect(doc, t, IMAGE_ID, previous=True)) is (not ok)
+    if nano != 2_000_000_000:
+        assert "cpu_limit" in check_place_inspect(doc, t, IMAGE_ID)
+
+
+def test_missing_nanocpus_fails_even_when_no_limit_is_configured(monkeypatch):
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal(0))
+    t = _template()
+    doc = _made(t)
+    doc["HostConfig"].pop("NanoCpus", None)
+    assert "cpu_limit" in check_place_inspect(doc, t, IMAGE_ID)
 
 
 # ── the outside check, one wrong profile or limit at a time ─────────────
@@ -391,6 +488,67 @@ async def test_a_new_place_that_got_another_limit_than_asked_does_not_come_up(ri
     assert (await manager.ensure_on(pid)).status != "ready"
 
 
+async def test_a_new_place_starts_with_the_configured_cpu_limit(rig, monkeypatch):
+    manager, docker, runtime = rig
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("2"))
+    pid = await make_place(runtime)
+    assert (await manager.ensure_on(pid)).status == "ready"
+    run = next(c for c in docker.calls if c[0] == "run")
+    assert run[run.index("--cpus") + 1] == "2"
+    assert docker.containers[manager.name(pid)]["HostConfig"]["NanoCpus"] == 2_000_000_000
+
+
+async def test_a_new_place_that_got_another_cpu_limit_does_not_come_up(rig, monkeypatch):
+    manager, docker, runtime = rig
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("2"))
+    pid = await make_place(runtime)
+
+    async def removes_limit(args):
+        ran = await docker(args)
+        if args[0] == "run":
+            docker.containers[manager.name(pid)]["HostConfig"]["NanoCpus"] = 0
+        return ran
+
+    manager._docker = removes_limit
+    assert (await manager.ensure_on(pid)).status != "ready"
+
+
+async def test_backend_and_worker_with_different_cpu_limits_do_not_refuse_each_other(rig, monkeypatch):
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("2"))
+    assert (await manager.ensure_on(pid)).status == "ready"
+    # The other process has another value and checks the running computer.
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("4"))
+    docker.calls.clear()
+    await manager.reconcile()
+    await manager.ensure_on(pid)
+    assert (await row(pid)).state == "on" and docker.status(name) == "running"
+    assert not any(c[0] in ("stop", "rm", "run") for c in docker.calls)
+    assert docker.containers[name]["HostConfig"]["NanoCpus"] == 2_000_000_000
+
+
+async def test_a_computer_from_before_the_cpus_setting_is_renewed_at_its_next_start(rig, monkeypatch):
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal(0))
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert docker.containers[name]["HostConfig"]["NanoCpus"] == 0
+    monkeypatch.setattr(settings, "chat_place_cpus", Decimal("2"))
+    docker.calls.clear()
+    await manager.reconcile()
+    await manager.ensure_on(pid)
+    assert (await row(pid)).state == "on" and docker.status(name) == "running"
+    assert not any(c[0] in ("stop", "rm", "run") for c in docker.calls)
+    await manager.turn_off(pid)
+    docker.calls.clear()
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert ["rm", "-f", name] in docker.calls
+    assert docker.containers[name]["HostConfig"]["NanoCpus"] == 2_000_000_000
+
+
 async def test_a_machine_that_cannot_limit_swap_still_gets_its_places(rig):
     """Some Linux kernels know no limit for swap: Docker then says -1 whatever was asked."""
     manager, docker, runtime = rig
@@ -474,6 +632,19 @@ def test_chat_place_memory_setting_reaches_backend_and_worker():
             "${CHAT_PLACE_MEMORY_MB-1536}"
     example = (repo / ".env.example").read_text(encoding="utf-8")
     assert "CHAT_PLACE_MEMORY_MB" in example
+
+
+def test_chat_place_cpus_setting_reaches_backend_and_worker():
+    from pathlib import Path
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo / "docker-compose.yml").read_text(encoding="utf-8"))
+    for service in ("backend", "mc-worker"):
+        assert compose["services"][service]["environment"]["CHAT_PLACE_CPUS"] == "${CHAT_PLACE_CPUS:-}"
+    example = (repo / ".env.example").read_text(encoding="utf-8")
+    assert "CHAT_PLACE_CPUS" in example
 
 
 def test_the_place_check_module_names_no_other_limits():

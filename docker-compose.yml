@@ -318,6 +318,9 @@ services:
       # Mapped for backend AND mc-worker (same setting); invalid stops the boot.
       # `-`, not `:-`: an explicit empty value must reach Settings and stop it.
       CHAT_PLACE_MEMORY_MB: ${CHAT_PLACE_MEMORY_MB-1536}
+      # CPU cores of a chat's computer (ADR-122): empty/0 = no limit, else
+      # 0.5..machine cores, at most two decimals. Invalid stops the boot.
+      CHAT_PLACE_CPUS: ${CHAT_PLACE_CPUS:-}
       OMP_ACP_CHAT_JOURNAL: ${OMP_ACP_CHAT_JOURNAL:-0}
       OMP_ACP_CHAT_MAX_OPEN: ${OMP_ACP_CHAT_MAX_OPEN:-}
       RECOVERY_TIER2_SKIP_AGENT_SLUGS: ${RECOVERY_TIER2_SKIP_AGENT_SLUGS:-}
@@ -655,6 +658,9 @@ services:
       # Mapped for backend AND mc-worker (same setting); invalid stops the boot.
       # `-`, not `:-`: an explicit empty value must reach Settings and stop it.
       CHAT_PLACE_MEMORY_MB: ${CHAT_PLACE_MEMORY_MB-1536}
+      # CPU cores of a chat's computer (ADR-122): empty/0 = no limit, else
+      # 0.5..machine cores, at most two decimals. Invalid stops the boot.
+      CHAT_PLACE_CPUS: ${CHAT_PLACE_CPUS:-}
       OMP_ACP_CHAT_JOURNAL: ${OMP_ACP_CHAT_JOURNAL:-0}
       OMP_ACP_CHAT_MAX_OPEN: ${OMP_ACP_CHAT_MAX_OPEN:-}
       RECOVERY_TIER2_SKIP_AGENT_SLUGS: ${RECOVERY_TIER2_SKIP_AGENT_SLUGS:-}
