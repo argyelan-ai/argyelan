@@ -10,6 +10,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   chat computer stays waiting and the start is tried again; before, the message
   was marked as lost. A failed backup is also still reported when reading the
   earlier notices fails.
+- Fix: changing a runtime's address (scheme, host or port) no longer sends its
+  stored API key to the new one. `PATCH /api/v1/runtimes/db/{slug}` unbinds the
+  key, answers `api_key_unbound: true` and writes a warning to the activity
+  feed. To keep the key, name `api_key_secret_id` in the same request. A change
+  of the path alone keeps it.
 - Fix: with an own speech-to-text address (`STT_BASE_URL`) and an OpenAI key both
   configured, voice notes from the channels sent the OpenAI key to that address.
   It never leaves for an own address now. If that address was a service that

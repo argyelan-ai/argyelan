@@ -9,6 +9,7 @@ import re as _re
 import uuid
 from datetime import datetime, timezone
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlmodel import select
@@ -195,6 +196,20 @@ _TRIMMED_FIELDS = ("endpoint", "healthcheck_path", "control_url", "model_identif
 
 def _trim(v):
     return v.strip() if isinstance(v, str) else v
+
+
+def _endpoint_origin(endpoint: str | None):
+    """Where a request to ``endpoint`` goes: (scheme, host, port), read by the
+    client that sends it. A value without a readable host (rows older than the
+    address check) only equals itself."""
+    raw = (endpoint or "").strip()
+    try:
+        url = httpx.URL(raw)
+    except httpx.InvalidURL:
+        return raw
+    if not url.host:
+        return raw
+    return (url.scheme, url.host, url.port or {"http": 80, "https": 443}.get(url.scheme))
 
 
 class RuntimeCreate(BaseModel):
@@ -1448,6 +1463,10 @@ async def update_runtime_db(
     model_fields_set instead of exclude_none: an explicit null unbinds the
     runtime from the host/secret (prerequisite for DELETE /api/v1/hosts/{id},
     whose 409 guard only clears after unbind).
+
+    A stored API key belongs to the address it was entered for: a new scheme,
+    host or port unbinds it unless the same request names
+    ``api_key_secret_id``. The response says so (``api_key_unbound``).
     """
     rt = (await session.exec(select(Runtime).where(Runtime.slug == slug))).first()
     if not rt:
@@ -1473,6 +1492,7 @@ async def update_runtime_db(
     old_vision = rt.supports_vision
     old_reasoning = rt.supports_reasoning
     old_window = runtime_context_window(rt)
+    old_origin = _endpoint_origin(rt.endpoint)
     for k, v in changes.items():
         setattr(rt, k, v)
     if "host_id" in body.model_fields_set:
@@ -1481,6 +1501,13 @@ async def update_runtime_db(
         rt.host_id = body.host_id
     if "api_key_secret_id" in body.model_fields_set:
         rt.api_key_secret_id = body.api_key_secret_id
+    key_unbound = (
+        "api_key_secret_id" not in body.model_fields_set
+        and rt.api_key_secret_id is not None
+        and _endpoint_origin(rt.endpoint) != old_origin
+    )
+    if key_unbound:
+        rt.api_key_secret_id = None
     if body.model_fields_set & _LAUNCH_COMMAND_RULE_FIELDS:
         _require_launch_command(rt)
     # Validate BEFORE commit (same reasoning as create_runtime_db): a 4xx here
@@ -1522,6 +1549,16 @@ async def update_runtime_db(
                 "model_identifier %r does not back",
                 rt.slug, rt.display_name, ", ".join(drift), rt.model_identifier,
             )
+
+    if key_unbound:
+        await activity.emit_event(
+            session,
+            "runtime.api_key_unbound",
+            f"{rt.slug}: address changed, API key unbound — select the key again "
+            "if the new address should get it",
+            severity="warning",
+            detail={"slug": rt.slug},
+        )
 
     model_changed = "model_identifier" in changes and rt.model_identifier != old_model
     if model_changed:
@@ -1589,7 +1626,10 @@ async def update_runtime_db(
             logger.exception("slot window mirror failed for %s", rt_slug)
         await session.refresh(rt)
 
-    return await _runtime_row_response(session, rt)
+    return {
+        **await _runtime_row_response(session, rt),
+        "api_key_unbound": key_unbound,
+    }
 
 
 @router.delete("/db/{slug}", status_code=204)
