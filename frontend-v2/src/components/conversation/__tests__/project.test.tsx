@@ -33,6 +33,8 @@ let seen: { path: string; method: string; body: string | null }[];
 let list: () => { status: number; body: unknown };
 let action: () => { status: number; body: unknown };
 beforeEach(() => {
+  // Days read "3 July" only within their year: the clock stands still at the end of it.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-27T12:00:00Z") });
   window.localStorage.clear();
   chooseProject(null);
   server = new FakeServer();
@@ -49,6 +51,7 @@ beforeEach(() => {
   }));
 });
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.unstubAllGlobals();
 });
