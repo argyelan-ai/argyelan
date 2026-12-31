@@ -359,7 +359,7 @@ describe("buildChatList — dated by the chat, off when not started (user test 2
 
 describe("container_state null — the agent needs no container of its own", () => {
   const agentRow = {
-    id: "a1", name: "Lead", status: "offline", agent_runtime: "cli-bridge", harness: "omp",
+    id: "a1", name: "Lead", status: "offline" as const, agent_runtime: "cli-bridge", harness: "omp",
     container_state: null, last_seen_at: null, can_start_chat: true, can_start_core_chat: true,
     headless_chat: true, last_task_activity_at: null, last_chat_activity_at: null, updated_at: daysAgo(1),
   };
