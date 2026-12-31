@@ -150,10 +150,26 @@ done
 # The pictures of the chat (ADR-121 §7): omp keeps them in agent/blobs, which
 # is this computer's own layer. The link puts them into the mounted sessions
 # folder, so they outlive the computer. MC fills the same folder from an older
-# computer before it removes it.
-AGENT_DIR="$OMP_HOME/profiles/$OMP_PROFILE/agent"
-mkdir -p "$AGENT_DIR/sessions/.blobs"
-[ -L "$AGENT_DIR/blobs" ] || ln -sT sessions/.blobs "$AGENT_DIR/blobs"
+# computer before it removes it. Whatever stands in the way is put aside, and
+# nothing here stops the start: a chat without its pictures still answers.
+aside() {
+    mv -T "$1" "$1.aside-$(date +%s%N)" && echo "[place] WARN: put aside: $1"
+}
+link_pictures() {
+    agent="$OMP_HOME/profiles/$OMP_PROFILE/agent"
+    store="$agent/sessions/.blobs"
+    link="$agent/blobs"
+    mkdir -p "$agent/sessions" && chmod u+rwx "$agent/sessions" || return 1
+    if [ -L "$store" ] || { [ -e "$store" ] && [ ! -d "$store" ]; }; then aside "$store" || return 1; fi
+    mkdir -p "$store" && chmod u+rwx "$store" || return 1
+    [ "$(readlink "$link")" != sessions/.blobs ] || return 0
+    if [ -d "$link" ] && [ ! -L "$link" ]; then
+        cp -a -n "$link/." "$store/" || echo "[place] WARN: not every picture copied"
+    fi
+    if [ -e "$link" ] || [ -L "$link" ]; then aside "$link" || return 1; fi
+    ln -sT sessions/.blobs "$link"
+}
+link_pictures || echo "[place] WARN: pictures of this chat are not kept past this computer"
 
 # ── 5. The chat daemon, watched together with the forwarder ─────────────────
 python3 "$BRIDGE_DIR/acp_chat.py" --serve &

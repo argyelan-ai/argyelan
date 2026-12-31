@@ -208,6 +208,40 @@ def test_the_pictures_folder_leads_into_the_sessions_at_every_start(start):
     assert (agent / "sessions/.blobs/kept").read_text() == "x"
 
 
+@pytest.mark.parametrize("state", ["store_is_a_file", "store_is_a_dead_link", "blobs_is_a_folder",
+                                   "blobs_is_a_link_elsewhere", "sessions_is_closed"])
+def test_no_state_of_the_picture_folders_stops_the_start(start, state):
+    place = start()
+    agent = place.tmp / "home/.omp/profiles/mc-agent/agent"
+    store, blobs = agent / "sessions/.blobs", agent / "blobs"
+    (agent / "sessions").mkdir(parents=True)
+    if state == "store_is_a_file":
+        store.write_text("mine")
+    elif state == "store_is_a_dead_link":
+        store.symlink_to("/not/there")
+    elif state == "blobs_is_a_folder":
+        blobs.mkdir()
+        (blobs / "picture").write_text("x")
+    elif state == "blobs_is_a_link_elsewhere":
+        blobs.symlink_to("/not/there")
+    else:
+        (agent / "sessions").chmod(0o500)
+    code, out = place.run()
+    assert code == 7, out  # the daemon ran
+    assert os.readlink(blobs) == "sessions/.blobs" and store.is_dir() and not store.is_symlink()
+    aside = [p for folder in (agent, agent / "sessions") for p in folder.glob("*.aside-*")]
+    assert len(aside) == (0 if state == "sessions_is_closed" else 1), out
+    if state == "blobs_is_a_folder":
+        assert (store / "picture").read_text() == "x"
+
+
+def test_pictures_that_cannot_be_linked_are_a_warning_not_a_stop(start):
+    place = start()
+    place._stub(place.bin / "ln", "exit 1")
+    code, out = place.run()
+    assert code == 7 and "[place] WARN" in out, out
+
+
 def test_a_secret_or_a_gap_in_the_environment_stops_it_first(start):
     for name in ("INTERNAL_BOOTSTRAP_SECRET", "GH_TOKEN", "MC_TOKEN", "MC_TOKEN_SOMEBODY", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         place = start()

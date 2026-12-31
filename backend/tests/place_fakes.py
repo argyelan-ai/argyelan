@@ -4,8 +4,11 @@ own ``docker run`` arguments back into an inspect document, so what the
 template makes is what the outside check sees."""
 from __future__ import annotations
 
+import io
 import json
+import tarfile
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -16,10 +19,46 @@ from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
 from app.models.runtime import Runtime
 from app.services import docker_gateway, places
+from app.services.place_pictures import Archive
 from app.services.place_guard_client import PlaceGuardError
 from tests.conftest import test_engine
 
-LINKED = "linked"
+
+
+@dataclass(frozen=True)
+class Link:
+    """``agent/blobs`` as a symlink; ``files``: what is behind it (None: a loop)."""
+
+    target: str = "sessions/.blobs"
+    files: dict | None = None
+
+
+def _add(tar: tarfile.TarFile, top: str, files: dict) -> None:
+    """``files`` as Docker packs them: a ``dict`` is a sub folder, a ``Path`` a
+    link, ``HardLink`` a second name; every folder as closed as omp left it."""
+    folder = tarfile.TarInfo(top)
+    folder.type, folder.mode = tarfile.DIRTYPE, 0o500
+    tar.addfile(folder)
+    for leaf, content in files.items():
+        info = tarfile.TarInfo(f"{top}/{leaf}")
+        if isinstance(content, dict):
+            _add(tar, info.name, content)
+        elif isinstance(content, Path):
+            info.type, info.linkname = tarfile.SYMTYPE, str(content)
+            tar.addfile(info)
+        elif isinstance(content, HardLink):
+            info.type, info.linkname = tarfile.LNKTYPE, f"{top}/{content.to}"
+            tar.addfile(info)
+        else:
+            info.size, info.mode = len(content), 0o000
+            tar.addfile(info, io.BytesIO(content))
+
+
+@dataclass(frozen=True)
+class HardLink:
+    to: str
+
+
 IMAGE = "place-image:test"
 IMAGE_ID = "sha256:" + "a" * 64
 MODEL_ID = "model-for-places"
@@ -100,9 +139,10 @@ class FakeDocker:
         self.no_screen_user: set[str] = set()  # containers of an image from before the screen
         self.layer = 10**8
         #: omp's pictures folder per container: missing (never made), its files,
-        #: or LINKED (a computer that keeps them in the omp folder)
-        self.pictures: dict[str, dict | str] = {}
+        #: or a Link (``Link()``: a computer that keeps them in the omp folder)
+        self.pictures: dict[str, dict | Link] = {}
         self.cp_fails = False
+        self.cp_slow = 0  # bytes that arrived before the time was up
 
     def status(self, name: str) -> str | None:
         doc = self.containers.get(name)
@@ -157,34 +197,45 @@ class FakeDocker:
             if self.containers.pop(args[-1], None) is None:
                 return places.Ran(1, "", f"Error: No such container: {args[-1]}")
             return places.Ran(0, args[-1])
-        if verb == "cp":
-            return self._cp(args[1], Path(args[2]))
         if verb == "ps":
             return places.Ran(0, "".join(f"{n}\t{d['State']['Status']}\n" for n, d in self.containers.items()))
         raise AssertionError(f"unexpected docker call {args}")
 
 
-    def _cp(self, source: str, dest: Path) -> places.Ran:
-        """``docker cp <name>:<folder> <dest>`` as measured (29.x): a link is
-        copied as a link; what was never made is "Could not find the file"."""
+    async def archive(self, source: str, dest: Path, limit: int, seconds: float) -> Archive:
+        """``docker cp <name>:<path> -`` as measured (29.x): a folder comes as
+        ``blobs/…``, a link as itself, ``…/.`` follows it and comes as ``./…``."""
+        args = ["cp", source, "-"]
+        self.calls.append(args)
+        if self.drained and docker_gateway.deferred_in_drain(args):
+            raise docker_gateway.DockerDeferred(args, docker_gateway.DrainState(active=True, run_id="r1"))
         name, _, path = source.partition(":")
         if name not in self.containers:
-            return places.Ran(1, "", f"Error response from daemon: No such container: {name}")
+            return Archive(1, f"Error response from daemon: No such container: {name}")
         if self.cp_fails:
-            return places.Ran(1, "", "Error response from daemon: no space left on device")
-        files = self.pictures.get(name)
-        if files is None:
-            return places.Ran(1, "", f"Error response from daemon: Could not find the file {path} in container {name}")
-        if files == LINKED:
-            dest.symlink_to("sessions/.blobs")
-            return places.Ran(0, "")
-        dest.mkdir()
-        for leaf, content in files.items():
-            if isinstance(content, Path):
-                (dest / leaf).symlink_to(content)
+            return Archive(1, "Error response from daemon: input/output error")
+        follow = path.endswith("/.")
+        found = self.pictures.get(name)
+        if isinstance(found, Link):
+            if follow and found.files is None:
+                return Archive(1, f"Error response from daemon: lstat {path}: too many levels of symbolic links")
+            if follow:
+                found = found.files
+        if found is None:
+            return Archive(1, f"Error response from daemon: Could not find the file {path} in container {name}")
+        top = "." if follow else "blobs"
+        with tarfile.open(dest, "w") as tar:
+            if isinstance(found, Link):
+                info = tarfile.TarInfo(top)
+                info.type, info.linkname = tarfile.SYMTYPE, found.target
+                tar.addfile(info)
             else:
-                (dest / leaf).write_bytes(content)
-        return places.Ran(0, "")
+                _add(tar, top, found)
+        if dest.stat().st_size > limit or self.cp_slow:
+            with open(dest, "r+b") as fh:
+                fh.truncate(min(limit, self.cp_slow or limit))
+            return Archive(-9, "", "too_slow" if self.cp_slow else "too_large")
+        return Archive(0)
 
     def _exec(self, args: list[str]) -> places.Ran:
         name = next(a for a in args[1:] if a.startswith(("mc-place-", "argt-")))
@@ -303,7 +354,7 @@ def build(tmp: Path, *, locks=None, redis=None, enabled=lambda: True, disk=None)
     manager = places.PlaceManager(
         sessions=lambda: AsyncSession(test_engine, expire_on_commit=False),
         locks=locks or places.MemoryLocks(), root=tmp / "places", keys_root=tmp / "place-keys",
-        image=IMAGE, docker=docker, disk=disk or (lambda _path: None), daemon=daemon,
+        image=IMAGE, docker=docker, archive=docker.archive, disk=disk or (lambda _path: None), daemon=daemon,
         guard_send=guard.send, guard_served=guard.health,
         redis=_redis, clock=clock, monotonic=lambda: clock.mono, sleep=clock.sleep, enabled=enabled)
 

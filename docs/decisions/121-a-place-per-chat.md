@@ -256,13 +256,24 @@ stays in the session, so a file put back counts again). The entrypoint links
 so the outside check and an older MC see no difference, and no folder, mount
 or setting is new. A computer made before has the pictures in its own layer:
 before MC removes a computer to make it new, it copies them into
-`<id>/omp/.blobs` (`docker cp`, also from a stopped or paused one, first into
-a folder no computer mounts; only omp's file names, no link followed). If the
-copy fails the computer is not removed: a start says it failed, a renewal
-says no and changes nothing. They count as host disk, no longer towards the
-computer's own 5 GB, and go with the chat's omp folder. Both halves are
-needed: the backend and the omp image. Pictures lost before are not coming
-back.
+`<id>/omp/.blobs`, also from a stopped or paused one. It reads Docker's tar
+stream itself and writes only files with omp's names, so no link, folder or
+right of the computer's reaches the disk; only the link `sessions/.blobs` to a
+real folder counts as already kept, any other link is followed.
+
+No state of these folders stops a chat for good: what stands in the way (a
+link, a file, a folder at a picture's name) is put aside as `aside-…` in the
+omp folder or `….aside-…` in the computer, never followed or deleted, and
+logged; a folder the computer closed is opened again; the entrypoint only
+warns. A failure of Docker or the disk does keep the old computer: a start
+says it failed, a renewal says no and changes nothing, the next try can
+succeed. One copy is at most 2 GB and 300 s. Beyond that the computer is made
+new with what had arrived and a warning, because the next try would be cut in
+the same place and a chat must not wait for ever; the other pictures are lost.
+
+The pictures count as host disk, no longer towards the computer's own 5 GB,
+and go with the chat's omp folder. Both halves are needed: the backend and the
+omp image. Pictures lost before are not coming back.
 
 ### 7a. Showing what the agent made [T]
 

@@ -315,6 +315,11 @@ def _remove_tree(path: Path) -> None:
         return
     if not shutil.rmtree.avoids_symlink_attacks:  # pragma: no cover - every supported platform has it
         raise OSError("rmtree would follow links here")
+    # A computer may have left folders in there that nobody can empty.
+    place_pictures.writable(path)
+    for root, folders, _ in os.walk(path):  # follows no link
+        for name in folders:
+            place_pictures.writable(os.path.join(root, name))  # before it is entered
     shutil.rmtree(path)
 
 
@@ -341,6 +346,7 @@ def _waits(wait: bool, gone: Gone | None) -> dict:
 class PlaceManager:
     def __init__(self, *, sessions: Callable[[], AsyncSession], locks, root: Path, keys_root: Path,
                  image: str, docker: Callable[[list[str]], Awaitable[Ran]] = gateway_docker,
+                 archive: place_pictures.Copy = place_pictures.docker_archive,
                  disk: Callable[[Path], str | None] = place_disk.start_problem,
                  daemon: Callable[[str], Awaitable[dict | None]] = daemon_state,
                  guard_send=place_guard_client.send_places, guard_served=place_guard_client.guard_places,
@@ -354,6 +360,7 @@ class PlaceManager:
             from app.redis_client import get_redis as redis
         self._sessions, self._locks, self._root, self._keys = sessions, locks, root, keys_root
         self._image, self._docker, self._daemon = image, docker, daemon
+        self._archive = archive
         self._disk, self._disk_said = disk, {}
         self._swap_limited: bool | None = None  # not asked yet
         self._send, self._served, self._redis = guard_send, guard_served, redis
@@ -651,7 +658,7 @@ class PlaceManager:
     async def _pictures_kept(self, place_id: uuid.UUID) -> bool:
         """Before its container is removed to be made new (``place_pictures``)."""
         self.make_folders(place_id)
-        return await place_pictures.keep(self._docker, self.name(place_id), self.folder(place_id), PLACE_UID,
+        return await place_pictures.keep(self._archive, self.name(place_id), self.folder(place_id), PLACE_UID,
                                          _remove_tree)
 
     def _template(self, place_id: uuid.UUID, github: bool, env: dict[str, str]) -> Template:
