@@ -293,6 +293,7 @@ class PlaceManager:
         self._sessions, self._locks, self._root, self._keys = sessions, locks, root, keys_root
         self._image, self._docker, self._daemon = image, docker, daemon
         self._disk, self._disk_said = disk, {}
+        self._swap_limited: bool | None = None  # not asked yet
         self._send, self._served, self._redis = guard_send, guard_served, redis
         self._clock, self._mono, self._sleep, self._enabled = clock, monotonic, sleep, enabled
         self._prefix, self._label, self._extra, self._volume = prefix, label, extra_labels, sockets_volume
@@ -551,6 +552,25 @@ class PlaceManager:
             raise _Fail("inspect_failed")
         return items[0]
 
+    async def _swap_must_be_limited(self, doc: dict) -> bool:
+        """Only for a container that says -1 for swap: whether this machine's
+        kernel could have limited it, in Docker's own words. The CLI prints
+        "false" and ends with 0 also when nobody answers, so a word counts
+        only beside a server version, and only such a one is kept. Without it
+        nothing is decided: no computer is started, stopped or replaced on a guess."""
+        if (doc.get("HostConfig") or {}).get("MemorySwap") != -1:
+            return True
+        if self._swap_limited is None:
+            ran = await self._docker(["info", "-f", "{{.ServerVersion}} {{.SwapLimit}}"])
+            said = ran.stdout.split() if ran.returncode == 0 else []
+            if len(said) != 2 or said[1] not in ("true", "false"):
+                raise _Fail("swap_limit_unknown")
+            self._swap_limited = said[1] == "true"
+            if not self._swap_limited:
+                logger.warning("places: this machine's kernel cannot limit swap; a computer's memory limit holds, "
+                               "but it may use the machine's swap on top, if there is any")
+        return self._swap_limited
+
     async def _image_id(self) -> str:
         ran = await self._docker(["image", "inspect", "-f", "{{.Id}}", self._image])
         if ran.returncode != 0 or not ran.stdout.strip():
@@ -578,7 +598,8 @@ class PlaceManager:
         a running place may still have the limits it was made with."""
         doc = await self._inspect(place_id)
         violations = (["container_gone"] if doc is None
-                      else check_place_inspect(doc, t, image_id, previous=previous))
+                      else check_place_inspect(doc, t, image_id, previous=previous,
+                                               swap_limited=await self._swap_must_be_limited(doc)))
         if violations:
             await self._stop(place_id)
             logger.error("place_outside_check_failed place=%s violations=%s", place_id, ",".join(violations))
@@ -854,7 +875,7 @@ class PlaceManager:
         doc = await self._inspect(place_id)
         # Strict (without previous): a stopped place made with another allowed
         # memory limit is removed and made new with CHAT_PLACE_MEMORY_MB.
-        if doc is not None and check_place_inspect(doc, t, image_id):
+        if doc is not None and check_place_inspect(doc, t, image_id, swap_limited=await self._swap_must_be_limited(doc)):
             await self._remove(place_id)  # new image, another switch, or touched: renew
             doc = None
         renewed = doc is None and had_one

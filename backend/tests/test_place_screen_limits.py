@@ -391,6 +391,71 @@ async def test_a_new_place_that_got_another_limit_than_asked_does_not_come_up(ri
     assert (await manager.ensure_on(pid)).status != "ready"
 
 
+async def test_a_machine_that_cannot_limit_swap_still_gets_its_places(rig):
+    """Some Linux kernels know no limit for swap: Docker then says -1 whatever was asked."""
+    manager, docker, runtime = rig
+    docker.swap_limit = "false"
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert docker.containers[name]["HostConfig"]["MemorySwap"] == -1
+    await manager.reconcile()
+    assert (await row(pid)).state == "on"
+    await manager.turn_off(pid)
+    docker.calls.clear()
+    assert (await manager.ensure_on(pid)).status == "ready"
+    assert not any(c[0] in ("run", "rm") for c in docker.calls)  # nothing to renew
+    assert sum(c[0] == "info" for c in docker.calls) == 0  # asked once
+
+
+#: What `docker info` prints when the daemon or the proxy before it does not
+#: answer: an empty version, "false" and exit code 0 (measured, CLI 29.2.1).
+NO_ANSWER = [(0, " false\n"), (1, "29.8.2 false\n"), (1, "", "no answer"), (0, ""), (0, "29.8.2 maybe\n"), (0, "29.8.2 true\n")]
+
+
+@pytest.mark.parametrize("info", NO_ANSWER)
+async def test_no_swap_limit_is_refused_unless_docker_says_it_has_none(rig, info):
+    manager, docker, runtime = rig
+    pid = await make_place(runtime)
+    docker.info = info
+    docker.after_run = lambda doc: doc["HostConfig"].update(MemorySwap=-1)
+    assert (await manager.ensure_on(pid)).status != "ready"
+
+
+@pytest.mark.parametrize("info", NO_ANSWER[:-1])
+async def test_a_running_place_is_not_stopped_while_docker_does_not_say(rig, info):
+    manager, docker, runtime = rig
+    docker.swap_limit = "false"
+    pid = await make_place(runtime)
+    name = manager.name(pid)
+    assert (await manager.ensure_on(pid)).status == "ready"
+    manager._swap_limited = None  # the backend was restarted
+    docker.info = info
+    docker.calls.clear()
+    await manager.reconcile()
+    assert (await row(pid)).state == "on" and docker.status(name) == "running"
+    assert not any(c[0] in ("stop", "rm") for c in docker.calls)
+    docker.info = None  # it answers again: asked anew, and the place goes on
+    await manager.reconcile()
+    assert (await row(pid)).state == "on" and manager._swap_limited is False
+
+
+async def test_a_machine_that_limits_swap_is_never_asked(rig):
+    manager, docker, runtime = rig
+    await manager.ensure_on(await make_place(runtime))
+    await manager.reconcile()
+    assert not any(c[0] == "info" for c in docker.calls)
+
+
+@pytest.mark.parametrize("swap", [0, None, 2 * MEMORY_LIMIT_BYTES, MEMORY_LIMIT_BYTES - 1, "-1", True])
+@pytest.mark.parametrize("previous", [False, True])
+def test_a_machine_without_a_swap_limit_opens_only_that_one_value(swap, previous):
+    t = _template()
+    doc = _made(t)
+    doc["HostConfig"]["MemorySwap"] = swap
+    assert "memory_swap" in check_place_inspect(doc, t, IMAGE_ID, previous=previous, swap_limited=False)
+
+
 def test_the_memory_text_tells_the_real_number():
     for mb, text in ((1024, "1 GB"), (1536, "1.5 GB"), (2048, "2 GB"), (4096, "4 GB"),
                      (1025, "1025 MB"), (65536, "64 GB")):

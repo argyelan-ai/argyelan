@@ -206,8 +206,17 @@ def _seccomp_of(opts: list[str]) -> list[Any]:
     return found
 
 
+def _swap_is_memory(swap: Any, memory: int, limited: bool) -> bool:
+    """No hidden second amount of memory. On a machine whose kernel knows no
+    limit for swap Docker reports -1 whatever was asked: only that is let
+    through there, and only when Docker itself says so."""
+    if type(swap) is not int:
+        return False
+    return swap == memory or (not limited and swap == -1)
+
+
 def check_place_inspect(doc: Mapping[str, Any], t: Template, image_id: str | None, *,
-                        previous: bool = False) -> list[str]:
+                        previous: bool = False, swap_limited: bool = True) -> list[str]:
     """Every way ``doc`` (one ``docker inspect`` object) differs from ``t``.
     Empty = the place is as made. ``image_id`` None skips the image check.
     ``previous``: a place that runs may also have the limits it was made with
@@ -248,12 +257,12 @@ def check_place_inspect(doc: Mapping[str, Any], t: Template, image_id: str | Non
             if not isinstance(memory, int) or isinstance(memory, bool) \
                     or not MEMORY_LIMIT_BYTES_MIN <= memory <= MEMORY_LIMIT_BYTES_MAX:
                 v.append("memory_limit")
-            if memory is None or swap != memory:
+            if memory is None or not _swap_is_memory(swap, memory, swap_limited):
                 v.append("memory_swap")
         else:
             if memory != t.memory_bytes:
                 v.append("memory_limit")
-            if swap != t.memory_bytes:
+            if not _swap_is_memory(swap, t.memory_bytes, swap_limited):
                 v.append("memory_swap")
     if host.get("CpuShares") != CPU_SHARES:
         v.append("cpu_shares")

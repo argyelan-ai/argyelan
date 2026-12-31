@@ -135,6 +135,8 @@ A computer that is running with another allowed limit stays valid and works on (
 
 A backend from before this addendum knows only 1536 MB: it would stop a running computer with another limit and call it failed. So the setting is changed only after the update has reached backend and worker, and such computers are turned off before going back to an older version.
 
+On a machine whose kernel cannot limit swap (`docker info`: `SwapLimit` false; seen on a NAS system) Docker reports `-1` for swap whatever was asked, and every computer was refused. There, and only when Docker itself says so, `-1` is accepted. The question is asked only for a computer that says `-1`; while Docker gives no clear answer nothing is started, stopped or replaced. The memory limit holds as before; without swap on the machine nothing else changes, with swap a computer may use some of it, which the log says once.
+
 ## Alternatives
 
 - **omp starts a visible browser itself.** Rejected: the sandbox is switched off in omp's code, the browser dies with omp, and nothing stands between agent and browser when a person takes over.
