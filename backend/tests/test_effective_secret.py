@@ -213,10 +213,13 @@ async def test_jarvis_telegram_runs_with_vault_key(monkeypatch, env_empty, fake_
 
 async def test_jarvis_telegram_voice_note_uses_vault_key(monkeypatch, env_empty):
     import app.services.jarvis_telegram as jt
+    from jarvis_core import brain
 
+    monkeypatch.setattr(settings, "stt_base_url", "")
+    monkeypatch.setattr(settings, "stt_provider", "")
     await _vault("openai_api_key", VAULT_KEY)
     transcribe = AsyncMock(return_value="hallo")
-    monkeypatch.setattr(jt, "transcribe_audio", transcribe)
+    monkeypatch.setattr(brain, "transcribe_audio", transcribe)
     bot = AsyncMock()
     bot.get_file_bytes = AsyncMock(return_value=b"ogg")
     handler = jt.JarvisTelegramHandler(bot)

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 import app.redis_client
@@ -141,11 +142,80 @@ async def test_history_persists_across_messages(bot, enable_jarvis, monkeypatch)
 # ── voice flow ───────────────────────────────────────────────────────────
 
 
+@pytest.fixture
+def sent_requests(monkeypatch):
+    """Capture what really leaves for speech-to-text, with headers intact."""
+    from tests.conftest import test_engine
+    from app.services import voice_transcription
+
+    monkeypatch.setattr("app.database.engine", test_engine)
+    voice_transcription._announced.clear()
+    sent: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"text": "hello"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real(transport=httpx.MockTransport(answer), **kw),
+    )
+    return sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "provider, url, key, expected_host, expect_key",
+    [
+        ("local", "http://192.0.2.7:8585/v1", "sk-test", "192.0.2.7", False),
+        ("local", "", "sk-test", None, False),
+        ("cloud", "http://192.0.2.7:8585/v1", "sk-test", "api.openai.com", True),
+        ("cloud", "", "sk-test", "api.openai.com", True),
+        ("", "http://192.0.2.7:8585/v1", "sk-test", "192.0.2.7", False),
+        ("", "", "sk-test", "api.openai.com", True),
+        ("clod", "http://192.0.2.7:8585/v1", "sk-test", None, False),
+    ],
+)
+async def test_voice_note_uses_the_shared_stt_choice(
+    bot, enable_jarvis, monkeypatch, sent_requests,
+    provider, url, key, expected_host, expect_key,
+):
+    _patch_brain(monkeypatch, text="Mach ich.")
+    monkeypatch.setattr(settings, "stt_provider", provider)
+    monkeypatch.setattr(settings, "stt_base_url", url)
+    monkeypatch.setattr(settings, "openai_api_key", key)
+    handler = JarvisTelegramHandler(bot)
+    await handler.handle_message({"chat": {"id": 12345}, "voice": {"file_id": "AbC"}})
+
+    if expected_host is None:
+        assert sent_requests == []
+        assert bot.send_message.await_args.args[0] == (
+            "I could not understand the voice message - try again "
+            "or type it briefly."
+        )
+        return
+
+    (request,) = sent_requests
+    assert request.url.host == expected_host
+    assert request.url.path.endswith("/audio/transcriptions")
+    # Raw header values: printed as text, httpx hides Authorization.
+    raw_values = [v for _, v in request.headers.raw]
+    if expect_key:
+        assert b"Bearer sk-test" in raw_values
+    else:
+        assert not [v for v in raw_values if b"sk-test" in v]
+        assert b"sk-test" not in request.content
+
+
 @pytest.mark.asyncio
 async def test_voice_message_transcribes_and_echoes(bot, enable_jarvis, monkeypatch):
     captured = _patch_brain(monkeypatch, text="Mach ich.")
+    transcriber = AsyncMock(return_value="create a deploy task")
     monkeypatch.setattr(
-        jt, "transcribe_audio", AsyncMock(return_value="create a deploy task")
+        "app.services.voice_transcription.get_voice_transcriber",
+        AsyncMock(return_value=transcriber),
     )
     handler = JarvisTelegramHandler(bot)
     await handler.handle_message({"chat": {"id": 12345}, "voice": {"file_id": "AbC"}})
@@ -174,7 +244,11 @@ async def test_unsupported_media_gets_reply(bot, enable_jarvis, monkeypatch):
 @pytest.mark.asyncio
 async def test_voice_transcription_failure_asks_retry(bot, enable_jarvis, monkeypatch):
     _patch_brain(monkeypatch)
-    monkeypatch.setattr(jt, "transcribe_audio", AsyncMock(side_effect=RuntimeError("boom")))
+    transcriber = AsyncMock(side_effect=RuntimeError("boom"))
+    monkeypatch.setattr(
+        "app.services.voice_transcription.get_voice_transcriber",
+        AsyncMock(return_value=transcriber),
+    )
     handler = JarvisTelegramHandler(bot)
     await handler.handle_message({"chat": {"id": 12345}, "voice": {"file_id": "x"}})
 
