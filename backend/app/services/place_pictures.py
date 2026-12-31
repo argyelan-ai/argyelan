@@ -76,7 +76,8 @@ async def docker_archive(source: str, dest: Path, limit: int, seconds: float) ->
     finally:
         if proc.returncode is None:
             proc.kill()
-            await proc.wait()
+            # Not wait(): a pipe left full is never closed, and wait() waits for that.
+            await proc.communicate()
     return Archive(proc.returncode, said.decode(errors="replace"), cut)
 
 

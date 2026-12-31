@@ -302,6 +302,15 @@ async def test_the_real_stream_stops_at_the_size_and_at_the_time(tmp_path, fake_
     assert got.returncode == 1 and "Error: no" in got.stderr
 
 
+async def test_a_fast_stream_that_is_broken_off_ends(fake_cli):
+    """The pipe is read to its end: a full one would keep the process, and the
+    place's lock with it, for ever."""
+    fake_cli("exec cat /dev/zero")
+    for _ in range(5):
+        got = await asyncio.wait_for(place_pictures.docker_archive("c:/p", Path("/dev/null"), 10**12, 0.3), 10)
+        assert got.cut == "too_slow"
+
+
 # ── broken off, owner and rights ────────────────────────────────────────────
 
 
