@@ -97,13 +97,14 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 - The interface starts in English for everyone; before, a first visit followed
   the browser language. The sign-in page now has a switch for English and German.
 - Fix: when a chat's computer runs out of memory, the kernel ends a command of
-  the agent instead of the agent itself. Once a second the chat daemon raises
-  the `oom_score_adj` of every descendant of its omp children, so a test run
-  and its workers are killed first; omp, the daemon and unrelated processes
-  stay at 0. When omp itself was ended with signal 9 and the cgroup's
-  `oom_kill` counter rose, the chat says in one sentence that its memory was
-  full and to run fewer tests at once; a command killed this way also tells
-  the agent in its result.
+  the agent instead of the agent itself. Every 0.2 seconds the chat daemon
+  raises the `oom_score_adj` of every descendant of its omp children, also
+  detached commands still carrying the child mark, so a test run and its
+  workers are killed first; omp, the daemon and unrelated processes stay at 0.
+  When omp itself was ended with signal 9 and the cgroup's `oom_kill` counter
+  rose, the chat says in one sentence that its memory was full and to run
+  fewer tests at once, and ends what the dead omp left behind before starting
+  a new one; a command killed this way also tells the agent in its result.
 - Fix: updating the omp CLI no longer stops when GitHub answers with something
   that cannot be used (not JSON, another shape, an empty list, a rate limit
   page). It now takes the download through the host bridge, as it already did

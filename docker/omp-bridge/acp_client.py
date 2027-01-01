@@ -472,14 +472,46 @@ def _processes() -> dict[int, tuple[int, str]]:
     return found
 
 
-def _tagged(pid: int, tag: str) -> bool:
-    """Also what left the family tree: its parent ended, it did not. Only
-    where the system tells (Linux)."""
+#: The `MC_ACP_CHILD` entries read per process, keyed by (pid, start time).
+#: The process table scan is cheap; parsing every environ again each round is
+#: not (measured with 500 processes), so only unseen processes are read.
+_ENV_CACHE: dict[tuple[int, str], frozenset[bytes]] = {}
+_ENV_LOCK = threading.Lock()
+_CHILD_PREFIX = f"{CHILD_TAG}=".encode()
+
+
+def _env_tags(pid: int, start: str) -> frozenset[bytes]:
+    key = (pid, start)
+    with _ENV_LOCK:
+        cached = _ENV_CACHE.get(key)
+    if cached is not None:
+        return cached
+    tags: list[bytes] = []
     try:
         with open(f"/proc/{pid}/environ", "rb") as fh:
-            return f"{CHILD_TAG}={tag}".encode() in fh.read().split(b"\0")
+            tags = [entry for entry in fh.read().split(b"\0")
+                    if entry.startswith(_CHILD_PREFIX)]
     except OSError:
-        return False
+        pass
+    found = frozenset(tags)
+    with _ENV_LOCK:
+        if len(_ENV_CACHE) >= 4096:
+            _ENV_CACHE.clear()
+        _ENV_CACHE[key] = found
+    return found
+
+
+def _tagged(pid: int, tag: str, start: Optional[str] = None) -> bool:
+    """Also what left the family tree: its parent ended, it did not. Only
+    where the system tells (Linux)."""
+    wanted = f"{CHILD_TAG}={tag}".encode()
+    if start is None:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                return wanted in fh.read().split(b"\0")
+        except OSError:
+            return False
+    return wanted in _env_tags(pid, start)
 
 
 def _signal(pid: int, number: int) -> None:
@@ -496,7 +528,8 @@ def _family(child: Optional[subprocess.Popen], tag: str) -> dict[int, str]:
     # Asked after the look: a child that is over gives its number back, and
     # then it is somebody else's.
     root = child.pid if child is not None and child.poll() is None else None
-    mine = {pid for pid in running if pid == root or _tagged(pid, tag)} - {os.getpid()}
+    mine = {pid for pid in running
+            if pid == root or _tagged(pid, tag, running[pid][1])} - {os.getpid()}
     while more := {pid for pid, (parent, _) in running.items() if parent in mine and pid not in mine}:
         mine |= more
     return {pid: running[pid][1] for pid in mine}

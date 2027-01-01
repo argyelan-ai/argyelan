@@ -109,8 +109,10 @@ def memory_oom_kills(path: Optional[str] = None) -> Optional[int]:
 
 #: The chat daemon raises the score of every descendant of every agent child it
 #: holds, so a full computer ends a command before omp or the daemon.
+#: A command that fills the whole computer within one round (0.2 s) can still
+#: hit the agent before the next round raises it.
 OOM_SCORE_ADJ = 1000
-OOM_SCORE_ROUND_S = 1.0
+OOM_SCORE_ROUND_S = 0.2
 PROC_ROOT = "/proc"
 
 
@@ -195,6 +197,37 @@ def raise_descendant_oom_scores(roots: Any, proc_root: Optional[str] = None) -> 
     return marked
 
 
+def _daemon_omp_clients(session: Any, pool: Any) -> list[Any]:
+    """Every ACP client the daemon holds: default, pool chats and openings."""
+    clients: list[Any] = []
+    seen: set[int] = set()
+    for holder in (session, pool):
+        getter = getattr(holder, "omp_clients", None)
+        if not callable(getter):
+            continue
+        for client in getter():
+            if client is not None and id(client) not in seen:
+                seen.add(id(client))
+                clients.append(client)
+    return clients
+
+
+def _daemon_omp_families(session: Any, pool: Any) -> list[tuple[Optional[int], dict[int, str]]]:
+    """Each held client's `MC_ACP_CHILD` family (root pid, pid -> start)."""
+    out: list[tuple[Optional[int], dict[int, str]]] = []
+    for client in _daemon_omp_clients(session, pool):
+        family = getattr(client, "family", None)
+        if not callable(family):
+            continue
+        fam = family()
+        if not isinstance(fam, dict):
+            continue
+        proc = getattr(client, "_proc", None)
+        pid = getattr(proc, "pid", None) if proc is not None else None
+        out.append((pid if isinstance(pid, int) else None, fam))
+    return out
+
+
 def _daemon_omp_roots(session: Any, pool: Any) -> list[int]:
     """Every live omp child the daemon holds: sessions, pool and title maker."""
     roots: list[int] = []
@@ -206,7 +239,11 @@ def _daemon_omp_roots(session: Any, pool: Any) -> list[int]:
 
 
 def watch_oom_scores(session: Any, pool: Any, **how: Any) -> "OomScoreWatcher":
-    watch = OomScoreWatcher(lambda: _daemon_omp_roots(session, pool), **how)
+    watch = OomScoreWatcher(
+        lambda: _daemon_omp_roots(session, pool),
+        families=lambda: _daemon_omp_families(session, pool),
+        **how,
+    )
     watch.start()
     return watch
 
@@ -216,8 +253,10 @@ class OomScoreWatcher:
 
     def __init__(self, roots: Callable[[], Collection[int]], *,
                  interval: float = OOM_SCORE_ROUND_S,
-                 proc_root: Optional[str] = None):
+                 proc_root: Optional[str] = None,
+                 families: Optional[Callable[[], list[tuple[Optional[int], dict[int, str]]]]] = None):
         self._roots = roots
+        self._families = families
         self._interval = interval
         self._proc_root = PROC_ROOT if proc_root is None else proc_root
         self._stop = threading.Event()
@@ -238,7 +277,22 @@ class OomScoreWatcher:
             thread.join(timeout)
 
     def round(self) -> list[int]:
-        return raise_descendant_oom_scores(self._roots(), self._proc_root)
+        roots = {int(pid) for pid in self._roots() if isinstance(pid, int)}
+        marked: list[int] = []
+        covered: set[int] = set()
+        daemon = os.getpid()
+        families = self._families() if self._families is not None else []
+        for root, family in families:
+            if root is not None:
+                covered.add(root)
+            for pid in family:
+                if pid in roots or pid == root or pid == daemon:
+                    continue
+                if _raise_oom_score(pid, self._proc_root):
+                    marked.append(pid)
+        for root in roots - covered:
+            marked.extend(raise_descendant_oom_scores([root], self._proc_root))
+        return marked
 
     def _run(self) -> None:
         logged = False
@@ -4904,6 +4958,8 @@ class ChatSession:
                 data=retry_data(text, ran) if offer else None,
             )
             outcome.update(code="process_exit", detail=detail)
+            if oom_ended:
+                self._end_dead_family(self._client)
             end_turn()
             self._restart_child()
         else:
@@ -5201,17 +5257,32 @@ class ChatSession:
         except Exception:  # noqa: BLE001
             return False
 
-    def omp_child_pids(self) -> list[int]:
-        """Live omp children this session holds: current, opening and moving."""
+    def omp_clients(self) -> list[Any]:
+        """Clients this session holds: current, opening and moving."""
         with self._lock:
             clients = [self._client]
             for slot in (self._opening, self._moving):
                 if isinstance(slot, dict):
                     clients.append(slot.get("client"))
-        pids: list[int] = []
+        out: list[Any] = []
         seen: set[int] = set()
         for client in clients:
-            proc = getattr(client, "_proc", None) if client is not None else None
+            if client is None:
+                continue
+            if getattr(client, "_proc", None) is None \
+                    and not callable(getattr(client, "family", None)):
+                continue
+            if id(client) not in seen:
+                seen.add(id(client))
+                out.append(client)
+        return out
+
+    def omp_child_pids(self) -> list[int]:
+        """Live omp children this session holds: current, opening and moving."""
+        pids: list[int] = []
+        seen: set[int] = set()
+        for client in self.omp_clients():
+            proc = getattr(client, "_proc", None)
             if proc is None:
                 continue
             try:
@@ -5224,6 +5295,21 @@ class ChatSession:
                 seen.add(pid)
                 pids.append(pid)
         return pids
+
+    def _end_dead_family(self, client: Any) -> None:
+        """End what the dead omp child left behind (detached commands too)."""
+        try:
+            ender = getattr(client, "end_hard", None)
+            if callable(ender):
+                left = ender()
+            else:
+                family = getattr(client, "family", None)
+                left = acp_client.end_all(family) if callable(family) else None
+        except Exception as exc:  # noqa: BLE001 — the chat still goes on
+            logger.warning("ending what the dead omp left failed: %s", exc)
+            return
+        if left:
+            logger.warning("what the dead omp left: %s", left)
 
     def _omp_exit_code(self) -> Optional[int]:
         proc = getattr(self._client, "_proc", None)

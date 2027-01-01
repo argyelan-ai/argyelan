@@ -138,7 +138,10 @@ export default function guardHook(api) {
         }
         if (additions.length === 0) return undefined;
         const content = Array.isArray(ev.content) ? ev.content : [];
-        return { content: [...content, ...additions.map((text) => ({ type: "text", text }))] };
+        return {
+          content: [...content, ...additions.map((text) => ({ type: "text", text }))],
+          isError: ev.isError === true,
+        };
       } catch (_e) {
         return undefined;
       }

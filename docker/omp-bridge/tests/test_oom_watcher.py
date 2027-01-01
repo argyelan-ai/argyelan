@@ -116,6 +116,8 @@ def _real_session_and_pool(tmp_path: Path):
 def test_watch_oom_scores_gets_a_callable_with_real_roots(tmp_path, monkeypatch):
     default, pool = _real_session_and_pool(tmp_path)
     monkeypatch.setattr(acp_chat_title.MAKER, "omp_child_pids", lambda: [300])
+    assert 100 in default.omp_child_pids()
+    assert 200 in pool.omp_child_pids()
     proc = tmp_path / "proc"
     proc.mkdir()
     for pid in (100, 200, 300):
@@ -127,6 +129,84 @@ def test_watch_oom_scores_gets_a_callable_with_real_roots(tmp_path, monkeypatch)
         assert watch.round() == []
     finally:
         watch.stop()
+
+
+def test_round_interval_is_twenty_a_second():
+    assert acp_chat.OOM_SCORE_ROUND_S == 0.2
+    assert acp_chat.OomScoreWatcher(lambda: [])._interval == 0.2
+
+
+class _FamilyClient(_PidClient):
+    def __init__(self, root: int, detached: int) -> None:
+        super().__init__(root)
+        self._family = {root: "1", detached: "2"}
+
+    def family(self):
+        return dict(self._family)
+
+
+def test_detached_tagged_process_is_raised_through_the_client_family(tmp_path):
+    default, pool = _real_session_and_pool(tmp_path)
+    default._client = _FamilyClient(100, 101)
+    assert acp_chat._daemon_omp_families(default, pool) == [(100, {100: "1", 101: "2"})]
+    _fake(tmp_path, 100, 1)
+    _fake(tmp_path, 101, 1)  # parent is PID 1: no parent chain to omp
+    _fake(tmp_path, 200, 1)  # unrelated
+    watch = acp_chat.OomScoreWatcher(
+        lambda: [100],
+        families=lambda: [(100, {100: "1", 101: "2"})],
+        interval=0.01,
+        proc_root=str(tmp_path),
+    )
+    assert watch.round() == [101]
+    assert _score(tmp_path, 100) == "0"
+    assert _score(tmp_path, 101) == "1000"
+    assert _score(tmp_path, 200) == "0"
+
+
+def test_main_starts_the_watcher_with_real_roots(tmp_path, monkeypatch):
+    default, pool = _real_session_and_pool(tmp_path)
+    monkeypatch.setattr(acp_chat, "build_session", lambda: default)
+    monkeypatch.setattr(acp_chat_pool, "build_pool", lambda session: pool)
+    monkeypatch.setattr(acp_chat_title.MAKER, "omp_child_pids", lambda: [300])
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    for pid in (100, 200, 300):
+        _fake(proc, pid, 1)
+    real_watch = acp_chat.watch_oom_scores
+    seen = {}
+
+    def spy(session, watched_pool, **how):
+        seen["session"], seen["pool"] = session, watched_pool
+        watch = real_watch(session, watched_pool, interval=0.01, proc_root=str(proc))
+        seen["roots"] = watch._roots()
+        return watch
+
+    class FakeServer:
+        def __init__(self, session, path, pool=None):
+            self.path = path
+            self.chat_session = session
+            self.chat_pool = pool
+
+        def serve_forever(self):
+            return
+
+        def shutdown(self):
+            pass
+
+    monkeypatch.setattr(acp_chat, "watch_oom_scores", spy)
+    monkeypatch.setattr(acp_chat, "ChatSocketServer", FakeServer)
+    out = []
+    thread = threading.Thread(
+        target=lambda: out.append(acp_chat.main(["--serve", "--socket", str(tmp_path / "s")])),
+        daemon=True,
+    )
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert out == [0], out
+    assert seen["session"] is default and seen["pool"] is pool
+    assert set(seen["roots"]) == {100, 200, 300}
 
 
 def test_nothing_happens_without_proc(tmp_path):
