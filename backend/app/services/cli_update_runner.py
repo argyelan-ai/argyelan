@@ -44,6 +44,7 @@ from app.redis_client import RedisKeys, get_redis
 from app.services.activity import emit_event
 from app.services.cli_versions import (
     TOOLS,
+    GitHubAnswerError,
     bump_manifest,
     fetch_latest,
     read_manifest,
@@ -97,6 +98,62 @@ class BridgeUnreachable(UpdateError):
 
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+_GITHUB_ANSWER_ERRORS = (
+    httpx.HTTPError,
+    GitHubAnswerError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    IndexError,
+)
+
+
+def _describe_github_answer_problem(exc: BaseException) -> str:
+    """Short, body-free reason for an unusable GitHub answer."""
+    if isinstance(exc, GitHubAnswerError):
+        return str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        body = ""
+        try:
+            body = exc.response.text
+        except Exception:  # noqa: BLE001 — reason stays safe without the body
+            pass
+        headers = {k.lower(): v for k, v in exc.response.headers.items()}
+        limited = (
+            status in (403, 429)
+            and (
+                headers.get("x-ratelimit-remaining") == "0"
+                or "retry-after" in headers
+                or "rate limit" in body.lower()
+            )
+        )
+        if limited:
+            return f"GitHub rate limit page (HTTP {status})"
+        return f"GitHub answered HTTP {status}"
+    if isinstance(exc, httpx.HTTPError):
+        return "GitHub could not be reached"
+    if isinstance(exc, json.JSONDecodeError):
+        return "GitHub answer was not JSON"
+    return "GitHub answer had an unexpected shape"
+
+
+def _blank_or_bad_github_problem(release) -> str | None:
+    """Validate a release payload; return a safe problem text when malformed."""
+    if not isinstance(release, dict):
+        if isinstance(release, list) and not release:
+            return "GitHub answer was an empty list"
+        return "GitHub answer had an unexpected shape"
+    if not isinstance(release.get("version"), str):
+        return "GitHub answer had an unexpected shape (missing release tag)"
+    for key in ("sha256", "sha256_amd64"):
+        value = release.get(key)
+        if value is not None and not isinstance(value, str):
+            return "GitHub answer had an unexpected shape (asset digest)"
+    return None
 
 
 def _client(timeout: float = 30.0) -> httpx.AsyncClient:
@@ -299,18 +356,37 @@ async def _run_update(
         # BEFORE bumping the manifest so a failure leaves it clean and never
         # half-pinned.
         if tool == "omp" and not (sha256 and sha256_amd64):
+            github_problem: str | None = None
             try:
                 release = await fetch_latest("omp")
-            except httpx.HTTPError as e:  # the bridge's download is the way out
-                logger.warning("cli update: omp release digests not available (%s)", type(e).__name__)
+            except _GITHUB_ANSWER_ERRORS as e:  # the bridge's download is the way out
+                github_problem = _describe_github_answer_problem(e)
+                logger.warning(
+                    "cli update: omp release digests not available (%s)",
+                    github_problem,
+                )
                 release = {}
+            if github_problem is None:
+                problem = _blank_or_bad_github_problem(release)
+                if problem:
+                    github_problem = problem
+                    logger.warning(
+                        "cli update: omp release digests not available (%s)",
+                        github_problem,
+                    )
+                    release = {}
             if release.get("version") == to_version:
                 sha256 = sha256 or release.get("sha256")
                 sha256_amd64 = sha256_amd64 or release.get("sha256_amd64")
             if not (sha256 and sha256_amd64):
-                digests = await _fetch_omp_sha256(
-                    to_version, sha256=sha256, sha256_amd64=sha256_amd64
-                )
+                try:
+                    digests = await _fetch_omp_sha256(
+                        to_version, sha256=sha256, sha256_amd64=sha256_amd64
+                    )
+                except UpdateError as exc:
+                    if github_problem:
+                        raise UpdateError(f"{github_problem}; {exc}") from exc
+                    raise
                 sha256 = sha256 or digests["sha256"]
                 sha256_amd64 = sha256_amd64 or digests["sha256_amd64"]
         # kimi ships an official per-platform checksum in its release

@@ -42,6 +42,19 @@ _KIMI_ASSET_PLATFORM = "linux-arm64"
 _DOCKER_TIMEOUT = 10
 
 
+class GitHubAnswerError(ValueError):
+    """GitHub answered, but the answer cannot be used. The message is a safe
+    short description for logs and progress records — never the raw body."""
+
+
+def _github_rate_limit(resp: httpx.Response, body: str = "") -> bool:
+    return (
+        resp.headers.get("x-ratelimit-remaining") == "0"
+        or resp.headers.get("retry-after") is not None
+        or "rate limit" in body.lower()
+    )
+
+
 def _manifest_path() -> Path:
     return Path(settings.mc_repo_path) / "docker" / "cli-versions.json"
 
@@ -202,15 +215,63 @@ async def fetch_latest(tool: str) -> dict:
         resp = await client.get(
             f"https://api.github.com/repos/{config['github_repo']}/releases/latest"
         )
+        status = resp.status_code
+        if status in (403, 429):
+            body = resp.text
+            if _github_rate_limit(resp, body):
+                raise GitHubAnswerError(f"GitHub rate limit page (HTTP {status})")
+            raise GitHubAnswerError(f"GitHub answered HTTP {status}")
         resp.raise_for_status()
-        data = resp.json()
-        version = data["tag_name"].lstrip("v")
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            body = resp.text
+            if _github_rate_limit(resp, body):
+                raise GitHubAnswerError(
+                    f"GitHub rate limit page (HTTP {status})"
+                ) from exc
+            raise GitHubAnswerError("GitHub answer was not JSON") from exc
+
+        if isinstance(data, list):
+            if not data:
+                raise GitHubAnswerError("GitHub answer was an empty list")
+            raise GitHubAnswerError("GitHub answer had an unexpected shape")
+        if not isinstance(data, dict):
+            raise GitHubAnswerError("GitHub answer had an unexpected shape")
+
+        message = data.get("message")
+        if isinstance(message, str) and "rate limit" in message.lower():
+            raise GitHubAnswerError(f"GitHub rate limit page (HTTP {status})")
+        tag_name = data.get("tag_name")
+        if not isinstance(tag_name, str) or not tag_name.strip():
+            raise GitHubAnswerError(
+                "GitHub answer had an unexpected shape (missing release tag)"
+            )
+        version = tag_name.lstrip("v")
+        if not version.strip():
+            raise GitHubAnswerError(
+                "GitHub answer had an unexpected shape (empty release tag)"
+            )
+        raw_assets = data.get("assets", [])
+        if not isinstance(raw_assets, list):
+            raise GitHubAnswerError(
+                "GitHub answer had an unexpected shape (assets)"
+            )
 
         sha256 = None
         sha256_amd64 = None
-        for asset in data.get("assets", []):
+        for asset in raw_assets:
+            if not isinstance(asset, dict):
+                raise GitHubAnswerError(
+                    "GitHub answer had an unexpected shape (asset entry)"
+                )
             name = asset.get("name")
             digest = asset.get("digest")
+            if digest is not None and not isinstance(digest, str):
+                raise GitHubAnswerError(
+                    "GitHub answer had an unexpected shape (asset digest)"
+                )
             if not digest or not digest.startswith("sha256:"):
                 value = None
             else:
