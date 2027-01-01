@@ -76,8 +76,10 @@ class LocalSpeechToText:
         self, audio: bytes, *, filename: str, language: str | None = None
     ) -> str:
         base, fallback = _address()
-        if fallback and speech_service.is_not_there(base):
-            raise Unavailable("not_set_up")
+        if fallback:
+            ok, why = await speech_service.verify_our_service(_client, base)
+            if not ok:
+                raise Unavailable(why or "not_set_up")
         url = f"{base}/audio/transcriptions"
         data = {"model": (settings.stt_model or "").strip()}
         if language:
@@ -85,14 +87,17 @@ class LocalSpeechToText:
         try:
             async with _client(speech_service.HEALTH_CONNECT_TIMEOUT_S if fallback else _CONNECT_S) as http:
                 r = await http.post(url, data=data, files={"file": (filename, audio)})
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            logger.warning("local speech service unreachable: %s", type(exc).__name__)
+            if fallback:
+                speech_service.remember_not_there(base)
+                raise Unavailable("not_set_up") from exc
+            raise Unavailable("service_off") from exc
         except httpx.ReadTimeout as exc:
             logger.warning("local speech service took longer than %.0f s", _READ_S)
             raise Unavailable("service_slow") from exc
         except httpx.HTTPError as exc:  # also when it goes away in the middle of the upload
             logger.warning("local speech service unreachable: %s", type(exc).__name__)
-            if fallback:
-                speech_service.remember_not_there(base)
-                raise Unavailable("not_set_up") from exc
             raise Unavailable("service_off") from exc
         if r.status_code == 400:
             raise Unreadable("unreadable")

@@ -42,7 +42,12 @@ class StandIn:
         self.transcribe_answer: tuple[int, dict] | dict = {"text": "hallo", "language": "de"}
         self.speech_answer: tuple[int, bytes] | tuple[int, dict] = (200, WAV)
         self.health_delay_s = 0.0
+        self.health_html: str | None = None
+        self.health_redirect: str | None = None
+        self.drop_health = False
+        self.drop_post = False
         self.requests: list[tuple[str, str]] = []
+        self.post_bodies: list[bytes] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -52,16 +57,34 @@ class StandIn:
             def do_GET(self):
                 outer.requests.append(("GET", self.path))
                 if self.path == "/health":
+                    if outer.drop_health:
+                        self.close_connection = True
+                        return
+                    if outer.health_redirect is not None:
+                        self.send_response(302)
+                        self.send_header("Location", outer.health_redirect)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
                     if outer.health_delay_s:
                         time.sleep(outer.health_delay_s)
+                    if outer.health_html is not None:
+                        outer._bytes(self, 200, outer.health_html.encode("utf-8"), "text/html")
+                    else:
+                        outer._json(self, 200, outer.health)
+                elif self.path == "/health-ok":
                     outer._json(self, 200, outer.health)
                 else:
                     outer._json(self, 404, {"error": "not found"})
 
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or "0")
-                self.rfile.read(length)
+                body = self.rfile.read(length)
+                outer.post_bodies.append(body)
                 outer.requests.append(("POST", self.path))
+                if outer.drop_post:
+                    self.close_connection = True
+                    return
                 if self.path == "/v1/audio/transcriptions":
                     if isinstance(outer.transcribe_answer, tuple):
                         status, body = outer.transcribe_answer
@@ -203,13 +226,16 @@ async def test_one_ready_voice_is_enough_to_read_aloud(auth_client, monkeypatch)
         assert s.json()["available"] is True
 
 
-async def test_a_mac_service_without_the_new_fields_is_available_as_before(auth_client, monkeypatch):
+async def test_a_mac_service_without_the_new_fields_is_available_as_before(auth_client):
     with StandIn(health={"ok": True}) as standin:
-        monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", standin.url())
+        settings.stt_base_url = standin.url()
+        settings.tts_base_url = standin.url()
         assert (await _dictation_status(auth_client)).json()["available"] is True
         assert (await _speech_status(auth_client)).json()["available"] is True
         assert (await _post_dictation(auth_client)).status_code == 200
         assert (await _post_speech(auth_client)).status_code == 200
+        assert ("GET", "/health") in standin.requests
+        assert not [r for r in standin.requests if r[0] == "POST" and r[1] == "/health"]
 
 
 async def test_stt_field_is_read_and_unknown_fields_are_ignored(auth_client, monkeypatch):
@@ -293,3 +319,83 @@ async def test_a_slow_health_check_does_not_block_the_event_loop(auth_client, mo
         await task
         assert r.json()["available"] is True
         assert ticks >= 3
+
+
+async def test_fallback_without_the_new_fields_is_not_our_service(auth_client, monkeypatch):
+    with StandIn(health={"ok": True}) as standin:
+        monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", standin.url())
+        assert (await _dictation_status(auth_client)).json()["reason"] == "not_set_up"
+        assert (await _speech_status(auth_client)).json()["reason"] == "not_set_up"
+        d = await _post_dictation(auth_client)
+        assert (d.status_code, d.json()["detail"]["reason"]) == (503, "not_set_up")
+        s = await _post_speech(auth_client)
+        assert (s.status_code, s.json()["detail"]["reason"]) == (503, "not_set_up")
+        assert standin.post_bodies == []
+        assert all(request == ("GET", "/health") for request in standin.requests)
+
+
+async def test_fallback_answering_html_is_not_our_service(auth_client, monkeypatch):
+    with StandIn() as standin:
+        standin.health_html = "<!doctype html><html><body>not speech</body></html>"
+        monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", standin.url())
+        assert (await _dictation_status(auth_client)).json()["reason"] == "not_set_up"
+        assert (await _speech_status(auth_client)).json()["reason"] == "not_set_up"
+        d = await _post_dictation(auth_client)
+        assert (d.status_code, d.json()["detail"]["reason"]) == (503, "not_set_up")
+        s = await _post_speech(auth_client)
+        assert (s.status_code, s.json()["detail"]["reason"]) == (503, "not_set_up")
+        assert standin.post_bodies == []
+        assert all(request == ("GET", "/health") for request in standin.requests)
+
+
+async def test_fallback_health_does_not_follow_redirects(auth_client, monkeypatch):
+    with StandIn() as standin:
+        standin.health_redirect = "/health-ok"
+        monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", standin.url())
+        r = await _dictation_status(auth_client)
+        assert r.json()["available"] is False and r.json()["reason"] == "not_set_up"
+        assert ("GET", "/health-ok") not in standin.requests
+
+
+async def test_a_valid_fallback_is_remembered_no_longer_than_not_there(auth_client, monkeypatch):
+    port = _free_port()
+    monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", f"http://127.0.0.1:{port}/v1")
+    assert speech_service.OURS_TTL_S <= speech_service.NOT_THERE_TTL_S
+    now = [1000.0]
+    monkeypatch.setattr(speech_service, "_now", lambda: now[0])
+    with StandIn(port=port) as first:
+        assert (await _post_dictation(auth_client)).status_code == 200
+        assert ("GET", "/health") in first.requests
+    with StandIn(port=port, health={"ok": True}) as second:
+        # Within the short life of "it is ours": no new health question.
+        assert (await _post_dictation(auth_client)).status_code == 200
+        assert ("GET", "/health") not in second.requests
+        now[0] += speech_service.OURS_TTL_S + 0.1
+        # Replaced container is asked again and answers as a stranger.
+        r = await _post_dictation(auth_client)
+        assert (r.status_code, r.json()["detail"]["reason"]) == (503, "not_set_up")
+        assert ("GET", "/health") in second.requests
+        assert len(second.post_bodies) == 1
+
+
+async def test_a_fallback_that_breaks_off_is_service_off_and_not_remembered(auth_client, monkeypatch):
+    with StandIn() as standin:
+        standin.drop_post = True
+        monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", standin.url())
+        d = await _post_dictation(auth_client)
+        assert (d.status_code, d.json()["detail"]["reason"]) == (503, "service_off")
+        s = await _post_speech(auth_client)
+        assert (s.status_code, s.json()["detail"]["reason"]) == (503, "service_off")
+        standin.drop_post = False
+        assert (await _post_dictation(auth_client)).status_code == 200
+        assert (await _post_speech(auth_client)).status_code == 200
+
+
+async def test_a_fallback_health_that_breaks_off_is_service_off_and_not_remembered(auth_client, monkeypatch):
+    with StandIn() as standin:
+        standin.drop_health = True
+        monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", standin.url())
+        r = await _dictation_status(auth_client)
+        assert r.json()["available"] is False and r.json()["reason"] == "service_off"
+        standin.drop_health = False
+        assert (await _dictation_status(auth_client)).json()["available"] is True

@@ -6,11 +6,12 @@ has set no address of their own (``stt_base_url`` / ``tts_base_url``): the
 the provider settings stay empty and the channel voice-note chain
 (``voice_transcription``) never sees it.
 
-The container's ``/health`` answers 200 with ``stt`` and ``voices``; the Mac
-services know neither field, and a missing field means "available" exactly as
-a bare 200 did before. A name that cannot be resolved is not asked again for
-a few seconds, so an installation without the container does not wait on
-every page load.
+The fallback name can also belong to another device on the network, so before
+a recording or a text is sent there the service must prove it is ours: a 200
+JSON object with both ``stt`` (a string) and ``voices`` (an object). An
+operator address keeps the old Mac rule: a missing field means available.
+A name that cannot be resolved is not asked again for a few seconds, and a
+positive identity check is remembered no longer than that.
 """
 from __future__ import annotations
 
@@ -24,8 +25,11 @@ SPEECH_SERVICE_BASE_URL = "http://speech:8585/v1"
 HEALTH_CONNECT_TIMEOUT_S = 1.0
 #: How long a failed lookup of the fallback name is remembered.
 NOT_THERE_TTL_S = 5.0
+#: How long a fallback that proved to be our service is remembered.
+OURS_TTL_S = 3.0
 #: Keyed by internal base URL, value is the monotonic time it expires.
 _not_there: dict[str, float] = {}
+_ours: dict[str, float] = {}
 
 
 def _now() -> float:
@@ -46,32 +50,59 @@ def health_url(base: str) -> str:
 
 
 def forget_not_there() -> None:
-    """Forget remembered lookup failures (used by tests and a settings change)."""
+    """For tests: forget remembered lookup failures and positive checks."""
     _not_there.clear()
+    _ours.clear()
 
 
-def is_not_there(base: str) -> bool:
-    until = _not_there.get(base)
+def _remembered(cache: dict[str, float], base: str) -> bool:
+    until = cache.get(base)
     if until is None:
         return False
     if _now() < until:
         return True
-    _not_there.pop(base, None)
+    cache.pop(base, None)
     return False
+
+
+def is_not_there(base: str) -> bool:
+    return _remembered(_not_there, base)
 
 
 def remember_not_there(base: str) -> None:
     _not_there[base] = _now() + NOT_THERE_TTL_S
+    _ours.pop(base, None)
 
 
-def health_available(payload: object, kind: str) -> bool:
+def is_ours(base: str) -> bool:
+    return _remembered(_ours, base)
+
+
+def remember_ours(base: str) -> None:
+    _ours[base] = _now() + OURS_TTL_S
+    _not_there.pop(base, None)
+
+
+def is_our_service(payload: object) -> bool:
+    """Both fields of the built-in container, with their JSON types."""
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("stt"), str)
+        and isinstance(payload.get("voices"), dict)
+    )
+
+
+def health_available(payload: object, kind: str, *, fallback: bool = False) -> bool:
     """Whether a 200 health payload says the asked capability is ready.
 
-    ``kind`` is ``"stt"`` or ``"voices"``. Missing fields are Mac servers and
-    mean available; unknown fields are ignored.
+    ``kind`` is ``"stt"`` or ``"voices"``. For the fallback both new fields
+    must exist (our container); for an operator address missing fields are
+    Mac servers and mean available. Unknown fields are ignored.
     """
     if not isinstance(payload, dict):
-        return True
+        return False if fallback else True
+    if fallback and not is_our_service(payload):
+        return False
     if kind == "stt":
         if "stt" not in payload:
             return True
@@ -97,12 +128,48 @@ def error_code(response: httpx.Response) -> str | None:
     return None
 
 
+async def verify_our_service(client_factory, base: str) -> tuple[bool, str | None]:
+    """Ask the fallback's ``/health`` before a recording or text is sent.
+
+    It counts as ours only when it answers 200 with a JSON object holding both
+    ``stt`` (a string) and ``voices`` (an object). Returns ``(ok, reason)``;
+    the positive answer is remembered briefly so a replaced container is asked
+    again within the ``not there`` lifetime.
+    """
+    if is_not_there(base):
+        return False, "not_set_up"
+    if is_ours(base):
+        return True, None
+    try:
+        async with client_factory() as http:
+            r = await http.get(
+                health_url(base),
+                timeout=httpx.Timeout(2.0, connect=HEALTH_CONNECT_TIMEOUT_S),
+                follow_redirects=False,
+            )
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        remember_not_there(base)
+        return False, "not_set_up"
+    except httpx.HTTPError:
+        return False, "service_off"
+    if r.status_code != 200:
+        return False, "not_set_up"
+    try:
+        payload = r.json()
+    except ValueError:
+        return False, "not_set_up"
+    if not is_our_service(payload):
+        return False, "not_set_up"
+    remember_ours(base)
+    return True, None
+
+
 async def probe_health(client_factory, base: str, *, fallback: bool, kind: str) -> tuple[bool, str | None]:
     """Ask ``/health`` once, off the event loop, with the reason when unavailable.
 
     Returns ``(available, reason)``. Unavailable reasons are ``not_set_up`` for
-    the internal service that is absent or lacks a model, and the old shapes
-    otherwise (``available()`` false, no new reason).
+    the internal service that is absent or lacks a model, ``service_off`` when
+    it is there and breaks off, and the old shapes otherwise.
     """
     if fallback and is_not_there(base):
         return False, "not_set_up"
@@ -111,18 +178,25 @@ async def probe_health(client_factory, base: str, *, fallback: bool, kind: str) 
             r = await http.get(
                 health_url(base),
                 timeout=httpx.Timeout(2.0, connect=HEALTH_CONNECT_TIMEOUT_S),
+                follow_redirects=False,
             )
-    except httpx.HTTPError:
+    except (httpx.ConnectError, httpx.ConnectTimeout):
         if fallback:
             remember_not_there(base)
             return False, "not_set_up"
+        return False, None
+    except httpx.HTTPError:
+        if fallback:
+            return False, "service_off"
         return False, None
     if r.status_code != 200:
         return False, "not_set_up" if fallback else None
     try:
         payload = r.json()
     except ValueError:
-        return True, None
-    if health_available(payload, kind):
+        return (False, "not_set_up") if fallback else (True, None)
+    if fallback and is_our_service(payload):
+        remember_ours(base)
+    if health_available(payload, kind, fallback=fallback):
         return True, None
     return False, "not_set_up"

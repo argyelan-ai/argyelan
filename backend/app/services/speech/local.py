@@ -59,8 +59,10 @@ class LocalTextToSpeech:
 
     async def speak(self, text: str, language: str | None = None) -> bytes:
         base, fallback = _address()
-        if fallback and speech_service.is_not_there(base):
-            raise Unavailable("not_set_up")
+        if fallback:
+            ok, why = await speech_service.verify_our_service(_client, base)
+            if not ok:
+                raise Unavailable(why or "not_set_up")
         url = f"{base}/audio/speech"
         payload = {"input": text, "response_format": "wav"}
         sends_language = bool(language) and base not in _NO_LANGUAGE
@@ -75,14 +77,17 @@ class LocalTextToSpeech:
                 if sends_language and r.status_code in (400, 422):
                     retried = True
                     r = await http.post(url, json={"input": text, "response_format": "wav"})
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            logger.warning("local speech service unreachable: %s", type(exc).__name__)
+            if fallback:
+                speech_service.remember_not_there(base)
+                raise Unavailable("not_set_up") from exc
+            raise Unavailable("service_off") from exc
         except httpx.ReadTimeout as exc:
             logger.warning("local speech service took longer than %.0f s", settings.speech_timeout_s)
             raise Unavailable("service_slow") from exc
         except httpx.HTTPError as exc:  # also when it goes away in the middle
             logger.warning("local speech service unreachable: %s", type(exc).__name__)
-            if fallback:
-                speech_service.remember_not_there(base)
-                raise Unavailable("not_set_up") from exc
             raise Unavailable("service_off") from exc
         if r.status_code == 413:
             raise TooLong("too_long")

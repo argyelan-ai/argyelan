@@ -132,15 +132,24 @@ async def test_an_answer_of_another_shape_is_a_failure_not_silence(auth_client, 
     assert r.status_code >= 500 and r.json()["detail"]["reason"] == "transcription_failed"
 
 
-async def test_no_address_set_uses_the_speech_container(auth_client, service):
+async def test_no_address_set_uses_the_speech_container(auth_client, monkeypatch):
     from app.services import speech_service
 
-    svc = service(httpx.Response(200, json={"text": "x"}))
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/health"):
+            return httpx.Response(200, json={"ok": True, "stt": "ready", "voices": {"de": "ready", "en": "ready"}})
+        return httpx.Response(200, json={"text": "x"})
+
+    monkeypatch.setattr(local_mod, "_transport", lambda: httpx.MockTransport(answer))
     settings.stt_base_url = ""
     r = await _post(auth_client)
     assert r.status_code == 200
     assert r.json() == {"text": "x", "provider": "local"}
-    assert str(svc.requests[0].url) == f"{speech_service.SPEECH_SERVICE_BASE_URL}/audio/transcriptions"
+    posts = [q for q in seen if q.method == "POST"]
+    assert str(posts[0].url) == f"{speech_service.SPEECH_SERVICE_BASE_URL}/audio/transcriptions"
 
 
 async def test_service_error_is_a_failure_not_an_outage(auth_client, service):
