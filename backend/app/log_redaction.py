@@ -22,8 +22,78 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 
 REDACTED = "<REDACTED>"
+
+
+def _redact_search_segment(segment: str) -> str:
+    """Linear equivalent of ``(/search\\?(?:[^\\s\"'<>#]*?&)?q=)[^&\\s\"'<>#]*``.
+
+    A segment is already the maximal run without the pattern's boundary
+    characters, so no match can cross into it. All ``&q=`` positions are
+    found once and consumed left to right with one cursor: no suffix is
+    scanned again for every ``/search?`` start (the old lazy lookahead was
+    quadratic on repeated starts).
+    """
+    if "/search?" not in segment:
+        return segment
+    amp_positions: list[int] = []
+    at = segment.find("&q=")
+    while at != -1:
+        amp_positions.append(at)
+        at = segment.find("&q=", at + 1)
+
+    out: list[str] = []
+    last = 0
+    pos = 0
+    amp_idx = 0
+    length = len(segment)
+    marker = "/search?"
+    mark_len = len(marker)
+    while True:
+        candidate = segment.find(marker, pos)
+        if candidate == -1:
+            break
+        after = candidate + mark_len
+        while amp_idx < len(amp_positions) and amp_positions[amp_idx] < after:
+            amp_idx += 1
+        if amp_idx < len(amp_positions):
+            value_start = amp_positions[amp_idx] + 3
+            value_end = segment.find("&", value_start)
+            if value_end == -1:
+                value_end = length
+            out.append(segment[last:value_start])
+            out.append(REDACTED)
+            last = value_end
+            pos = value_end
+            if value_end >= length:
+                break
+        elif segment.startswith("q=", after):
+            value_start = after + 2
+            value_end = segment.find("&", value_start)
+            if value_end == -1:
+                value_end = length
+            out.append(segment[last:value_start])
+            out.append(REDACTED)
+            last = value_end
+            pos = value_end
+            if value_end >= length:
+                break
+        else:
+            pos = candidate + 1
+    out.append(segment[last:])
+    return "".join(out)
+
+
+# Matches one boundary + one whole segment that contains ``/search?``. The
+# callback transforms that segment once, so the regex itself only scans the
+# text once even when thousands of ``/search?`` markers have no match.
+_SEARCH_SEGMENT = re.compile(r"(^|[\s\"'<>#])([^\s\"'<>#]*?/search\?[^\s\"'<>#]*)")
+
+
+def _redact_search_match(match: re.Match[str]) -> str:
+    return match.group(1) + _redact_search_segment(match.group(2))
 
 # Cheap pre-check: only lines with one of these markers are sent through
 # the regex chain at all. Access logs are high-frequency — the vast
@@ -33,7 +103,7 @@ _MARKERS = (
     "/deliverable-view/", "dv1.", "/chat-view/", "cv1.", "search?",
 )
 
-_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+_PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
     # Telegram bot token in the path: /bot<id>:<secret>/method — redact the ID
     # too, it identifies the bot uniquely.
     (re.compile(r"/bot\d+:[A-Za-z0-9_-]+"), f"/bot{REDACTED}"),
@@ -72,7 +142,9 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # and stays out of the logs — MC's own route (`/api/v1/search?q=`, in
     # uvicorn's access log) and the engine call (`/search?q=…&format=json`,
     # logged by httpx). Only the q value goes; lang / n / format stay.
-    (re.compile(r"(/search\?(?:[^\s\"'<>#]*?&)?q=)[^&\s\"'<>#]*"), rf"\1{REDACTED}"),
+    # The segment pattern + callback is the linear form of the old lazy
+    # lookahead; see ``_redact_search_segment``.
+    (_SEARCH_SEGMENT, _redact_search_match),
 )
 
 

@@ -44,7 +44,7 @@ REDACTED = "<redacted>"
 #: ``routers/heads.py`` (``mask_log`` used only this one call site).
 _BARE_TOKENS = re.compile(
     r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}"
-    r"|hf_[A-Za-z0-9]{30,}|eyJ[\w-]+\.[\w-]+\.[\w-]+"
+    r"|hf_[A-Za-z0-9]{30,}"
     # ADR-110 §5 (the agent chat read routes use this masker too): Slack,
     # Stripe-style, AWS access key id, Google API key, GitLab, npm tokens.
     r"|xox[abprs]-[A-Za-z0-9-]{10,}|[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}"
@@ -60,15 +60,145 @@ _BARE_TOKENS = re.compile(
     r"|(?<![\w:])[A-Fa-f0-9]{64}(?![\w])"
 )
 
+
+def _is_word_char(ch: str) -> bool:
+    return ch == "_" or ch.isalnum()
+
+
+def _is_run_char(ch: str) -> bool:
+    return ch == "-" or _is_word_char(ch)
+
+
+def _jwt_matches(text: str) -> list[tuple[int, int]]:
+    """All ``\\beyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+\\b`` matches, in order.
+
+    Tokenising into maximal ``[\\w-]`` runs (with their dot chains) once
+    avoids rescanning the rest of a run from every ``eyJ`` start; the old
+    bare-token regex did that and was quadratic on repeated ``eyJ-``.
+    """
+    if "eyJ" not in text:
+        return []
+    length = len(text)
+    runs: list[tuple[int, int, bool, int]] = []
+    at = 0
+    while at < length:
+        if _is_run_char(text[at]):
+            start = at
+            has_word = False
+            last_word_end = -1
+            while at < length and _is_run_char(text[at]):
+                if _is_word_char(text[at]):
+                    has_word = True
+                    last_word_end = at + 1
+                at += 1
+            runs.append((start, at, has_word, last_word_end))
+        else:
+            at += 1
+    matches: list[tuple[int, int]] = []
+    run_count = len(runs)
+    for index, (start, end, _has_word, _last_word_end) in enumerate(runs):
+        if end >= length or text[end] != ".":
+            continue
+        if index + 1 >= run_count or runs[index + 1][0] != end + 1:
+            continue
+        second_end = runs[index + 1][1]
+        if second_end >= length or text[second_end] != ".":
+            continue
+        if index + 2 >= run_count or runs[index + 2][0] != second_end + 1:
+            continue
+        _third_start, _third_end, third_has_word, third_last_word_end = runs[index + 2]
+        if not third_has_word:
+            continue
+        match_end = third_last_word_end
+        candidate = text.find("eyJ", start, end)
+        while candidate != -1:
+            if (candidate == 0 or not _is_word_char(text[candidate - 1])) and candidate + 3 < end:
+                matches.append((candidate, match_end))
+            candidate = text.find("eyJ", candidate + 1, end)
+    return matches
+
+
+def _redact_bare_tokens(text: str) -> str:
+    """``_BARE_TOKENS`` + bare JWTs, leftmost match wins as in one regex."""
+    jwt = _jwt_matches(text)
+    out: list[str] = []
+    last = 0
+    pos = 0
+    jwt_index = 0
+    # Searched again only once the last answer lies behind ``pos``. "None left"
+    # stays true as well: asking again after every JWT would be quadratic.
+    match = _BARE_TOKENS.search(text)
+    while True:
+        while jwt_index < len(jwt) and jwt[jwt_index][0] < pos:
+            jwt_index += 1
+        next_jwt = jwt[jwt_index] if jwt_index < len(jwt) else None
+        if match is not None and match.start() < pos:
+            match = _BARE_TOKENS.search(text, pos)
+        if next_jwt is None and match is None:
+            break
+        if next_jwt is not None and (match is None or next_jwt[0] < match.start()):
+            start, end = next_jwt
+        else:
+            start, end = match.start(), match.end()
+        out.append(text[last:start])
+        out.append(REDACTED)
+        last = end
+        pos = end
+    out.append(text[last:])
+    return "".join(out)
+
 #: A PEM private key block — the whole block goes.
-_PRIVATE_KEY_BLOCK = re.compile(
-    # With its END line when there is one; without it (a cut paste), the
-    # BEGIN line and the base64 lines right after it — never the rest of
-    # the message.
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"
-    r"(?:.{0,16000}?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|(?:\r?\n[A-Za-z0-9+/=]{8,100})*)",
-    re.DOTALL,
-)
+#:
+#: Markers are matched on their own, then a linear scan links each BEGIN to
+#: the first END within 16000 characters (or to the following base64 lines
+#: for a cut paste). The old single regex searched up to 16000 chars from
+#: every BEGIN start; thousands of cut BEGIN markers made that quadratic.
+_PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_PRIVATE_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")
+_BASE64_LINE_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+
+
+def _redact_private_key_blocks(text: str) -> str:
+    out: list[str] = []
+    last = 0
+    scan = 0
+    length = len(text)
+    end_cached = False
+    end_match: re.Match[str] | None = None
+    while True:
+        begin = _PRIVATE_KEY_BEGIN.search(text, scan)
+        if begin is None:
+            break
+        begin_start = begin.start()
+        begin_end = begin.end()
+        if not end_cached or (end_match is not None and end_match.start() < begin_end):
+            end_match = _PRIVATE_KEY_END.search(text, begin_end)
+            end_cached = True
+        if end_match is not None and end_match.start() - begin_end <= 16000:
+            match_end = end_match.end()
+        else:
+            pos = begin_end
+            while True:
+                if text.startswith("\r\n", pos):
+                    line_start = pos + 2
+                elif text[pos:pos + 1] == "\n":
+                    line_start = pos + 1
+                else:
+                    break
+                limit = min(line_start + 100, length)
+                k = line_start
+                while k < limit and text[k] in _BASE64_LINE_CHARS:
+                    k += 1
+                if k - line_start < 8:
+                    break
+                pos = k
+            match_end = pos
+        out.append(text[last:begin_start])
+        out.append(REDACTED)
+        last = match_end
+        scan = match_end
+    out.append(text[last:])
+    return "".join(out)
 
 #: A ``Cookie:`` header line — every cookie value in it.
 _COOKIE_HEADER = re.compile(r"(\b(?:Set-)?Cookie:\s*)[^\n]+", re.IGNORECASE)
@@ -136,8 +266,11 @@ _CLI_FLAG_SECRET = re.compile(r"(--(?:api[_-]?key|token|secret|password)[=\s]+)\
 #: surrounding quotes/colon, plus the value's own quotes) is kept — only
 #: the quoted value's content is replaced.
 _JSON_KEY_SECRET = re.compile(
-    r"(?P<prefix>(?P<q>[\"'])(?:[A-Za-z_]*(?:api[_-]?key|token|secret|password)[A-Za-z_]*)(?P=q)\s*:\s*(?P=q))"
-    r"[^\"']*"
+    r"(?P<prefix>(?P<q>[\"'])(?:"
+    r"(?=[A-Za-z_]*?(?:api_?key|token|secret|password))[A-Za-z_]*+"
+    r"|[A-Za-z_]*api-key[A-Za-z_]*+"
+    r")(?P=q)\s*:\s*(?P=q))"
+    r"[^\"']*+"
     r"(?P<suffix>(?P=q))",
     re.IGNORECASE,
 )
@@ -179,7 +312,7 @@ def mask_text(text: str, extra: tuple[str, ...] = ()) -> str:
     """``redact_secrets`` + bare-token shapes + the extra shape patterns
     above + every ``extra`` value this run's own ``head.env`` carries
     (longer than a few characters)."""
-    out = _BARE_TOKENS.sub(REDACTED, redact_secrets(_PRIVATE_KEY_BLOCK.sub(REDACTED, text)))
+    out = _redact_bare_tokens(redact_secrets(_redact_private_key_blocks(text)))
     out = _COOKIE_HEADER.sub(lambda m: f"{m.group(1)}{REDACTED}", out)
     out = _ENV_STYLE_SECRET.sub(lambda m: f"{m.group(1) or ''}{m.group(2)}{m.group(3)}{REDACTED}", out)
     out = _HEADER_SECRET.sub(lambda m: f"{m.group(1)}{REDACTED}", out)

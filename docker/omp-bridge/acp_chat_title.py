@@ -132,7 +132,7 @@ def holds_secret(text: str) -> bool:
     as it stands or with its line breaks and invisible characters taken out."""
     plain = _HIDDEN.sub("", text)
     tries = (text, re.sub(r"\s*\n\s*", "", text), plain, re.sub(r"\s*\n\s*", "", plain))
-    return (any(model_errors._BARE_TOKENS.search(t) or _ENV_STYLE_SECRET.search(t) or _CLI_FLAG_SECRET.search(t)
+    return (any(model_errors.holds_bare_token(t) or _ENV_STYLE_SECRET.search(t) or _CLI_FLAG_SECRET.search(t)
                 or _PASSWORD_EQ.search(t) or _NOT_A_WORD.search(t) for t in tries)
             or _says_a_secret(text) or _says_a_secret(plain))
 
