@@ -162,9 +162,16 @@ describe("InsightsPage", () => {
     data.sources[0] = { ...data.sources[0], stale: true };
     show(data);
     await screen.findByTestId("insights-stale");
-    vi.spyOn(api.intelligence, "setSourceEnded").mockRejectedValue(new Error("boom"));
-    fireEvent.click(screen.getByRole("button", { name: "Not used any more" }));
+    expect(screen.queryByText("Not saved. Please try again.")).toBeNull();
+    const save = vi.spyOn(api.intelligence, "setSourceEnded")
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValueOnce({ source: "terminal", ended: true, ended_at: at });
+    const button = screen.getByRole("button", { name: "Not used any more" });
+    fireEvent.click(button);
     expect(await screen.findByRole("alert")).toHaveTextContent("Not saved. Please try again.");
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   });
 
   it("shows a short failure where Count again fails", async () => {
@@ -182,9 +189,11 @@ describe("InsightsPage", () => {
     ended.sources[0] = { ...ended.sources[0], measured_at: at, ended_at: at };
     show(ended);
     const sheet = await openInfo();
+    const before = vi.mocked(api.intelligence.overview).mock.calls.length;
     const save = vi.spyOn(api.intelligence, "setSourceEnded").mockResolvedValue({ source: "terminal", ended: false, ended_at: null });
     fireEvent.click(within(sheet).getByRole("button", { name: "Count again" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith("terminal", false));
+    await waitFor(() => expect(vi.mocked(api.intelligence.overview).mock.calls.length).toBe(before + 1));
   });
 
   it("shows a short failure in the sheet where Count again fails", async () => {
