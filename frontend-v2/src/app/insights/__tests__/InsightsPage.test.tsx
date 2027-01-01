@@ -180,6 +180,7 @@ describe("InsightsPage", () => {
     show(ended);
     await screen.findByTestId("source-terminal");
     vi.spyOn(api.intelligence, "setSourceEnded").mockRejectedValue(new Error("boom"));
+    expect(screen.queryByText("Not saved. Please try again.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Count again" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Not saved. Please try again.");
   });
@@ -202,6 +203,7 @@ describe("InsightsPage", () => {
     show(ended);
     const sheet = await openInfo();
     vi.spyOn(api.intelligence, "setSourceEnded").mockRejectedValue(new Error("boom"));
+    expect(screen.queryByText("Not saved. Please try again.")).toBeNull();
     fireEvent.click(within(sheet).getByRole("button", { name: "Count again" }));
     expect(await within(sheet).findByRole("alert")).toHaveTextContent("Not saved. Please try again.");
   });
