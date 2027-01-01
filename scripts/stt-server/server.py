@@ -15,14 +15,14 @@ Engines (`STT_ENGINE`), one loaded at a time:
 
 Before the transcription model is asked, Silero VAD (ONNX via onnxruntime, MIT)
 says whether anybody speaks: no speech, empty text. It hears a quiet word the
-loudness rule misses, and typing is not speech to it. A stretch is left out
-only when the detector and the loudness rule agree there is nothing: quiet at
-the start and end (0.5 s around speech kept), and middle pauses longer than 3 s
-are shortened to 1 s. It never cuts inside or right at speech; typing after a
-sentence therefore stays in. The model file is fetched once by setup.sh into ~/.mc/models.
-Without it, or when it cannot be loaded or run, nothing is cut, the loudness
-rule alone decides and the service logs that once; after five minutes the
-detector is tried again. /health reports detector on, off or missing.
+loudness rule misses, and typing is not speech to it. A quiet start or end is
+left out and a pause over 3 s shortened to 1 s only when the loudness rule
+hears nothing there either, so typing after a sentence stays in. 0.5 s around
+speech is kept; under a fan as loud as the voice up to 0.2 s of a word can be
+lost. The model file is fetched once by setup.sh into ~/.mc/models. Without it,
+or when it fails, nothing is cut and the loudness rule alone decides; the
+service logs that once and tries the detector again after five minutes.
+/health reports detector on, off or missing.
 
 Runs on the HOST (launchd, see com.mc.stt.plist), not in Docker: MLX needs
 Metal, and the Docker VM's RAM budget must not carry models. The backend

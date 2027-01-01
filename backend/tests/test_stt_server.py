@@ -291,6 +291,15 @@ def test_whisper_asks_the_detector_even_when_loudness_says_nobody(server, monkey
     assert len(calls) == 1
 
 
+def test_whisper_gets_the_sound_without_the_long_quiet(server, monkeypatch):
+    signal = _placed_speech(6.4, (0, 40))
+    probs = _frames_probs(200, (0, 40))
+    calls = _patch_mlx(server, monkeypatch, signal)
+    monkeypatch.setattr(server, "_load_vad", lambda: _StandInVad(probs))
+    assert server._whisper(Path("clip.wav"), "en").strip() == "hello"
+    assert [len(c) for c in calls] == [40 * 512 + server.VAD_KEEP_SAMPLES]
+
+
 def test_whisper_without_detector_uses_loudness_and_cuts_nothing(server, monkeypatch):
     signal = _speech_like(2.4)
     calls = _patch_mlx(server, monkeypatch, signal)
@@ -507,6 +516,15 @@ def test_typing_after_a_sentence_is_kept(server):
     assert not server.nobody_speaks(sound[tail_start:])
     probs = _frames_probs(100, (0, 40))
     out = server.speech_audio(sound, session=_StandInVad(probs))
+    assert np.array_equal(out, sound)
+
+
+def test_a_soft_word_before_the_sentence_is_kept(server):
+    sound = _placed_speech(3.2, (60, 100))
+    lead_end = 60 * 512 - server.VAD_KEEP_SAMPLES
+    sound[:lead_end] = _speech_like(lead_end / 16000)[:lead_end]
+    assert not server.nobody_speaks(sound[:lead_end])
+    out = server.speech_audio(sound, session=_StandInVad(_frames_probs(100, (60, 100))))
     assert np.array_equal(out, sound)
 
 

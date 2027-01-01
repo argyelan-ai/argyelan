@@ -16,12 +16,11 @@ chain. By default that chain uses the OpenAI cloud; with this server it runs
   (MIT) runs as ONNX through `onnxruntime`. With it present, it
   alone decides whether anybody speaks: typing, a door or a fan give empty
   text, and a quiet one-word sentence the loudness rule misses is still
-  transcribed. A stretch is left out only when the detector and the loudness
-  rule agree there is nothing: quiet at the start and
-  end is left out, keeping 0.5 s around the speech, and pauses longer than
-  3 s in the middle are shortened to 1 s; it never cuts inside or right at
-  speech. Typing after a sentence therefore stays in (the loudness rule sees
-  it). A short word of about 0.2 s counts, while a single-frame knock does not
+  transcribed. A quiet
+  start or end is left out and a pause over 3 s shortened to 1 s only when the
+  loudness rule hears nothing there either, so typing after a sentence stays
+  in. 0.5 s around speech is kept; under a fan as loud as the voice up to
+  0.2 s of a word can be lost. A short word of about 0.2 s counts, while a single-frame knock does not
   (the detector needs about 128 ms of speech; Silero's 250 ms default would
   drop 0.2 s words). Pure silence and a steady fan still give empty text.
   The model file (`silero_vad.onnx`, about 2 MB) is not in the repository:

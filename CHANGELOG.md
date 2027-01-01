@@ -12,21 +12,14 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   of the whole recording). It now judges loudness in windows of a few seconds
   and needs a short run of loud frames: speech anywhere counts, while silence, a
   steady fan and a single click still answer empty.
-- Local speech service (`scripts/stt-server`): a Silero VAD ONNX model (MIT,
-  pinned revision and SHA-256, fetched once by `setup.sh` into `~/.mc/models/`)
-  works beside the loudness rule. With the detector present, it alone decides
-  whether anybody speaks: Whisper no longer invents a phrase for typing or a
-  door, and a quiet one-word sentence the loudness rule misses is still
-  transcribed. A stretch is left out only when both agree there is nothing: quiet at the start and end is left out, keeping 0.5 s
-  around speech, and pauses longer than 3 s in the middle are shortened to
-  1 s; it never cuts inside or right at speech. Typing after a sentence stays
-  in because the loudness rule sees it. A single-frame knock does not count as
-  speech, while a short word of about 0.2 s does (the detector needs about
-  128 ms of speech; Silero's 250 ms default would drop 0.2 s words). Without
-  the model file, or when it cannot be loaded or run, nothing is cut, the
-  loudness rule alone decides and the service logs that once; after five
-  minutes the detector is tried again. `/health` now reports `detector` as
-  `on`, `off` or `missing` beside its other fields.
+- Dictation on the Mac (`scripts/stt-server`): a small speech detector (Silero
+  VAD, MIT, pinned and checksummed, fetched once by `setup.sh` into
+  `~/.mc/models/`) says whether anybody speaks. Whisper no longer invents a
+  phrase for typing, a door or a long quiet end, and a soft single word is
+  written down. Quiet is left out only where the loudness rule hears nothing
+  either; 0.5 s around speech is kept. Without the file, or when the detector
+  fails, nothing is cut and the loudness rule decides as before. `/health` says
+  `detector`: `on`, `off` or `missing`.
 - Insights: when the terminal has not been read for a while, its warning now
   has "Not used any more". One tap ends the terminal as a source: the warning
   goes, all numbers stay, and "Count again" brings it back. A terminal event
