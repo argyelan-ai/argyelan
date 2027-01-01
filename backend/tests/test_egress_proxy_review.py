@@ -350,11 +350,20 @@ def test_guard_with_a_closed_stdout_refuses_and_exits_0_on_sigterm(root, upstrea
         while not os.path.exists(guard.sock("alpha")):
             assert time.monotonic() < deadline and guard.p.poll() is None
             time.sleep(0.05)
-        answers = [_req(guard.sock("alpha"), GET, 5)[:12] for _ in range(5)]
-        assert answers[-1] == b"HTTP/1.1 503"
+        refused = False
+        while time.monotonic() < deadline:
+            answer = _req(guard.sock("alpha"), GET, 5)
+            if answer.startswith(b"HTTP/1.1 503"):
+                assert codes.AUDIT_UNAVAILABLE.encode() in answer
+                refused = True
+                break
+            assert answer.startswith(b"HTTP/1.1 200")
+            time.sleep(0.05)
+        assert refused, "the guard never refused after its stdout closed"
         lines = [json.loads(x) for x in (root / "audit" / "audit.jsonl").read_text().splitlines()]
         allowed = {x["id"] for x in lines if x.get("decision") == "allow"}
         assert allowed <= {x["id"] for x in lines if "status" in x}
+        assert any(x.get("reason") == codes.AUDIT_UNAVAILABLE for x in lines)
     finally:
         code, _, err = guard.stop()
     assert code == 0, err[-400:]
