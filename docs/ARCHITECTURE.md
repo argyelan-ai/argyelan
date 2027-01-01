@@ -194,6 +194,8 @@ shows has one definition: the SQL function `update_running_work()`
 | frontend | Custom (./frontend-v2) | — | Next.js |
 | qdrant | qdrant/qdrant | `mc_qdrant_data` | Vector DB (KB/RAG) |
 | caddy | caddy:2-alpine | caddy_data | Reverse Proxy :80/:443 |
+| speech (profile `speech`) | mc-speech (not published yet) | `mc-speech-models`, read-only | Dictation and reading aloud on this machine; only on the internal `speech-net` |
+| speech-loader (profile `speech-load`) | the backend's | `mc-speech-models` | Loads the speech models once (`app/services/speech_loader.py`), then ends; state in `state.json` and the exit code |
 
 **Network:** `mission-control_default` (internal, also used by agent containers as `external: true`).
 
