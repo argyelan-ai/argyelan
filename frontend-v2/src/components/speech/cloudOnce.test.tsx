@@ -551,6 +551,25 @@ describe("late answers", () => {
 });
 
 describe("the cloud way after a failure, and what is said", () => {
+  it("home is back after one recording over the cloud: the next one is written at home", async () => {
+    keyStored = true;
+    let back = false;
+    rig.platform = {
+      ...homeOffPlatform(),
+      status: async (signal, provider) =>
+        provider === "elevenlabs" || back ? base.status(signal, provider) : { available: false, maxSeconds: 600, where: "home", provider: "local" },
+      transcribe: async (_r, { provider }) => (asked.push(provider), { text: "hello world" }),
+    };
+    await show();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await press(d.done);
+    expect(asked).toEqual(["elevenlabs"]);
+    back = true;
+    await record();
+    expect(asked).toEqual(["elevenlabs", null]);
+  });
+
   it("network gone while the cloud writes: recording kept, the cloud still offered", async () => {
     rig.platform = { ...base, transcribe: async (_r, { provider }) => { asked.push(provider); throw provider === "elevenlabs" ? new Unreachable("") : off("service_off"); } };
     await show();
