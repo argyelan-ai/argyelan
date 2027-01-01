@@ -11,8 +11,15 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   10 minutes came back as empty text (loudness was read at the 95th percentile
   of the whole recording). It now judges loudness in windows of a few seconds
   and needs a short run of loud frames: speech anywhere counts, while silence, a
-  steady fan and a single click still answer empty. Other noises, such as real
-  typing, can still reach the recogniser, as before.
+  steady fan and a single click still answer empty.
+- Dictation on the Mac (`scripts/stt-server`): a small speech detector (Silero
+  VAD, MIT, pinned and checksummed, fetched once by `setup.sh` into
+  `~/.mc/models/`) says whether anybody speaks. Whisper no longer invents a
+  phrase for typing, a door or a long quiet end, and a soft single word is
+  written down. Quiet is left out only where the loudness rule hears nothing
+  either; 0.5 s around speech is kept. Without the file, or when the detector
+  fails, nothing is cut and the loudness rule decides as before. `/health` says
+  `detector`: `on`, `off` or `missing`.
 - Insights: when the terminal has not been read for a while, its warning now
   has "Not used any more". One tap ends the terminal as a source: the warning
   goes, all numbers stay, and "Count again" brings it back. A terminal event

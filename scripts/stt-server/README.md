@@ -12,6 +12,26 @@ chain. By default that chain uses the OpenAI cloud; with this server it runs
 - **Other engine**: `STT_ENGINE=parakeet` (Parakeet TDT 0.6B v3, faster). It
   guesses among 25 languages and cannot be told: with an accent, German came
   out in Cyrillic letters.
+- **Voice detection**: [Silero VAD](https://github.com/snakers4/silero-vad)
+  (MIT) runs as ONNX through `onnxruntime`. With it present, it
+  alone decides whether anybody speaks: typing, a door or a fan give empty
+  text, and a quiet one-word sentence the loudness rule misses is still
+  transcribed. A quiet
+  start or end is left out and a pause over 3 s shortened to 1 s only when the
+  loudness rule hears nothing there either, so typing after a sentence stays
+  in. 0.5 s around speech is kept; under a fan as loud as the voice up to
+  0.2 s of a word can be lost. A short word of about 0.2 s counts, while a single-frame knock does not
+  (the detector needs about 128 ms of speech; Silero's 250 ms default would
+  drop 0.2 s words). Pure silence and a steady fan still give empty text.
+  The model file (`silero_vad.onnx`, about 2 MB) is not in the repository:
+  `setup.sh` fetches it once into `~/.mc/models/`, pinned by revision and
+  SHA-256, and the server never downloads while a request is served.
+  `STT_VAD_PATH` overrides the path. Without the file, or when it cannot be
+  loaded or run, nothing is cut, the loudness rule alone decides and the
+  service works as before; that is logged once. After a failure the detector
+  is tried again after five minutes. `/health` reports `detector` as `on`,
+  `off` or `missing` beside its other fields. `onnxruntime`'s telemetry is
+  turned off before the session is created.
 - **Silence** gives an empty text: Whisper would invent a phrase.
 - **Protocol**: OpenAI-compatible `POST /v1/audio/transcriptions` on port
   `8585`, bound to `127.0.0.1` (not exposed on LAN/Tailscale). The backend
@@ -24,6 +44,7 @@ chain. By default that chain uses the OpenAI cloud; with this server it runs
 
 - Apple Silicon Mac, Python 3.12
 - `brew install ffmpeg` (converts m4a/ogg/mp4 → wav for the model)
+- Internet for `setup.sh` (the voice activity model and Python packages)
 
 ## Setup
 
