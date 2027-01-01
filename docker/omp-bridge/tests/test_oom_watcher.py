@@ -131,9 +131,30 @@ def test_watch_oom_scores_gets_a_callable_with_real_roots(tmp_path, monkeypatch)
         watch.stop()
 
 
-def test_round_interval_is_twenty_a_second():
+def test_five_rounds_a_second_and_the_kernels_own_counter():
     assert acp_chat.OOM_SCORE_ROUND_S == 0.2
     assert acp_chat.OomScoreWatcher(lambda: [])._interval == 0.2
+    assert acp_chat.MEMORY_EVENTS == "/sys/fs/cgroup/memory.events"
+
+
+def test_the_started_watcher_protects_from_detached_commands_of_every_chat(tmp_path, monkeypatch):
+    """Through `watch_oom_scores`, as the daemon starts it: a command whose
+    parent is gone is found only over the family, in the second chat too."""
+    default, pool = _real_session_and_pool(tmp_path)
+    monkeypatch.setattr(acp_chat_title.MAKER, "omp_child_pids", lambda: [])
+    default._client = _FamilyClient(100, 101)
+    next(iter(pool._chats.values()))._client = _FamilyClient(200, 201)
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    for pid in (100, 101, 200, 201, 900):
+        _fake(proc, pid, 1)
+    watch = acp_chat.watch_oom_scores(default, pool, interval=60, proc_root=str(proc))
+    try:
+        watch.round()
+    finally:
+        watch.stop()
+    assert {pid: _score(proc, pid) for pid in (100, 101, 200, 201, 900)} == {
+        100: "0", 101: "1000", 200: "0", 201: "1000", 900: "0"}
 
 
 class _FamilyClient(_PidClient):
@@ -314,12 +335,15 @@ def test_a_no_is_asked_again_and_ending_reads_afresh(monkeypatch):
     now = [100.0]
     monkeypatch.setattr(builtins, "open", fake)
     monkeypatch.setattr(acp_client.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(acp_client, "_processes", lambda: {4242: (1, "77")})
     acp_client._ENV_CACHE.clear()
     assert not acp_client._tagged(4242, "t", "77")
     said[0] = f"{acp_client.CHILD_TAG}=t".encode()
     assert not acp_client._tagged(4242, "t", "77"), "a glance a moment later still remembers"
     assert acp_client._tagged(4242, "t"), "whoever ends processes reads afresh"
-    now[0] += acp_client._ENV_NO_S + 0.1
+    assert acp_client._family(None, "t") == {4242: "77"}, "and so does the family it is given"
+    assert acp_client._family(None, "t", glance=True) == {}
+    now[0] += 2.5
     assert acp_client._tagged(4242, "t", "77")
     said[0] = b""
     now[0] += 60
