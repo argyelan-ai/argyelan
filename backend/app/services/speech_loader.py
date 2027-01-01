@@ -218,7 +218,9 @@ class Loader:
 
     # ── all of it ───────────────────────────────────────────────────────
     def run(self) -> None:
-        self._drop_parts_of_another_set()
+        other = self._another_set_is_here()
+        if other:
+            self.drop_parts()
         folders: dict[Path, list[dict]] = {}
         for f in self.files:
             folders.setdefault(self.final(f).parent, []).append(f)
@@ -231,9 +233,9 @@ class Loader:
                 self.part(f).unlink(missing_ok=True)
                 continue
             missing.append(f)
-            if self.final(f).exists() and self.final(f).stat().st_size == f["size"]:
+            if not other and self.final(f).exists() and self.final(f).stat().st_size == f["size"]:
                 log(f"{f['target']}: damaged, deleted")
-                self.final(f).unlink()  # of another size it is the old model, which still works
+                self.final(f).unlink()  # one of another set still works and stays
             if self.part(f).exists():
                 size = self.part(f).stat().st_size
                 if size > f["size"]:
@@ -253,13 +255,11 @@ class Loader:
             self.put_in_place(folder, files, wanted)
         self.say("ready")
 
-    def _drop_parts_of_another_set(self) -> None:
+    def _another_set_is_here(self) -> bool:
         try:
-            before = json.loads((self.root / "state.json").read_text())["set"]
+            return json.loads((self.root / "state.json").read_text())["set"] != self.name
         except (OSError, ValueError, KeyError, TypeError):
-            return  # unknown: the checksum finds out
-        if before != self.name:
-            self.drop_parts()
+            return False  # unknown: the checksum finds out
 
     def drop_parts(self) -> None:
         for path in self.root.glob("*/*.part"):
