@@ -72,19 +72,46 @@ def job(name):
     return re.split(r"(?m)^  (?=[a-z][a-z0-9-]*:\n)", text.split(f"\n  {name}:\n", 1)[1])[0]
 
 
+def code(name):
+    """The job's lines without blanks and comments."""
+    return [line for line in job(name).splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+
 def test_ci_keeps_the_required_name_on_the_sum_job():
     sum_job = job("backend")
     assert "\n    name: Backend Tests\n" in "\n" + sum_job
     assert "\n    if: always()\n" in sum_job
     needs = re.search(r"(?m)^    needs: \[(.+)\]$", sum_job).group(1)
     assert sorted(n.strip() for n in needs.split(",")) == sorted(halves.NEEDED)
-    assert "NEEDS: ${{ toJSON(needs) }}" in sum_job
-    assert "run: python3 scripts/ci_backend_halves.py gate\n" in sum_job
-    assert "continue-on-error" not in sum_job
 
 
-def test_ci_runs_both_halves_and_checks_the_split():
+# The last step of each job, to the end of the job: a filter (-k), "|| true", a
+# step-level "if:" or "continue-on-error" would leave a job green without its
+# tests, and the split check does not see what a half really runs.
+@pytest.mark.parametrize("name, last_step", [
+    ("backend-half", [
+        "      - name: Run tests",
+        "        run: pytest -x --tb=short -q -n logical --dist worksteal"
+        " --half ${{ matrix.half }} --durations=25",
+    ]),
+    ("backend-split", [
+        "      - name: Every test in exactly one half",
+        "        run: python ../scripts/ci_backend_halves.py split",
+    ]),
+    ("backend", [
+        "      - name: Both halves and the split check succeeded",
+        "        env:",
+        "          NEEDS: ${{ toJSON(needs) }}",
+        "        run: python3 scripts/ci_backend_halves.py gate",
+    ]),
+])
+def test_ci_job_runs_exactly_this_and_cannot_shrug_off_a_failure(name, last_step):
+    assert code(name)[-len(last_step):] == last_step
+    assert "continue-on-error" not in "\n".join(code(name))
+
+
+def test_ci_runs_both_halves():
     half = job("backend-half")
     assert "half: [1, 2]" in half and "fail-fast: false" in half
-    assert "--half ${{ matrix.half }}" in half
-    assert "python ../scripts/ci_backend_halves.py split" in job("backend-split")
+    # Options from the environment would filter tests without touching the run line.
+    assert "PYTEST_ADDOPTS" not in (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
