@@ -663,6 +663,11 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     const s = stateRef.current;
     if (s.kind === "kept" && s.why !== "too_long") void write(s.recording, { replace: s.piece, before: s.before, via: s.via });
   };
+  /** The other way after another recogniser failed: the chosen one. */
+  const retryHome = () => {
+    const s = stateRef.current;
+    if (s.kind === "kept" && s.why !== "too_long") void write(s.recording, { replace: s.piece, before: s.before });
+  };
   /** The person says so, for this one recording: the choice stays as it is. */
   const retryVia = (name: string, recording: Recording) => {
     const s = stateRef.current;
@@ -707,6 +712,7 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     keep,
     retry,
     retryVia,
+    retryHome,
     here,
     toggle,
   };

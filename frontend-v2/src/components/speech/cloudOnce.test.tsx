@@ -164,7 +164,7 @@ describe("dictation at home is off with a recording in hand", () => {
     await press(d.viaCloud);
     expect(screen.getByText(d.quota.replace("{name}", "ElevenLabs"))).toBeInTheDocument();
     expect(screen.getByRole("button", { name: d.retry })).toBeInTheDocument();
-    expect(cloudButton()).toBeInTheDocument();
+    expect(cloudButton()).toBeNull();
   });
 
   it("does not call for a recording that was thrown away while the key was looked up", async () => {
@@ -557,7 +557,8 @@ describe("the cloud way after a failure, and what is said", () => {
     await record();
     await press(d.viaCloud);
     expect(screen.getByText(d.offline)).toBeInTheDocument();
-    expect(cloudButton()).toBeInTheDocument();
+    expect(cloudButton()).toBeNull();
+    expect(screen.getByRole("button", { name: d.viaHome })).toBeInTheDocument();
     await press(d.retry);
     expect(asked).toEqual([null, "elevenlabs", "elevenlabs"]);
   });
@@ -592,5 +593,45 @@ describe("the cloud way after a failure, and what is said", () => {
     await press(s.once.write, submitKey(s.once.write));
     expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie])).not.toContain("k-123");
     expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie])).not.toContain("k-secret");
+  });
+});
+
+describe("one button for each way", () => {
+  const homeButton = () => screen.queryByRole("button", { name: d.viaHome });
+  const refusing = (): Platform => ({ ...base, transcribe: async (_r, { provider }) => { asked.push(provider); throw off(provider === "elevenlabs" ? "service_busy" : "service_off"); } });
+
+  it("after a refusal at home the other way is the cloud", async () => {
+    rig.platform = refusing();
+    await show();
+    await record();
+    expect(cloudButton()).toBeInTheDocument();
+    expect(homeButton()).toBeNull();
+    await press(d.retry);
+    expect(asked).toEqual([null, null]);
+  });
+
+  it("after a refusal of the cloud, trying again is the cloud and the other button is at home", async () => {
+    rig.platform = refusing();
+    await show();
+    await record();
+    await press(d.viaCloud);
+    expect(cloudButton()).toBeNull();
+    await press(d.retry);
+    expect(asked).toEqual([null, "elevenlabs", "elevenlabs"]);
+    await press(d.viaHome);
+    expect(asked).toEqual([null, "elevenlabs", "elevenlabs", null]);
+    expect(cloudButton()).toBeInTheDocument();
+    expect(homeButton()).toBeNull();
+  });
+
+  it("trying the cloud again without a stored key asks for it", async () => {
+    rig.platform = { ...base, transcribe: async (_r, { provider }) => { asked.push(provider); throw off(provider ? "key_missing" : "service_off"); } };
+    await show();
+    await record();
+    await press(d.viaCloud);
+    keyStored = false;
+    await press(d.retry);
+    expect(screen.getByRole("dialog", { name: s.once.title })).toBeInTheDocument();
+    expect(asked).toEqual([null, "elevenlabs"]);
   });
 });

@@ -165,7 +165,9 @@ export function DictationLine({ dict, row, viaCloud }: { dict: Dictation; row: s
   const recogniserName = n && t.has(`recogniser.${n}`) ? t(`recogniser.${n}`) : n;
   const key = kept ?? (dict.line ? WORDS[dict.line] : null);
   if (!key) return null;
-  const cloud = s.kind === "kept" ? (offersCloud(s) ? () => viaCloud.ask(s.recording) : null) : s.kind === "idle" && dict.line === "homeOff" ? viaCloud.begin : null;
+  // The second button is always the other way: "Try again" repeats the one that failed.
+  const home = s.kind === "kept" && offersCloud(s) && s.via ? dict.retryHome : null;
+  const cloud = s.kind === "kept" ? (offersCloud(s) && !s.via ? () => viaCloud.ask(s.recording) : null) : s.kind === "idle" && dict.line === "homeOff" ? viaCloud.begin : null;
   const warn = kept !== null || (dict.line !== null && WARN.has(dict.line));
   const button = !kept && dict.canToggle && (dict.line === "smoothed" || dict.line === "original") ? (dict.line === "smoothed" ? "showOriginal" : "useSmoothed") : null;
   return (
@@ -180,6 +182,11 @@ export function DictationLine({ dict, row, viaCloud }: { dict: Dictation; row: s
               {t("viaCloud")}
             </LineButton>
             {viaCloud.info}
+          </span>
+        ) : null}
+        {home ? (
+          <span className="mt-1 flex basis-full">
+            <LineButton variant="outline" className="touch:min-h-[44px]" onClick={home}>{t("viaHome")}</LineButton>
           </span>
         ) : null}
         {button ? <LineButton onClick={dict.toggle}>{t(button)}</LineButton> : null}

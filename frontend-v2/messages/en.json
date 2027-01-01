@@ -7217,7 +7217,8 @@
       "homeOff": "Local dictation is off. Your recording is kept.",
       "viaCloud": "This time via the cloud",
       "homeOffNow": "Local dictation is off.",
-      "homeSlow": "Local dictation takes too long. Your recording is kept."
+      "homeSlow": "Local dictation takes too long. Your recording is kept.",
+      "viaHome": "Try locally"
     },
     "todo": {
       "progress": "{done} of {total} done",

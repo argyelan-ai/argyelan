@@ -347,6 +347,9 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   });
   const liveOn = useLiveOn(dict);
   const cloudOnce = useCloudOnce(dict, browserPlatform);
+  /** Writing a recording over the cloud again goes the same way as the first time: a key that is gone is asked for. */
+  const via = dict.state.kind === "kept" && dict.state.via ? dict.state.recording : null;
+  const actions = via ? { ...dict, retry: () => cloudOnce.ask(via) } : dict;
   const dictating = dict.state.kind === "recording" || dict.state.kind === "writing" || dict.state.kind === "kept";
   const {
     files: mentionFiles,
@@ -729,7 +732,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
           {dictating ? (
             <>
               <span className="flex-1" />
-              <DictationActions dict={dict} />
+              <DictationActions dict={actions} />
             </>
           ) : (
             <>
