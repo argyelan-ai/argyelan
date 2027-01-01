@@ -453,6 +453,9 @@ services:
       # ADR-121: the place guard's control socket (an empty folder until the
       # `places` profile runs the guard)
       - mc-place-control:/run/mc-place-control:ro
+      # The speech models: how far the loader is (state.json) and how much room
+      # is left. Empty until the `speech-load` profile fills it.
+      - mc-speech-models:/run/mc-speech-models:ro
       # Host-specific extras (SSH keys for remote runtimes, free-code sandbox
       # mounts, custom Caddyfile) belong in docker-compose.override.yml —
       # see docker-compose.override.example.yml. Do NOT hardcode them here.
@@ -1228,6 +1231,64 @@ services:
       start_period: 10s
       retries: 3
 
+  # Dictation and reading aloud on this machine, for installations without an
+  # own STT_BASE_URL/TTS_BASE_URL. Two parts, each behind its own profile and
+  # off for everyone else: the loader fills the volume once and ends, the
+  # service reads it and has no way out. No container names: the compose labels
+  # find them, and two installations on one machine do not meet.
+  speech:
+    # Not published yet: build docker/speech and name it in SPEECH_IMAGE.
+    image: ${SPEECH_IMAGE:-mc-speech:unpublished}
+    profiles: ["speech"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 10s
+    logging: *default-logging
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ipc: private
+    pids_limit: 200
+    # Measured 2.3 GB with the large model and both voices. No `cpus:`: Docker
+    # refuses to start a container that asks for more than the machine has; the
+    # service limits its threads itself.
+    mem_limit: 4g
+    # The backend joins this network when the service runs, not here: naming it
+    # there would make the network on every installation.
+    networks:
+      - speech-net
+    volumes:
+      - mc-speech-models:/models:ro
+
+  speech-loader:
+    # The image the backend runs at that moment; it is on the machine by
+    # definition, so it is never fetched. The backend passes its own image id,
+    # because an override file may have given it another name.
+    image: ${SPEECH_LOADER_IMAGE:-ghcr.io/argyelan-ai/mc-backend:${MC_IMAGE_TAG:-latest}}
+    pull_policy: never
+    profiles: ["speech-load"]
+    entrypoint: ["python", "-m", "app.services.speech_loader"]
+    command: []
+    init: true
+    restart: "no"
+    stop_grace_period: 5s
+    logging: *default-logging
+    # Docker's own bridge: the internet, and no service of ours on it.
+    network_mode: bridge
+    # uid 0 with no capability: the volume belongs to it, nothing else does
+    user: "0"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ipc: private
+    pids_limit: 32
+    mem_limit: 256m
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      SPEECH_MODEL_SET: ${SPEECH_MODEL_SET:-small}
+    volumes:
+      - mc-speech-models:/models
+
 volumes:
   mc_postgres_data:
   mc_redis_data:
@@ -1243,6 +1304,8 @@ volumes:
     name: mc-place-control
   mc-place-audit:
     name: mc-place-audit
+  # The speech models: loaded again at any time, so never part of a backup
+  mc-speech-models:
 
 # ADR-023 ultrareview: explicitly pin the default network name so
 # docker-compose.agents.yml can resolve it via `external: true` as
@@ -1280,3 +1343,10 @@ networks:
     ipam:
       config:
         - subnet: 172.30.97.0/28
+  # The speech service and the backend, nothing else; no way out. Only made
+  # with the `speech` profile: the backend is connected once the service runs.
+  speech-net:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.96.0/28
