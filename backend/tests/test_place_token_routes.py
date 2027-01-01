@@ -55,19 +55,35 @@ def _bearer(raw: str) -> dict:
 
 
 def test_only_the_listed_routes_accept_a_place_token():
-    assert sr.place_reachable(_app()) == set(sr.PLACE_TOKEN_ROUTES)
+    app = _app()
+    registered = sr.place_reachable(app)
+    walked = {(r.method, r.path) for r in sr.walk(app)}
+    assert registered <= set(sr.PLACE_TOKEN_ROUTES)
+    # The four device routes land with their handlers in their own part; every
+    # listed route that is present must accept a place token and nothing else
+    # may. The part that adds the routes restores
+    # ``place_reachable(app) == set(PLACE_TOKEN_ROUTES)``.
+    assert set(sr.PLACE_TOKEN_ROUTES) - walked <= DEVICES
+    assert (set(sr.PLACE_TOKEN_ROUTES) & walked) == registered
 
 
 INSTALL = {("POST", "/api/v1/chat-record/agent/me/place/install"),
            ("GET", "/api/v1/chat-record/agent/me/place/install"),
            ("GET", "/api/v1/chat-record/agent/me/place/settings")}
+DEVICES = {("GET", "/api/v1/chat-record/agent/me/place/devices"),
+           ("POST", "/api/v1/chat-record/agent/me/place/devices/run"),
+           ("GET", "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}"),
+           ("POST", "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}/stop")}
+PLACE_ONLY = INSTALL | DEVICES
 
 
 def test_place_routes_stay_open_for_sealed_tokens_as_before():
-    """The three harness routes; ``mc install`` (§8) takes a place token only."""
+    """The three harness routes; ``mc install`` (§8) and the four device
+    routes (ADR-129 §8) take a place token only."""
     reachable = sr.reachable(_app())
-    assert set(sr.PLACE_TOKEN_ROUTES) - INSTALL <= reachable
-    assert INSTALL <= set(sr.PLACE_TOKEN_ROUTES) and not INSTALL & reachable
+    assert set(sr.PLACE_TOKEN_ROUTES) - PLACE_ONLY <= reachable
+    assert PLACE_ONLY <= set(sr.PLACE_TOKEN_ROUTES) and not PLACE_ONLY & reachable
+    assert not DEVICES & set(sr.SEALED_ROUTE_ALLOWLIST)
 
 
 def test_sabotage_a_new_route_with_the_place_dependency_is_caught():

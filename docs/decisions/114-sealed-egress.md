@@ -365,8 +365,19 @@ bytes through.**
   the length / chunked, `cache-control`. Everything else is dropped.
 - **No redirects.** A 3xx from an upstream is answered as 502
   `egress_redirect_refused`.
-- **Upstream 401 and 403 bodies are replaced** by a fixed JSON body, because
-  an upstream may echo the credential it was sent.
+- **Upstream error bodies are replaced** by a fixed JSON body, because an
+  upstream may echo the credential it was sent: 401/403 with their codes, every
+  other 4xx/5xx with `egress_upstream_error` and its status, 3xx as 502.
+  **Exception:** a rule may name a closed refusal set (`refusals`, for the four
+  device routes and `mc install` only). Only 404/409/422/503 JSON answers with
+  a declared `Content-Length` of at most 4 KB (no chunking) are read strictly
+  (duplicate keys refused), never copied, and rebuilt from the guard's own
+  constants as `{"detail":{"reason":<code>}}` (with `why` only one of
+  `off|closed|refused|changed` and `asked` only a boolean where the contract
+  names them); unknown keys are dropped, and an unknown reason or wrong status
+  falls back to the fixed text. This is safe because no byte of the upstream
+  body or headers is passed on, and bounded by the 4 KB cap and 2 s for the
+  body (then the fixed text); 401, 403, 3xx and 5xx other than 503 stay as before.
 
 **The body rule `openai.text_only` parses, validates and re-serialises.**
 

@@ -4,9 +4,8 @@ A place is a chat's container with no network. Its one way out is a socket
 to the place guard, which serves three kinds of request:
 
 - ``/mc/…`` and ``/model/…`` (origin-form) — the sealed core's ``decide()``
-  with the profile below, fixed in code: the three routes of a place token
-  and the two inference calls. The guard adds the place's MC token and the
-  model key.
+  with the profile below, fixed in code: the routes of a place token and the
+  two inference calls. The guard adds the place's MC token and the model key.
 - ``CONNECT host:443`` — a tunnel to the internet.
 - ``http://host[:80]/…`` (absolute-form) — a plain request to the internet.
 
@@ -53,9 +52,13 @@ PLACE_PROFILE_RAW = b"""{
         {"method": "GET", "path": "/api/v1/chat-record/agent/me/chats/{chat_id}/resume"},
         {"method": "PUT", "path": "/api/v1/chat-record/agent/me/chats/{chat_id}/native-session", "body": "mc.native_session"},
         {"method": "PUT", "path": "/api/v1/chat-record/agent/me/chats/{chat_id}/switch/{event_id}/result", "body": "mc.switch_result"},
-        {"method": "POST", "path": "/api/v1/chat-record/agent/me/place/install", "body": "mc.place_install"},
+        {"method": "POST", "path": "/api/v1/chat-record/agent/me/place/install", "body": "mc.place_install", "refusals": "mc.place_install"},
         {"method": "GET", "path": "/api/v1/chat-record/agent/me/place/install"},
-        {"method": "GET", "path": "/api/v1/chat-record/agent/me/place/settings"}
+        {"method": "GET", "path": "/api/v1/chat-record/agent/me/place/settings"},
+        {"method": "GET", "path": "/api/v1/chat-record/agent/me/place/devices", "refusals": "mc.place_devices"},
+        {"method": "POST", "path": "/api/v1/chat-record/agent/me/place/devices/run", "body": "mc.place_device_run", "refusals": "mc.place_devices"},
+        {"method": "GET", "path": "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}", "params": {"run_id": "uuid"}, "refusals": "mc.place_devices"},
+        {"method": "POST", "path": "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}/stop", "params": {"run_id": "uuid"}, "refusals": "mc.place_devices"}
       ],
       "limits": {"concurrent": 8, "max_request_body": 8192, "max_response_body": 8388608,
                  "idle_timeout_s": 30, "total_timeout_s": 30}

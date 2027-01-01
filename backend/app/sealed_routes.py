@@ -140,9 +140,11 @@ SEALED_ROUTE_ALLOWLIST: dict[tuple[str, str], str] = {
 # ── what a place token reaches (ADR-121 §5) ──────────────────────────────
 
 # The harness routes of a chat, the place's own chat only (the place check in
-# routers/chat_record.py, _own_chat). A place token is refused on every other
-# route: only require_agent_or_place (scopes.py) accepts it, and these are the
-# routes that carry it. P5 adds `mc install` for the own place.
+# routers/chat_record.py, _own_chat), and the place's own routes. A place token
+# is refused on every other route: only require_agent_or_place or require_place
+# (scopes.py) accepts it, and these are the routes that carry it. P5 adds
+# `mc install` for the own place; ADR-129 §8 adds the four device routes (place
+# token only, never a sealed agent token).
 # tests/test_place_token_routes.py holds the app equal to this set.
 PLACE_TOKEN_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("PUT", "/api/v1/chat-record/agent/me/chats/{chat_id}/native-session"),
@@ -152,6 +154,11 @@ PLACE_TOKEN_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/v1/chat-record/agent/me/place/install"),
     # P6 step 4: what the place runs with, asked by its entrypoint at every start.
     ("GET", "/api/v1/chat-record/agent/me/place/settings"),
+    # ADR-129 §8: the four device routes of a chat's computer (place token only).
+    ("GET", "/api/v1/chat-record/agent/me/place/devices"),
+    ("POST", "/api/v1/chat-record/agent/me/place/devices/run"),
+    ("GET", "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}"),
+    ("POST", "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}/stop"),
 })
 
 

@@ -4076,6 +4076,10 @@ _INSTALL_SAY = {
     "layer_over_limit": "this place holds as many programs as it may; ask the operator to renew it",
     "disk_unknown": "the free disk space cannot be read; try again later",
     "status_unreachable": "the result could not be kept; try again later",
+    "ended": "Argyelan is restarting; try again in a minute",
+    # The place's own guard looks at the names first and says only this.
+    "egress_body_invalid": "only Debian package names (letters, digits, + . - and an optional =version), "
+                           "at most 20 at a time",
 }
 
 

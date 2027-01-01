@@ -9,9 +9,11 @@ that workload's socket on a mismatch (ADR-114 §5).
 The format is deliberately poor (ADR-114 §5):
 - upstreams are exactly ``mc`` and ``model``, fixed in code;
 - a rule is method + exact path; ``{name}`` matches one path segment of
-  ``[A-Za-z0-9_-]{1,64}``; no regular expressions, wildcards or prefixes;
+  ``[A-Za-z0-9_-]{1,64}``, optionally narrowed by ``params`` (``uuid``);
+  no regular expressions, wildcards or prefixes;
 - query parameters are an allow-list per rule (default none), and a
   parameter that carries a credential can never be allowed;
+- a rule may name one closed refusal set (``refusals``) from ``refusals.py``;
 - limits per upstream: concurrency, body sizes, idle and total timeout.
 
 JSON, not YAML: the profile is parsed by the same duplicate-key-refusing
@@ -26,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from app.egress_proxy.body_filters import BODY_FILTERS
+from app.egress_proxy.refusals import REFUSAL_SETS
 from app.egress_proxy.strict_json import StrictJsonError, loads_strict
 
 PROFILES_DIR = Path(__file__).resolve().parent / "profiles"
@@ -51,6 +54,9 @@ PROFILE_ID_RE = re.compile(r"[a-z][a-z0-9_]{0,30}(\.[a-z][a-z0-9_]{0,30})?")
 LITERAL_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PARAM_SEGMENT_RE = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
 PARAM_VALUE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+PARAM_KINDS: dict[str, re.Pattern[str]] = {
+    "uuid": re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"),
+}
 QUERY_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 MAX_RULES_PER_UPSTREAM = 64
 
@@ -68,6 +74,8 @@ class Rule:
     query: frozenset[str]
     stream: bool
     body: str | None
+    params: tuple[tuple[str, str], ...]  # parameter name → kind in PARAM_KINDS
+    refusals: str | None = None  # name in REFUSAL_SETS
 
     @property
     def rule_id(self) -> str:
@@ -78,7 +86,10 @@ class Rule:
             return False
         for want, got in zip(self.segments, segments):
             if want.startswith("{"):
-                if not PARAM_VALUE_RE.fullmatch(got):
+                name = want[1:-1]
+                kind = next((v for k, v in self.params if k == name), None)
+                pattern = PARAM_KINDS[kind] if kind is not None else PARAM_VALUE_RE
+                if not pattern.fullmatch(got):
                     return False
             elif want != got:
                 return False
@@ -140,11 +151,22 @@ def _parse_path(path: Any) -> tuple[str, ...]:
 
 
 def _parse_rule(obj: Any) -> Rule:
-    _keys(obj, {"method", "path"}, {"query", "stream", "body"}, "rule")
+    _keys(obj, {"method", "path"}, {"query", "stream", "body", "params", "refusals"}, "rule")
     method = obj["method"]
     if not isinstance(method, str) or method not in RULE_METHODS:
         raise ProfileError("rule method is not allowed")
     segments = _parse_path(obj["path"])
+    raw_params = obj.get("params", {})
+    if not isinstance(raw_params, dict):
+        raise ProfileError("rule params must be an object")
+    path_params = {seg[1:-1] for seg in segments if PARAM_SEGMENT_RE.fullmatch(seg)}
+    params: dict[str, str] = {}
+    for name, kind in raw_params.items():
+        if not isinstance(name, str) or name not in path_params:
+            raise ProfileError("rule params name a parameter not in the path")
+        if not isinstance(kind, str) or kind not in PARAM_KINDS:
+            raise ProfileError("rule param has an unknown kind")
+        params[name] = kind
     query = obj.get("query", [])
     if not isinstance(query, list) or not all(isinstance(q, str) and QUERY_NAME_RE.fullmatch(q) for q in query):
         raise ProfileError("rule query must be a list of parameter names")
@@ -159,8 +181,13 @@ def _parse_rule(obj: Any) -> Rule:
     if body is not None:
         if not isinstance(body, str) or body not in BODY_FILTERS:
             raise ProfileError("rule names an unknown body rule")
+    refusals = obj.get("refusals")
+    if refusals is not None:
+        if not isinstance(refusals, str) or refusals not in REFUSAL_SETS:
+            raise ProfileError("rule names an unknown refusal set")
     return Rule(method=method, path=obj["path"], segments=segments,
-                query=frozenset(query), stream=stream, body=body)
+                query=frozenset(query), stream=stream, body=body,
+                params=tuple(sorted(params.items())), refusals=refusals)
 
 
 def _overlap(a: Rule, b: Rule) -> bool:

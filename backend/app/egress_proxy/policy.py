@@ -79,6 +79,7 @@ class ForwardPlan:
     body: bytes
     stream: bool
     auth: AuthHeader | None = field(default=None, repr=True)
+    refusals: str | None = None
 
     @property
     def url(self) -> str:
@@ -218,6 +219,7 @@ def _decide(request: Request, workload: WorkloadPolicy) -> Decision:
             body=forward_body,
             stream=stream,
             auth=auth_header(workload.credentials.get(upstream)),
+            refusals=rule.refusals,
         )
         return Decision(decision=ALLOW, status=200, reason=codes.OK, workload=workload.workload,
                         method=method, path=path, upstream=upstream, rule=rule.rule_id, plan=plan)

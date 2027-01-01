@@ -79,8 +79,10 @@ from app.egress_proxy.policy import (
     request_body_limit,
 )
 from app.egress_proxy.profile import Limits
+from app.egress_proxy.refusals import build_refusal
 
 SOCKET_NAME = "egress.sock"
+REFUSAL_BODY_S = 2.0  # a small refusal comes at once, or the fixed text goes out
 LOCK_NAME = ".egress-guard.lock"  # one guard per socket root (flock)
 SOCKET_MODE = 0o666  # the mount is the boundary on the sealed side (§3)
 DIRECTORY_MODE = 0o755
@@ -978,9 +980,26 @@ class Guard:
                     event = await self._upstream_event(up, up_reader, idle)
                 if not isinstance(event, h11.Response):
                     raise _UpstreamProtocol
-                answer = filter_response(
-                    event.status_code,
-                    [(n.decode("latin-1"), v.decode("latin-1")) for n, v in event.headers.raw_items()])
+                response_headers = [(n.decode("latin-1"), v.decode("latin-1"))
+                                    for n, v in event.headers.raw_items()]
+                answer = filter_response(event.status_code, response_headers, refusals=plan.refusals)
+                if answer.refusal is not None:
+                    try:
+                        async with asyncio.timeout(REFUSAL_BODY_S):
+                            raw_refusal = await self._upstream_refusal_body(
+                                up, up_reader, idle, answer.refusal_length)
+                    except (_UpstreamProtocol, h11.RemoteProtocolError, OSError, TimeoutError):
+                        raw_refusal = None
+                    built = (build_refusal(answer.refusal, answer.status, raw_refusal)
+                             if raw_refusal is not None else None)
+                    if built is None:
+                        answer = filter_response(event.status_code, response_headers)
+                        ex.reason = answer.reason
+                        await self._send_fixed(writer, ex, answer.status, answer.replace_body)
+                        return
+                    ex.reason = answer.reason
+                    await self._send_fixed(writer, ex, answer.status, built)
+                    return
                 if answer.replace_body is not None:
                     ex.reason = answer.reason
                     await self._send_fixed(writer, ex, answer.status, answer.replace_body)
@@ -1086,6 +1105,23 @@ class Guard:
             if event is not h11.NEED_DATA:
                 return event
             up.receive_data(await asyncio.wait_for(reader.read(READ_SIZE), idle))
+
+    @staticmethod
+    async def _upstream_refusal_body(up: h11.Connection, reader: asyncio.StreamReader,
+                                     idle: float, length: int) -> bytes:
+        body = bytearray()
+        while True:
+            event = await Guard._upstream_event(up, reader, idle)
+            if isinstance(event, h11.Data):
+                body += event.data
+                if len(body) > length:
+                    raise _UpstreamProtocol
+            elif isinstance(event, h11.EndOfMessage):
+                if len(body) != length:
+                    raise _UpstreamProtocol
+                return bytes(body)
+            else:
+                raise _UpstreamProtocol
 
     async def _upstream_failed(self, writer: asyncio.StreamWriter, ex: _Exchange, status: int, code: str) -> None:
         ex.reason = code
