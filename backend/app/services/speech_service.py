@@ -95,24 +95,19 @@ def is_our_service(payload: object) -> bool:
 def health_available(payload: object, kind: str, *, fallback: bool = False) -> bool:
     """Whether a 200 health payload says the asked capability is ready.
 
-    ``kind`` is ``"stt"`` or ``"voices"``. For the fallback both new fields
-    must exist (our container); for an operator address missing fields are
-    Mac servers and mean available. Unknown fields are ignored.
+    ``kind`` is ``"stt"`` or ``"voices"``. The built-in container must show
+    both fields and say ``ready``. An operator's own service is free in what
+    its health says: 200 means available, as it always did, and only a clear
+    ``model_missing`` says otherwise.
     """
-    if not isinstance(payload, dict):
-        return False if fallback else True
-    if fallback and not is_our_service(payload):
-        return False
-    if kind == "stt":
-        if "stt" not in payload:
-            return True
-        return payload["stt"] == "ready"
-    if "voices" not in payload:
-        return True
-    voices = payload["voices"]
-    if not isinstance(voices, dict):
-        return False
-    return any(state == "ready" for state in voices.values())
+    if fallback:
+        if not is_our_service(payload):
+            return False
+        return payload["stt"] == "ready" if kind == "stt" else "ready" in payload["voices"].values()
+    said = payload.get(kind) if isinstance(payload, dict) else None
+    if isinstance(said, dict) and said:
+        return any(state != "model_missing" for state in said.values())
+    return said != "model_missing"
 
 
 def error_code(response: httpx.Response) -> str | None:
@@ -141,7 +136,7 @@ async def verify_our_service(client_factory, base: str) -> tuple[bool, str | Non
     if is_ours(base):
         return True, None
     try:
-        async with client_factory() as http:
+        async with client_factory(ours=True) as http:
             r = await http.get(
                 health_url(base),
                 timeout=httpx.Timeout(2.0, connect=HEALTH_CONNECT_TIMEOUT_S),
@@ -174,7 +169,7 @@ async def probe_health(client_factory, base: str, *, fallback: bool, kind: str) 
     if fallback and is_not_there(base):
         return False, "not_set_up"
     try:
-        async with client_factory() as http:
+        async with client_factory(ours=fallback) as http:
             r = await http.get(
                 health_url(base),
                 timeout=httpx.Timeout(2.0, connect=HEALTH_CONNECT_TIMEOUT_S),

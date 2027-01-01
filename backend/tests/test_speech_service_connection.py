@@ -399,3 +399,68 @@ async def test_a_fallback_health_that_breaks_off_is_service_off_and_not_remember
         assert r.json()["available"] is False and r.json()["reason"] == "service_off"
         standin.drop_health = False
         assert (await _dictation_status(auth_client)).json()["available"] is True
+
+
+@pytest.mark.parametrize("health", [{"ok": True, "voices": ["alloy", "nova"]}, {"ok": True, "voices": 54}, {"status": "ok"}, ["ok"]])
+async def test_an_operators_reading_service_may_say_voices_in_its_own_way(auth_client, health):
+    with StandIn(health=health) as s:
+        settings.tts_base_url = s.url()
+        assert (await _speech_status(auth_client)).json()["available"] is True
+
+
+@pytest.mark.parametrize("health", [{"ok": True, "stt": True}, {"ok": True, "stt": {"model": "large"}}, {"stt": "ok"}])
+async def test_an_operators_dictation_service_may_say_stt_in_its_own_way(auth_client, health):
+    with StandIn(health=health) as s:
+        settings.stt_base_url = s.url()
+        assert (await _dictation_status(auth_client)).json()["available"] is True
+
+
+async def test_a_name_lookup_that_hangs_holds_nobody_for_long(auth_client, monkeypatch):
+    real = socket.getaddrinfo
+    def slow(host, *a, **k):
+        if host in ("speech", b"speech"):
+            time.sleep(4)
+            raise socket.gaierror(-3, "try again")
+        return real(host, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    out = []
+    for call in (_dictation_status, _speech_status, _post_dictation, _post_speech):
+        t = time.monotonic()
+        r = await call(auth_client)
+        out.append((time.monotonic() - t, r.json()))
+    assert out[0][0] < 1.6 and all(x[0] < 0.3 for x in out[1:])
+
+
+async def test_a_redirect_gets_neither_the_recording_nor_the_text(auth_client, monkeypatch):
+    from app.services.dictation import local as dl
+    import httpx
+    seen = []
+    def answer(q):
+        seen.append(str(q.url))
+        if q.url.path == "/health":
+            return httpx.Response(200, json={"stt": "ready", "voices": {"de": "ready"}})
+        return httpx.Response(307, headers={"Location": "http://elsewhere.invalid/x"})
+    monkeypatch.setattr(dl, "_transport", lambda: httpx.MockTransport(answer))
+    monkeypatch.setattr(speech_local, "_transport", lambda: httpx.MockTransport(answer))
+    assert (await _post_dictation(auth_client)).status_code >= 500
+    assert (await _post_speech(auth_client)).status_code >= 500
+    assert all(u.startswith("http://speech:8585/") for u in seen)
+
+
+async def test_a_proxy_of_the_machine_is_not_asked_for_the_built_in_service(auth_client, monkeypatch):
+    with StandIn() as proxy:
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.port}")
+        monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.port}")
+        await _post_dictation(auth_client)
+        await _post_speech(auth_client)
+        await _dictation_status(auth_client)
+        assert proxy.requests == []
+
+
+@pytest.mark.parametrize("health", [{"stt": "ready"}, {"voices": {"de": "ready"}}, {"stt": "ready", "voices": ["de"]}])
+async def test_half_a_proof_is_none(auth_client, health, monkeypatch):
+    with StandIn(health=health) as s:
+        monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", s.url())
+        assert (await _post_dictation(auth_client)).json()["detail"]["reason"] == "not_set_up"
+        assert (await _post_speech(auth_client)).json()["detail"]["reason"] == "not_set_up"
+        assert s.post_bodies == []

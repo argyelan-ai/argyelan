@@ -48,8 +48,9 @@ def _transport() -> httpx.AsyncBaseTransport | None:
     return None
 
 
-def _client(connect_s: float = _CONNECT_S) -> httpx.AsyncClient:
+def _client(connect_s: float = _CONNECT_S, *, ours: bool = False) -> httpx.AsyncClient:
     return httpx.AsyncClient(
+        trust_env=not ours,  # a proxy of the machine cannot reach the built-in container
         transport=_transport(),
         timeout=httpx.Timeout(_READ_S, connect=connect_s),
         follow_redirects=False,
@@ -85,7 +86,7 @@ class LocalSpeechToText:
         if language:
             data["language"] = language
         try:
-            async with _client(speech_service.HEALTH_CONNECT_TIMEOUT_S if fallback else _CONNECT_S) as http:
+            async with _client(speech_service.HEALTH_CONNECT_TIMEOUT_S if fallback else _CONNECT_S, ours=fallback) as http:
                 r = await http.post(url, data=data, files={"file": (filename, audio)})
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             logger.warning("local speech service unreachable: %s", type(exc).__name__)
