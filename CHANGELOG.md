@@ -82,6 +82,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   services and paid money then speak of those days, `period` names them (null
   without the pair), the days/weeks grid and freshness fields stay of now; a
   bad range is 422; the sums and the box day rules hold for every period.
+- Fix: clearing a chat's history in a chat the chat core writes is refused with
+  409 `busy` while a turn runs, waits for an answer or has a message
+  that is about to begin one (waiting for at most 10 minutes).
+  It stays allowed when the chat is idle, when its computer is asleep and after
+  a turn whose end was never written.
 - The interface starts in English for everyone; before, a first visit followed
   the browser language. The sign-in page now has a switch for English and German.
 - New sign-in page: the name, two fields, one button. A refused sign-in now
