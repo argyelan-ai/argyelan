@@ -196,6 +196,8 @@ What it does, in this order — **your data is not touched before step 6**:
    larger of the live database and the unpacked dump, plus 1 GB** free where
    both the data directory and `pg_wal` are. The script refuses to go on if
    the space cannot be read or is not enough.
+   The dump is text and holds no indexes: a database with very large indexes
+   can need more than that.
 4. **Safety copy.** Saves the current state as
    `mc_backup_pre-restore_<time>` (+ data, + `.env` if a passphrase is given)
    in the backup folder. The last 3 are kept; the daily rotation never

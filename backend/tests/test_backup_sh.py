@@ -73,7 +73,9 @@ if [[ "${1:-}" == "compose" ]]; then
             shift   # service name (db)
             if [[ "${1:-}" == "df" && -n "${FAKE_PG_FREE_KB:-}" ]]; then
                 printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'
-                printf '/dev/fake 999999999 1 %s 1%% /var/lib/postgresql/data\n' "$FAKE_PG_FREE_KB"
+                free="$FAKE_PG_FREE_KB"
+                [[ "$*" == *pg_wal* && -n "${FAKE_PG_WAL_FREE_KB:-}" ]] && free="$FAKE_PG_WAL_FREE_KB"
+                printf '/dev/fake 999999999 1 %s 1%% /var/lib/postgresql/data\n' "$free"
                 exit 0
             fi
             if [[ "${1:-}" == "psql" ]]; then
@@ -84,6 +86,13 @@ if [[ "${1:-}" == "compose" ]]; then
                 if [[ -n "${FAKE_FAIL_ALTER_ROLE:-}" && "$*" != *" -c "* && "$*" != *"--single-transaction"* && "$*" != *"-tAc"* ]]; then
                     echo "alter role failed" >&2
                     exit 1
+                fi
+                if [[ -n "${FAKE_INT_AFTER_ALTER_ROLE:-}" && ! -f "$FAKE_INT_AFTER_ALTER_ROLE" && "$*" != *" -c "* && "$*" != *"--single-transaction"* && "$*" != *"-tAc"* ]]; then
+                    : > "$FAKE_INT_AFTER_ALTER_ROLE"
+                    "$REAL_DOCKER" exec -i "$PG_CONTAINER" "$@"
+                    trap '' INT
+                    kill -INT 0  # Ctrl-C the moment the new password is set; the test gives the run a group of its own
+                    exit 0
                 fi
                 if [[ -n "${FAKE_FAIL_ROLLBACK:-}" && "$*" == *"ALLOW_CONNECTIONS true"* && "$*" != *"ALLOW_CONNECTIONS false"* ]]; then
                     echo "rollback failed" >&2
@@ -725,7 +734,7 @@ def test_broken_gzip_stream_during_load_keeps_old_data_and_names_leftover(env, t
     assert _rows(env.pg) == 1001, "live database is exactly as before"
     assert "RESTORE FAILED" in r.stderr
     assert "swap did not happen" in r.stderr
-    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    assert _last_line(r.stderr).startswith("RESTORE FAILED: loading the dump failed; the swap did not happen")
     dbs = _mission_control_dbs(env)
     leftovers = [d for d in dbs if d != "mission_control"]
     assert len(leftovers) == 1, dbs
@@ -820,7 +829,7 @@ def test_unhealthy_backend_keeps_old_database_and_does_not_swap_back(env):
                 extra={"FAKE_BACKEND_HEALTH": "unhealthy"})
 
     assert r.returncode != 0
-    assert "backend did not become healthy" in r.stderr
+    assert "backend was not seen healthy" in r.stderr
     assert _last_line(r.stderr).startswith("RESTORE FAILED:")
     assert _rows(env.pg) == 5
     dbs = _mission_control_dbs(env)
@@ -924,7 +933,12 @@ def test_restore_without_old_database_creates_it(env):
     assert _mission_control_dbs(env) == ["mission_control"]
 
 
-def test_hup_during_load_reports_and_keeps_old_data(env, tmp_path):
+@pytest.mark.parametrize("sig, code, why", [
+    (signal.SIGHUP, 129, "the terminal was closed while loading the dump"),
+    (signal.SIGINT, 130, "interrupted while loading the dump"),
+    (signal.SIGTERM, 143, "ended while loading the dump"),
+], ids=["hup", "int", "term"])
+def test_a_signal_during_load_reports_and_keeps_old_data(sig, code, why, env, tmp_path):
     dump = _make_backup(env)
     _psql(env.pg, "insert into notes values (42, 'later')")
     gzbin = tmp_path / "gzbin"
@@ -960,16 +974,20 @@ def test_hup_during_load_reports_and_keeps_old_data(env, tmp_path):
         while not marker.exists() and time.time() < deadline and proc.poll() is None:
             time.sleep(0.05)
         assert marker.exists(), "load did not start"
-        os.killpg(proc.pid, signal.SIGHUP)
+        os.killpg(proc.pid, sig)
+        for _ in range(8):  # an impatient second, third, … time must not cut the way back
+            time.sleep(0.15)
+            if proc.poll() is None:
+                os.kill(proc.pid, sig)
         out, err = proc.communicate(timeout=60)
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
-    assert proc.returncode == 129, f"exit={proc.returncode} for a trapped HUP"
+    assert proc.returncode == code, f"exit={proc.returncode}"
     assert _rows(env.pg) == 6
     assert "RESTORE FAILED" in err
     assert "swap did not happen" in err
-    assert _last_line(err).startswith("RESTORE FAILED:")
+    assert _last_line(err).startswith(f"RESTORE FAILED: {why}; the swap did not happen")
     assert any("_restore_" in d for d in _mission_control_dbs(env))
 
 
@@ -1046,6 +1064,110 @@ def test_env_failure_after_rewrite_puts_the_kept_env_back(env):
     assert "RESTORE FAILED" in r.stderr
     assert _last_line(r.stderr).startswith("RESTORE FAILED:")
     assert not any("_old_" in d for d in _mission_control_dbs(env))
+
+
+def _start_restore(env, dump: Path, **extra) -> subprocess.Popen:
+    return subprocess.Popen(
+        ["bash", str(env.repo / "backup.sh"), "restore", str(dump), "--yes", "--no-safety-copy"],
+        cwd=env.repo, env={**env.env, **extra}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+
+def _until(what, seconds: float = 30) -> None:
+    deadline = time.time() + seconds
+    while not what():
+        assert time.time() < deadline, "did not happen in time"
+        time.sleep(0.05)
+
+
+def test_ctrl_c_on_a_swap_that_waits_in_the_server(env):
+    """The server goes on with a command whose client is gone: it must have
+    ended before anybody is told whose data is live."""
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+    hold = subprocess.Popen(
+        [shutil.which("docker") or "docker", "exec", env.pg, "psql", "-U", "mc", "-d", "postgres", "-c",
+         "BEGIN; COMMENT ON DATABASE mission_control IS 'x'; ALTER DATABASE mission_control CONNECTION LIMIT 99; "
+         "SELECT pg_sleep(6); ROLLBACK"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    waiting = ("select count(*) from pg_stat_activity where wait_event_type = 'Lock' "
+               "and query ilike '%alter database%'")
+    proc = _start_restore(env, dump)
+    try:
+        _until(lambda: _psql(env.pg, waiting, db="postgres").stdout.strip() not in ("", "0"))
+        os.killpg(proc.pid, signal.SIGINT)
+        _out, err = proc.communicate(timeout=90)
+        hold.wait(timeout=30)
+    finally:
+        for p in (proc, hold):
+            if p.poll() is None:
+                p.kill()
+    time.sleep(1.5)
+    assert _rows(env.pg) == 6, err
+    last = _last_line(err)
+    assert "the swap was put back" in last or "the swap did not happen" in last, err
+    assert not any("_old_" in d for d in _mission_control_dbs(env))
+
+
+def test_ctrl_c_while_waiting_for_the_backend_undoes_nothing(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+    proc = _start_restore(env, dump, FAKE_BACKEND_HEALTH="starting")
+    try:
+        _until(lambda: " start " in env.log.read_text())
+        time.sleep(1)
+        env.log.write_text("")
+        os.killpg(proc.pid, signal.SIGINT)
+        _out, err = proc.communicate(timeout=60)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 130
+    assert _rows(env.pg) == 5, "the restored data stays live"
+    assert " stop " not in env.log.read_text()
+    assert "the backend was not seen healthy" in _last_line(err)
+    assert any("_old_" in d for d in _mission_control_dbs(env))
+    back = _run_printed(env, _command_after(err, "Put the old database back with: "))
+    assert back.returncode == 0, back.stderr
+    assert _rows(env.pg) == 6
+
+
+def test_the_old_password_comes_back_with_the_old_database(env, tmp_path):
+    def stored() -> str:
+        return _psql(env.pg, "select rolpassword from pg_authid where rolname = 'mc'", db="postgres").stdout.strip()
+
+    envfile = env.repo / ".env"
+    envfile.write_text(ENV_BODY)
+    assert env.run(extra={"MC_BACKUP_PASSPHRASE": "pw"}).returncode == 0
+    dump = sorted(env.backups.glob("mc_backup_2*.sql.gz"))[-1]
+    changed = ENV_BODY.replace("db-original", "db-other")
+    envfile.write_text(changed)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+    # md5 without a random salt: the same password is stored the same way.
+    _psql(env.pg, "ALTER ROLE mc SET password_encryption = 'md5'", db="postgres")
+    try:
+        _psql(env.pg, "ALTER ROLE mc PASSWORD 'db-other'", db="postgres")
+        before = stored()
+        assert before.startswith("md5")
+        proc = _start_restore(env, dump, MC_BACKUP_PASSPHRASE="pw",
+                              FAKE_INT_AFTER_ALTER_ROLE=str(tmp_path / "once"))
+        out, err = proc.communicate(timeout=90)
+        assert proc.returncode == 130, out + err
+        assert (tmp_path / "once").exists()
+        assert stored() == before
+    finally:
+        _psql(env.pg, "ALTER ROLE mc RESET password_encryption", db="postgres")
+    assert envfile.read_text() == changed
+    assert _rows(env.pg) == 6
+
+
+def test_too_little_room_for_the_log_of_the_database_stops_it_too(env):
+    dump = _make_backup(env)
+    env.log.write_text("")
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"FAKE_PG_FREE_KB": "99999999", "FAKE_PG_WAL_FREE_KB": "1000"})
+    assert r.returncode != 0 and "not enough free space" in r.stderr
+    assert " stop " not in env.log.read_text()
 
 
 # ── .env: only encrypted, only with the user's passphrase ───────────────────

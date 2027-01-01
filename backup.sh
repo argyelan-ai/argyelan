@@ -103,6 +103,7 @@ PREUPDATE_KEEP=3
 PREUPDATE_MAX_DAYS=14
 STOP_SERVICES=(backend mc-worker)
 RESTORE_ACTIVE=0
+RESTORE_STEP=""
 RESTORE_HANDLED=0
 RESTORE_STOPPED=""
 RESTORE_STAGE_DB=""
@@ -194,7 +195,8 @@ PROJECT_NAME="$(compose_project_name)"
 # instead of letting compose guess again from the current directory.
 dc() { docker compose -p "$PROJECT_NAME" "$@"; }
 
-die() { echo "ERROR: $*" >&2; exit 1; }
+RESTORE_CAUSE=""  # what went wrong, for the last line of a failed restore
+die() { RESTORE_CAUSE="$*"; echo "ERROR: $*" >&2; exit 1; }
 
 # Half-written files are removed on any exit, so a failed run never leaves
 # something that looks like a finished backup.
@@ -794,7 +796,7 @@ wait_for_swap_end() {
     local timeout="${MC_RESTORE_DB_WAIT:-30}" start=$SECONDS n
     while :; do
         n="$(dc exec -T db psql -U "$DB_USER" -d postgres -tAc \
-            "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state IN ('active', 'idle in transaction', 'idle in transaction (aborted)') AND query ILIKE '%ALTER DATABASE%' AND query ILIKE '%RENAME TO%';" \
+            "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state IN ('active', 'idle in transaction', 'idle in transaction (aborted)') AND (query ILIKE '%ALTER DATABASE%' OR query ILIKE '%pg_terminate_backend%');" \
             2>/dev/null | tr -d '[:space:]')" || return 1
         [[ "$n" =~ ^[0-9]+$ ]] || return 1
         (( n == 0 )) && return 0
@@ -867,13 +869,13 @@ restore_password_rollback() {
 }
 
 restore_start_advice() {
-    if [[ -n "$RESTORE_STOPPED" ]]; then
-        printf 'start them again with: docker compose -p %s start %s' \
+    if [[ "${MC_RESTORE_FROM_UPDATE:-}" == 1 ]]; then
+        return 0  # the update engine says itself what comes next
+    elif [[ -n "$RESTORE_STOPPED" ]]; then
+        printf ' — start them again with: docker compose -p %s start %s' \
             "$PROJECT_NAME" "$(tr '\n' ' ' <<<"$RESTORE_STOPPED" | sed 's/ $//')"
-    elif [[ "${MC_RESTORE_FROM_UPDATE:-}" == 1 ]]; then
-        printf 'the update continues with its own service start'
     else
-        printf 'start the stack with: docker compose -p %s up -d' "$PROJECT_NAME"
+        printf ' — start the stack with: docker compose -p %s up -d' "$PROJECT_NAME"
     fi
 }
 
@@ -931,6 +933,7 @@ read_db_state() {
 # Report a failed restore. The last stderr line is always the reason/state.
 restore_fail_report() {
     local state="" reason="" rolled_back=0 size="" inspect_cmd="" env_rb=0 pw_rb=0
+    local failed="RESTORE FAILED: ${RESTORE_CAUSE:-it stopped while $RESTORE_STEP}"
     set +e
     trap '' INT TERM HUP
     [[ "$RESTORE_HANDLED" == 1 ]] && return 0
@@ -970,10 +973,10 @@ restore_fail_report() {
                 echo "The old database $RESTORE_OLD_DB is kept ($(bytes_to_mb "$size") MB); the new data is live in $DB_NAME." >&2
             fi
             echo "Put the old database back with: $(swap_back_command)" >&2
-            reason="RESTORE FAILED: the swap is still in place; swap it back with the command above, where $DB_NAME is new and $RESTORE_OLD_DB is the old database."
+            reason="$failed; the swap is still in place; swap it back with the command above, where $DB_NAME is new and $RESTORE_OLD_DB is the old database."
         else
             echo "Remove the new database with: $(db_drop_command "$DB_NAME")" >&2
-            reason="RESTORE FAILED: the swap is still in place; $DB_NAME is the new database and no old database existed."
+            reason="$failed; the swap is still in place; $DB_NAME is the new database and no old database existed."
         fi
     elif [[ "$state" == "unknown" ]]; then
         if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
@@ -984,14 +987,20 @@ restore_fail_report() {
             echo "The database could not be asked whether the swap happened; check $DB_NAME and $RESTORE_STAGE_DB." >&2
         fi
         echo "See which is which with: $inspect_cmd" >&2
-        reason="RESTORE FAILED: it is unknown whether the swap happened; run the command above to see which database holds which data before starting anything."
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            echo "If $RESTORE_OLD_DB exists, the swap happened and it holds your old data." >&2
+        fi
+        if [[ "$RESTORE_ENV_CHANGED" == 1 ]]; then
+            echo ".env is already the one from the backup, and the database may have its password.${RESTORE_ENV_KEPT:+ The previous .env is $RESTORE_ENV_KEPT.}" >&2
+        fi
+        reason="$failed; it is unknown whether the swap happened; run the command above to see which database holds which data before starting anything."
     elif [[ "$rolled_back" == 1 ]]; then
-        reason="RESTORE FAILED: the swap was put back; database $DB_NAME is the old database again and the services are stopped — $(restore_start_advice)"
+        reason="$failed; the swap was put back; database $DB_NAME is the old database again and the services are stopped$(restore_start_advice)"
     else
         if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
-            reason="RESTORE FAILED: the swap did not happen; database $DB_NAME is still the old database and the services are stopped — $(restore_start_advice)"
+            reason="$failed; the swap did not happen; database $DB_NAME is still the old database and the services are stopped$(restore_start_advice)"
         else
-            reason="RESTORE FAILED: the swap did not happen; there is no database named $DB_NAME and the services are stopped — $(restore_start_advice)"
+            reason="$failed; the swap did not happen; there is no database named $DB_NAME and the services are stopped$(restore_start_advice)"
         fi
     fi
     echo "$reason" >&2
@@ -1040,9 +1049,10 @@ restore_healthy_fail_report() {
             if [[ -n "$size" ]]; then
                 echo "The previous database is kept as $RESTORE_OLD_DB ($(bytes_to_mb "$size") MB); remove it later with: $(db_drop_command "$RESTORE_OLD_DB")" >&2
             fi
-            reason="RESTORE FAILED: the backend did not become healthy; the new database is live in $DB_NAME and the old one is kept as $RESTORE_OLD_DB — check the backend before removing it."
+            echo "A long migration may still be running: look at the backend first. Put the old database back with: $(swap_back_command)" >&2
+            reason="RESTORE FAILED: the backend was not seen healthy; the new database is live in $DB_NAME and the old one is kept as $RESTORE_OLD_DB — check the backend before removing it."
         else
-            reason="RESTORE FAILED: the backend did not become healthy; the new database is live in $DB_NAME and there was no old database."
+            reason="RESTORE FAILED: the backend was not seen healthy; the new database is live in $DB_NAME and there was no old database."
         fi
     elif [[ "$state" == "unknown" ]]; then
         if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
@@ -1053,12 +1063,12 @@ restore_healthy_fail_report() {
             echo "The database could not be asked whether the swap happened; check $DB_NAME and $RESTORE_STAGE_DB." >&2
         fi
         echo "See which is which with: $inspect_cmd" >&2
-        reason="RESTORE FAILED: the backend did not become healthy and it is unknown whether the swap happened; run the command above before starting anything."
+        reason="RESTORE FAILED: the backend was not seen healthy and it is unknown whether the swap happened; run the command above before starting anything."
     else
         if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
-            reason="RESTORE FAILED: the backend did not become healthy and the swap did not happen; database $DB_NAME is still the old database."
+            reason="RESTORE FAILED: the backend was not seen healthy and the swap did not happen; database $DB_NAME is still the old database."
         else
-            reason="RESTORE FAILED: the backend did not become healthy and the swap did not happen; there is no database named $DB_NAME."
+            reason="RESTORE FAILED: the backend was not seen healthy and the swap did not happen; there is no database named $DB_NAME."
         fi
     fi
     echo "$reason" >&2
@@ -1210,9 +1220,11 @@ cmd_restore() {
     RESTORE_PASSWORD_CHANGED=0
     RESTORE_OLD_PASSWORD=""
     RESTORE_MC_TOUCHED=0
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    trap 'exit 129' HUP
+    RESTORE_CAUSE=""
+    RESTORE_STEP="stopping the services"
+    trap 'RESTORE_CAUSE="interrupted while $RESTORE_STEP"; exit 130' INT
+    trap 'RESTORE_CAUSE="ended while $RESTORE_STEP"; exit 143' TERM
+    trap 'RESTORE_CAUSE="the terminal was closed while $RESTORE_STEP"; exit 129' HUP
     if [[ -n "$stopped" ]]; then
         echo "Stopping $(tr '\n' ' ' <<<"$stopped")..."
         # shellcheck disable=SC2086
@@ -1223,15 +1235,17 @@ cmd_restore() {
     echo "Creating restore database $stage_db ..."
     if ! dc exec -T db psql -U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 \
             -c "CREATE DATABASE \"$stage_db\" OWNER \"$DB_USER\";" >/dev/null; then
-        die "could not create the restore database $stage_db — restore stops before the swap."
+        die "could not create the restore database $stage_db"
     fi
 
+    RESTORE_STEP="loading the dump"
     echo "Loading the dump into $stage_db ..."
     if ! gzip -dc "$file" | dc exec -T db psql -U "$DB_USER" -d "$stage_db" \
             --quiet -v ON_ERROR_STOP=1 --single-transaction >/dev/null; then
-        die "loading the dump failed — restore stops before the swap."
+        die "loading the dump failed"
     fi
 
+    RESTORE_STEP="swapping the databases"
     echo "Swapping the databases..."
     local swap_args=(-U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 --single-transaction)
     if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
@@ -1244,7 +1258,7 @@ cmd_restore() {
         swap_args+=(-c "ALTER DATABASE \"$old_db\" ALLOW_CONNECTIONS true;")
     fi
     if ! dc exec -T db psql "${swap_args[@]}" >/dev/null; then
-        die "swapping the database names failed — checking the database."
+        die "swapping the database names failed"
     fi
     echo "Database restored from: $file"
 
@@ -1252,6 +1266,7 @@ cmd_restore() {
     if [[ -f "$data" ]]; then
         echo "Restoring MC data to ~/.mc ..."
         RESTORE_MC_TOUCHED=1
+        RESTORE_STEP="unpacking ~/.mc"
         # Modes come from the archive, not from this script's umask 077:
         # agents and other containers read shared files in ~/.mc.
         (umask 022; tar -xpzf "$data" -C "$HOME" \
@@ -1273,6 +1288,7 @@ cmd_restore() {
                 RESTORE_ENV_KEPT="$kept"
             fi
             RESTORE_ENV_CHANGED=1
+            RESTORE_STEP="putting .env and its password back"
             # Rewrite in place (same inode): containers bind-mount .env.
             printf '%s\n' "$new_env" > "$ENV_FILE"
             chmod 600 "$ENV_FILE"
@@ -1309,13 +1325,19 @@ cmd_restore() {
     local services_started=0
     if [[ -n "$stopped" ]]; then
         echo "Starting $(tr '\n' ' ' <<<"$stopped")..."
+        RESTORE_STEP="starting the services"
         # shellcheck disable=SC2086
         dc start $stopped >/dev/null
         services_started=1
     fi
     if [[ "$services_started" == 1 ]] && grep -qx -- backend <<<"$stopped"; then
+        # From here on the new data is in use: whoever stops waiting gets the
+        # same words as a backend that is not healthy, and nothing is undone.
+        RESTORE_ACTIVE=0
+        trap 'restore_healthy_fail_report; exit 130' INT
+        trap 'restore_healthy_fail_report; exit 143' TERM
+        trap 'restore_healthy_fail_report; exit 129' HUP
         if ! wait_for_backend_healthy; then
-            RESTORE_ACTIVE=0
             trap - INT TERM HUP
             restore_healthy_fail_report
             exit 1
