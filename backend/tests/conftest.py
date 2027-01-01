@@ -9,6 +9,7 @@ Central test fixtures for Mission Control Backend.
 
 import asyncio
 import atexit
+import importlib.util
 import json
 import os
 import shutil
@@ -470,9 +471,30 @@ def restore_cached_engine_imports():
             module.engine = real_engine
 
 
+def pytest_addoption(parser):
+    parser.addoption("--half", type=int, choices=[1, 2],
+                     help="run one of the two CI halves (scripts/ci_backend_halves.py)")
+
+
+def _keep_half(config, items):
+    """Collect everything, run one half: import side effects stay as in a full run."""
+    spec = importlib.util.spec_from_file_location(
+        "ci_backend_halves", Path(__file__).parents[2] / "scripts" / "ci_backend_halves.py")
+    halves = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(halves)
+    half_of, want = halves.assign(Path(__file__).parent), config.getoption("--half")
+    keep, drop = [], []
+    for item in items:
+        (keep if half_of[item.path.resolve()] == want else drop).append(item)
+    config.hook.pytest_deselected(items=drop)
+    items[:] = keep
+
+
 def pytest_collection_modifyitems(config, items):
     """`postgres`-marked tests only run on the Postgres lane; everything else
     runs on both (the SQLite lane stays byte-identical when the env is unset)."""
+    if config.getoption("--half"):
+        _keep_half(config, items)
     if POSTGRES_LANE:
         return
     skip = pytest.mark.skip(reason="needs the Postgres test lane (MC_TEST_DATABASE_URL)")

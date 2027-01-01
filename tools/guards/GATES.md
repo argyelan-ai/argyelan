@@ -48,7 +48,9 @@ invisible to the queue — that is the operator's decision, not agent work.
 | ID | Kind | What | Blocks when | Sabotage probe / red evidence | Required for merge |
 |---|---|---|---|---|---|
 | `ci:ci.yml#leak-gate` | Gate | gitleaks over the tree, forbidden files, privacy-scan against its baseline | `.env`/`*.pem`/`id_rsa*` in the tree, a gitleaks finding, a new fleet-name finding | Red run 39019506576 | yes |
-| `ci:ci.yml#backend` | Gate | `pytest -x` of the backend suite (SQLite) incl. the migration guards | a backend test red | Red run 39135305159 | yes |
+| `ci:ci.yml#backend` | Gate | sum of the two backend halves and the split check (`scripts/ci_backend_halves.py gate`) | one of them is not `success` (failure, cancelled, skipped) | Probe 2027-01-01: `backend/tests/test_ci_backend_halves.py`, every result but `success` makes the sum red | yes |
+| `ci:ci.yml#backend-half` | Gate (not required) | `pytest -x` of one half of the backend suite (SQLite) incl. the migration guards; blocks through `ci:ci.yml#backend` | a backend test red | Probe 2027-01-01: `backend/tests/test_ci_backend_halves.py`, a half `failure`/`cancelled`/`skipped` makes the sum red | no |
+| `ci:ci.yml#backend-split` | Gate (not required) | whole suite collected = half 1 + half 2; blocks through `ci:ci.yml#backend` | a test in no half or in both | Probe 2027-01-01: `backend/tests/test_ci_backend_halves.py`, broken splits are rejected | no |
 | `ci:ci.yml#backend-postgres` | Gate (not required) | migrations on real Postgres + `-m postgres` tests | a migration fails, a Postgres test red | Red run 34875527024 | no |
 | `ci:ci.yml#omp-bridge` | Gate (not required) | test suite of the omp bridge | a bridge test red | Red run 38326193948 | no |
 | `ci:ci.yml#cdp-gateway` | Gate (not required) | test suite of the CDP gateway | a gateway test red | Probe 2026-10-19: copy of the suite + `assert False` → pytest exit 1 (no red run among 294 red CI runs) | no |
