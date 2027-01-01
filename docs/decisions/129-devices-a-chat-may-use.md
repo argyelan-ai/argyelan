@@ -82,7 +82,9 @@ way only.
     device and in the vault; while the device cannot be reached MC goes on trying, and
     the view says so. **[L]** The device is off the list then and its record with it;
     setting it up again brings both back. Deleting a chat for good takes its texts from
-    the record at once. A downgrade is refused while a device has access.
+    the record at once. `alembic downgrade` is refused while a device has access. The
+    app's own way back restores the backup from before the update instead: accesses made
+    since are lost, MC's private keys with them. Remove the devices in the settings first.
 
 The first version serves Windows devices, and only chats with a place of their own. The setting is `CHAT_DEVICES`
 (off by default).

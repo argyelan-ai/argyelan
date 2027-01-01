@@ -40,8 +40,8 @@ Admin, with a login; an agent token or a place token gets 401 or 403.
 | Route | Does |
 |---|---|
 | `GET /api/v1/devices` | every host with setup, reach, lock, open visits. Not those the person took off the list (`hosts.devices_hidden`) |
-| `POST /api/v1/devices` | `{name, address}` or `{hostId, address}`: access in state `waiting`, MC makes the key pair. The name of a device that was taken off the list brings that one back, with its visits; the name of any other host is `name_taken` |
-| `POST /api/v1/devices/{id}/setup` | a new one-time word and the command that carries it. Any earlier word of this device is void. 409 `https_needed` when MC has no HTTPS address |
+| `POST /api/v1/devices` | `{name, address}` or `{hostId, address}`: access in state `waiting`, MC makes the key pair. The name of a device that was taken off the list brings that one back, with its visits; the name of any other host is `name_taken`. A `hostId` that has access already, also one in `removing`, is `device_known`: nothing is made or changed |
+| `POST /api/v1/devices/{id}/setup` | a new one-time word and the command that carries it. Any earlier word of this device is void. 409 `https_needed` when MC has no HTTPS address. Is MC's own key missing or unreadable (`no_key`), it makes a new pair first, and the device goes back to `waiting` |
 | `PUT /api/v1/devices/{id}/host-key` | `{line}`: the whole public host key line, pasted by the person; the way out when the device cannot reach MC. Anything else than one such line is `bad_host_key`. Voids the one-time word |
 | `POST /api/v1/devices/{id}/check` | connects and says the reach. With `{address}`: the new address is stored only if the pinned host key answers there; the address of another device is `device_known` |
 | `PUT /api/v1/devices/{id}/lock` | `{locked}`. Locking ends every open window, every open ask and the running command; unlocking opens none |
@@ -63,7 +63,7 @@ is free again while its device is in `removing`, because another machine may hav
 - `visit` names what the person saw. The id of the open ask: this ask becomes the window, or lengthens
   the one that is open (next point). The id of the open window: it is
   lengthened. An id MC does not know yet, made by the client: a new window without an ask; an open ask of this chat and
-  device ends with it. Everything else is 409 `visit_over`, and nothing opens or gets longer: an ask or a window that is
+  device ends with it (`ended`, by the `person`). Everything else is 409 `visit_over`, and nothing opens or gets longer: an ask or a window that is
   over, a visit of another chat or device, a new id while a window is open. So neither an old card nor a request sent twice
   opens a window again.
 - **Yes to an ask for more time** (`wants: "more"`), in one transaction: while the window is open, **it** is lengthened
@@ -100,7 +100,8 @@ only, bound to one device, 15 minutes, redeemed once in one atomic step. Every "
 `device_known`), and has used it up. `hostKey` must be one `ssh-ed25519` public key line, body at most 4 KB. It never
 returns a credential and never takes an address. A device in `removing` has no word and takes none.
 
-**From the key to `ready`**, the same for the report and for the pasted line: MC stores the key without its comment. Is it
+**From the key to `ready`**, the same for the report and for the pasted line: MC stores never the line it was given, but the key read from it
+(`parse_key`) and written out anew without its comment: type and key, one blank between them. Is it
 another one than before, the device goes back to `waiting`, and every open window and ask ends. Then MC connects and
 demands exactly this key. `ready` is a device only after that worked with MC's own key; else it stays `waiting`, and the
 reach says why. The same key again changes nothing but the time it was seen.
@@ -135,12 +136,12 @@ exists, whatever becomes of it is told this way and never as a refusal.
 `id_conflict`. A refused request made no run, so its `id` can be used again.
 
 **Other refusals of a run:** the switch is off (`devices_off`), no device has that name (`device_unknown`), its setup is
-not `ready` (`not_ready`), it is locked (`locked`), another command holds it (`busy`), MC does not reach it
+not `ready` (`not_ready`), MC's key for it is missing or unreadable (`no_key`), it is locked (`locked`), another command holds it (`busy`), MC does not reach it
 (`unreachable`), the script carries a mask (`has_redaction`), `why` or `script` is over its limit (`too_long`), or the
 request has another form than the one above (`bad_request`). A run that is not this chat's is `run_unknown`.
 
 **When several hold, the first of these is told:** `bad_request`, `too_long`, `devices_off`, `device_unknown`,
-`id_conflict`, `not_ready`, `locked`, `has_redaction`, `declined`, `asked` or `window_over`, `busy`, `unreachable`. So a
+`id_conflict`, `not_ready`, `no_key`, `locked`, `has_redaction`, `declined`, `asked` or `window_over`, `busy`, `unreachable`. So a
 chat can ask for a device that is busy, and never with a script that could not run.
 
 **The switch goes off** with a restart of MC. Commands that ran end on the device with their connection and are
@@ -159,13 +160,14 @@ beside `reason`.
 | `id_conflict` | 409 | this `id` is another run's |
 | `visit_over` | 409 | the ask or window the person saw is not open any more |
 | `name_taken` | 409 | another host has this name |
-| `device_known` | 409 | another device has this address or this host key |
+| `device_known` | 409 | another device has this address or this host key, or this host has access already |
 | `asked` | 409 | the person is asked; end the turn |
 | `declined` | 409 | the person said no, or ended the window, and has not written since |
 | `window_over` | 409 | the time was over; asked again, with `asked: true` |
 | `locked` | 409 | no chat gets in, and none may ask |
 | `busy` | 409 | another command holds the device |
 | `not_ready` | 409 | setup is not `ready` |
+| `no_key` | 409 | MC's own key for the device is missing in the vault or cannot be read; the person sets the device up again |
 | `unreachable` | 503 | with `why`: `off`, `closed`, `refused`, `changed` |
 | `has_redaction` | 422 | the script carries a mask (`<redacted>`, any case): writing it back would destroy a secret |
 | `too_long` | 422 | `why` or `script` is over its limit |
@@ -202,19 +204,22 @@ What the run is then:
 | `stopped` | `stopped` | `stopped` |
 | `time_limit` | `stopped` | `time_limit` |
 | `not_ended` | `unknown` | `not_ended` |
-| `no_job` | `failed` | `no_job` |
-| the check after `pid` said no, nothing was sent | `stopped` | `window_over`, `locked` or `stopped` |
-| no `end` line | `unknown` | `connection_lost` or `restarted` |
-| no `end` line, then MC ended the starter itself and saw it gone | `stopped` | `stopped` |
+| `no_job`: the script never ran | `failed` | `no_job` |
+| nothing was sent: no process number came, `no_script`, or the line could not be written | `failed` | `not_sent` |
+| nothing was sent, because the check after `pid` or a stop before it said no | `stopped` | `window_over`, `locked` or `stopped` |
+| the script was sent, no `end` line | `unknown` | `connection_lost` or `restarted` |
+| the script was sent, no `end` line, then MC ended the starter itself and saw it gone | `stopped` | `stopped` |
 
-Only `done` has an exit code.
+Only `done` has an exit code. When the script never ran, the device is free at once. `unknown` is only for a script that
+was sent and whose end is not proven; a script MC began to send, or of which it does not know (after a restart), counts as
+sent.
 
 Rules that follow:
 
 - **Two things prove that nothing runs any more:** an `end` line, except `not_ended`; or a second connection that sees
   that the starter with this process id **and** this start time is gone. An error while looking, and a connection that only
   came about, prove nothing.
-- **Only the `end` line says how a run ended.** Without it the run is `unknown`, and MC looks once by itself. Is the
+- **Only the `end` line says how a script that was sent ended.** Without it the run is `unknown`, and MC looks once by itself. Is the
   starter gone by then, the device is free and the word stays `unknown`, because nobody knows how far the script came.
 - **`stop` is a line only after the script was sent.** Before that the starter would take it for the script: MC closes the
   connection instead.
@@ -251,4 +256,8 @@ before they are stored, shown or given to the chat**; only the device gets the s
 When a chat is deleted for good, `why`, commands, outputs and its title go at once from its visits and runs, before the
 chat itself. What stays until the 90 days are over: device, times and how it ended.
 
-Going back to a version without devices is refused while a device has access: MC would forget where its keys are.
+**Going back to a version without devices.** `alembic downgrade` refuses while a device has access, because MC would
+forget where its keys are. The way back of the app does not ask: it restores the backup from before the update, and every
+access made since is lost without a word. MC's private keys go with it, so the key line left on a device opens nothing for
+MC any more; a later backup that somebody kept still holds the key, encrypted. The account and the line stay on the device
+until somebody removes them there. So remove the devices in the settings first.
