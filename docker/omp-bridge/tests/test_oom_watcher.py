@@ -15,6 +15,9 @@ from pathlib import Path
 import pytest
 
 import acp_chat
+import acp_chat_pool
+import acp_chat_title
+from test_acp_chat import FakeClient, SESSION_RESULT, make_session
 
 
 def _stat(pid: int, comm: str, ppid: int, state: str = "S", start: str = "1") -> str:
@@ -84,6 +87,46 @@ def test_a_vanished_process_is_normal(tmp_path):
 
     assert acp_chat.raise_descendant_oom_scores([100], proc_root=str(tmp_path)) == [102]
     assert _score(tmp_path, 100) == "0"
+
+
+class _LiveProc:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+    def poll(self):
+        return None
+
+
+class _PidClient(FakeClient):
+    def __init__(self, pid: int) -> None:
+        super().__init__(session_result=SESSION_RESULT)
+        self._proc = _LiveProc(pid)
+
+
+def _real_session_and_pool(tmp_path: Path):
+    default = make_session(tmp_path, _PidClient(100))
+    default._client = _PidClient(100)
+    pool = acp_chat_pool.build_pool(default, mc=object())
+    chat = pool._factory("aaaaaaaa-0000-4000-8000-000000000001")
+    chat._client = _PidClient(200)
+    pool._chats[chat.chat_id] = chat
+    return default, pool
+
+
+def test_watch_oom_scores_gets_a_callable_with_real_roots(tmp_path, monkeypatch):
+    default, pool = _real_session_and_pool(tmp_path)
+    monkeypatch.setattr(acp_chat_title.MAKER, "omp_child_pids", lambda: [300])
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    for pid in (100, 200, 300):
+        _fake(proc, pid, 1)
+    watch = acp_chat.watch_oom_scores(default, pool, interval=0.01, proc_root=str(proc))
+    try:
+        assert callable(watch._roots)
+        assert set(watch._roots()) == {100, 200, 300}
+        assert watch.round() == []
+    finally:
+        watch.stop()
 
 
 def test_nothing_happens_without_proc(tmp_path):

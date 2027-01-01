@@ -205,6 +205,12 @@ def _daemon_omp_roots(session: Any, pool: Any) -> list[int]:
     return roots
 
 
+def watch_oom_scores(session: Any, pool: Any, **how: Any) -> "OomScoreWatcher":
+    watch = OomScoreWatcher(lambda: _daemon_omp_roots(session, pool), **how)
+    watch.start()
+    return watch
+
+
 class OomScoreWatcher:
     """One daemon thread that keeps the descendants of the omp children raised."""
 
@@ -6910,8 +6916,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     # with its own omp child and native session.
     pool = acp_chat_pool.build_pool(session)
     server = ChatSocketServer(session, args.socket or default_socket_path(), pool=pool)
-    watch = OomScoreWatcher(_daemon_omp_roots(session, pool))
-    watch.start()
+    watch = watch_oom_scores(session, pool)
     stop = threading.Event()
     failed: list[BaseException] = []
 
