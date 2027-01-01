@@ -18,13 +18,6 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   goes, all numbers stay, and "Count again" brings it back. A terminal event
   after the end brings it back by itself. New admin route
   `PUT /api/v1/intelligence/usage-sources/terminal/ended`.
-- Dictation: when the recogniser at home is off or too slow, "This time via the
-  cloud" takes one recording over ElevenLabs: the one that was kept, or, if the
-  service was off already, the next one. Without a stored key it asks for the
-  key first. The chosen recogniser does not change, and nothing goes to the
-  cloud without that tap. "Try again" goes the same way as the try that
-  failed, the second button offers the other way, and no microphone opens for
-  a chat that was left or while the app is in the background.
 - Fix: when the machine does not say whether it can limit swap, a message to a
   chat computer stays waiting and the start is tried again; before, the message
   was marked as lost. A failed backup is also still reported when reading the
@@ -54,6 +47,13 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   the OpenAI key directly and ignored those settings.
   If `STT_BASE_URL` is set and `STT_PROVIDER` is empty, these voice notes now go
   to that address instead of OpenAI; `STT_PROVIDER=cloud` keeps OpenAI.
+- Dictation: when the recogniser at home is off or too slow, "This time via the
+  cloud" takes one recording over ElevenLabs: the one that was kept, or, if the
+  service was off already, the next one. Without a stored key it asks for the
+  key first. The chosen recogniser does not change, and nothing goes to the
+  cloud without that tap. "Try again" goes the same way as the try that
+  failed, the second button offers the other way, and no microphone opens for
+  a chat that was left or while the app is in the background.
 - Sign-out now ends this browser's `mc_sse_token` cookie session: the page calls `POST /api/v1/auth/logout` with `{"device_only": true}`, without a bearer (so an older server that ignores the flag answers 401 instead of bumping `token_version` and signing out everywhere), waits at most 2 seconds, then signs out anyway; the route deletes the cookie with matching HttpOnly/SameSite attributes, sending both the Secure and non-Secure deletion headers so a cookie set either way is removed even when TLS ends in front and the backend sees http. `token_version` stays untouched, so other browsers are not signed out. Without the flag the route still signs out everywhere. The login page sends the same flag without a bearer when the browser holds no token, and waits for that one clear-cookie call (at most 2 seconds, aborted on timeout) before sending the sign-in request, so a late answer cannot delete the fresh cookie. The route allows `Sec-Fetch-Site: same-origin` and otherwise refuses cross-origin requests (Origin/Referer compared by host and port, never scheme); an https-set Secure cookie cannot be deleted over plain http.
 - Insights' server answer (`GET /api/v1/intelligence/overview`) takes an
   optional `from`/`to` calendar pair in the asked zone: sources, models,
