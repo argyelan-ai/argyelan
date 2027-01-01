@@ -20,3 +20,30 @@ describe("what fills the context", () => {
     expect(split("many")).toBeNull();
   });
 });
+
+describe("devices in the state document and on a tool step", () => {
+  it("keeps only well-shaped devices and makes unknown words harmless", () => {
+    const state = cleanState({
+      rev: 1, working: "no",
+      devices: [
+        { id: "h", name: "pc", visit: "v", from: null, until: "2027-01-01T00:00:00+00:00", ending: "unsure",
+          ask: { visit: "a", wants: "more", why: "w", command: "c", at: "2027-01-01T00:00:00+00:00" } },
+        { id: "h2", name: "box", visit: "v2", from: null, until: null, ending: "nonsense", ask: "no" },
+        { id: 5, name: "bad" },
+        null,
+      ],
+    });
+    expect(state?.devices).toEqual([
+      { id: "h", name: "pc", visit: "v", from: null, until: "2027-01-01T00:00:00+00:00", ending: "unsure",
+        ask: { visit: "a", wants: "more", why: "w", command: "c", at: "2027-01-01T00:00:00+00:00" } },
+      { id: "h2", name: "box", visit: "v2", from: null, until: null, ending: null, ask: null },
+    ]);
+    expect(cleanState({ rev: 1, working: "no", devices: "junk" })?.devices).toBeUndefined();
+    expect(cleanState({ rev: 1, working: "no" })).not.toHaveProperty("devices");
+  });
+
+  it("keeps the device slug of a tool step only when it is a text", () => {
+    expect(cleanEvent({ kind: "tool", status: "done", device: "pc" })).toMatchObject({ device: "pc" });
+    expect(cleanEvent({ kind: "tool", status: "done", device: 7 })).not.toHaveProperty("device");
+  });
+});

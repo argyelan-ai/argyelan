@@ -106,6 +106,7 @@ FORM = {
         name=maybe(text), title=maybe(text), call=maybe(text), input=maybe(command_input), result=maybe(text),
         result_chars=maybe(number), exit_code=maybe(number), found=maybe(fields(matches=maybe(number), files=maybe(number))),
         details=maybe(lambda v: isinstance(v, dict) and anything(v)), details_cut=flag, locations=each(text), ended_at=maybe(when),
+        device=maybe(text),
         diffs=each(fields(path_=maybe(text), oldText_=maybe(text), newText_=maybe(text), truncated=flag)),
         images=each(fields(sha256_=lambda v: text(v) and len(v) == 64, mime=maybe(text), bytes=maybe(number), file=maybe(text), missing=flag)),
         helpers=each(fields(
@@ -540,3 +541,76 @@ def test_a_permission_says_when_not_all_of_it_is_shown(more, cut):
     want = ["data.input"] if cut else None
     assert told(line).get("cut") == want and told(line, closed).get("cut") == want
     assert told(line | {"cut": ["data.title"]})["cut"] == ["data.title", *(want or [])]
+
+
+# ── A whole mc device command names its device ───────────────────────────
+
+
+def _step(command, kind="execute", **more):
+    return told(entry("tool", {"status": "done", "kind": kind, "input": {"command": command}, **more}))
+
+
+@pytest.mark.parametrize("command, device", [
+    ("mc device run pc --why x", "pc"),
+    ("mc  device run my_pc-2 --why 'runs & ends; a|b $HOME' -- ver", "my_pc-2"),
+    ('mc device run pc --why "it runs & ends"', "pc"),
+    ("mc device run pc --why '<redacted>' -- a#b", "pc"),
+    ("mc device run pc --why \"x\" <<'EOF'\nGet-Process | sort; $x = `1`\n\nEOF", "pc"),
+    ('mc device run pc --why x <<"END"\n EOF\nEND\n', "pc"),
+    ("mc device list", ""),
+])
+def test_a_whole_mc_device_command_gets_device(command, device):
+    shown = _step(command)
+    assert fine(shown) and shown["device"] == device
+
+
+@pytest.mark.parametrize("command", [
+    "mc device run pc --why x && rm -rf /tmp/x",
+    "mc device run pc --why x | cat",
+    "mc device run $PC --why x",
+    'mc device run pc --why "$(rm /tmp/x)"',
+    'mc device run pc --why "`rm /tmp/x`"',
+    "mc device run pc --why 'x' > /tmp/x",
+    "mc device run pc --why 'open",
+    "bash -c 'mc device run pc --why x'",
+    "mc device run pc --why x; rm /tmp/x",
+    "mc device run pc --why x\nrm /tmp/x",
+    "mc device run pc --why x <<EOF\n$(rm /tmp/x)\nEOF",
+    "mc device run pc --why x <<'EOF'\nver\nEOF\nrm /tmp/x",
+    "mc device run pc --why x <<'EOF'\nver\nEOF\nrm /tmp/x\nEOF",
+    "mc device run pc --why x <<'EOF'\nver",
+    "mc device run pc --why x <<'EOF' | cat\nver\nEOF",
+    "mc device run pc --why x <<'EOF'",
+    "mc device run pc # <<'EOF'\nrm /tmp/x\nEOF",
+    "mc device run pc #x <<'EOF'\nrm /tmp/x\nEOF",
+    "mc device run pc --why <redacted>",  # bare, a shell reads a redirection
+    "mc device run pc --why <redacted>f",
+    "mc device list; rm /tmp/x",
+    "mc device list\nrm /tmp/x",
+    "mc device list --json",
+    "mc\u00a0device run pc --why x",
+    "mc device run pc\u00a0--why x",
+    "ls",
+    "",
+])
+def test_only_one_whole_mc_device_command_is_a_device_entry(command):
+    shown = _step(command)
+    assert fine(shown) and "device" not in shown
+
+
+def test_only_a_command_that_ran_is_a_device_entry():
+    for kind in ("read", "other", "fetch"):
+        assert "device" not in _step("mc device run pc --why x", kind=kind)
+    # Never the word of the agent's own journal.
+    assert "device" not in _step("ls", device="pc")
+    assert _step("mc device run pc --why x", device="other")["device"] == "pc"
+
+
+def test_a_long_odd_command_is_read_at_once():
+    import time
+
+    began = time.process_time()
+    for command in ("mc device run pc " + "a " * 60_000 + ";", "mc device run pc " + "'a'" * 40_000 + ";",
+                    "mc device run pc " + "<redacted>" * 12_000 + "<", "mc device run pc x <<'E'\n" + "E \n" * 30_000):
+        assert "device" not in _step(command)
+    assert time.process_time() - began < 5

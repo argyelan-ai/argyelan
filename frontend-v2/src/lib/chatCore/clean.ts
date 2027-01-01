@@ -5,7 +5,7 @@
  * that says nothing usable stands as "this version cannot show it".
  */
 import type { ElicitationChoice, ElicitationProperty, ElicitationSchema } from "@/lib/chatTypes";
-import type { ChatEntry, ChatPlace, ChatProject, ChatStateDoc, ContextBreakdown, EntryEvent, FileDiff, Helper, Known, Origin, PlanEvent, QueuedMessage, RequestEvent, SentAttachment, ToolEvent, ToolKind, TurnEvent, Written } from "./types";
+import type { ChatDevice, ChatDeviceAsk, ChatEntry, ChatPlace, ChatProject, ChatStateDoc, ContextBreakdown, EntryEvent, FileDiff, Helper, Known, Origin, PlanEvent, QueuedMessage, RequestEvent, SentAttachment, ToolEvent, ToolKind, TurnEvent, Written } from "./types";
 import type { PermissionChoice } from "@/lib/permission";
 
 type Raw = Record<string, unknown>;
@@ -65,6 +65,7 @@ function tool(ev: Raw): Omit<ToolEvent, "kind"> {
     locations: strings(ev.locations),
     ended_at: str(ev.ended_at),
     ...(ev.background === true ? { background: true } : {}),
+    ...(typeof ev.device === "string" ? { device: ev.device } : {}),
     diffs: Array.isArray(ev.diffs) ? objects(ev.diffs).map(diff) : null,
     images: objects(ev.images) as unknown as ToolEvent["images"],
     helpers: Array.isArray(ev.helpers) ? objects(ev.helpers).map((h) => ({ id: str(h.id), agent: str(h.agent), task: str(h.task), status: oneOf(h.status, HELPER_STATUS, "interrupted"), duration_ms: num(h.duration_ms) })) : null,
@@ -183,6 +184,36 @@ const place = (v: unknown): ChatPlace | null => {
   };
 };
 
+const ENDING = ["running", "unsure"] as const satisfies readonly Exclude<ChatDevice["ending"], null>[];
+const WANTS = ["access", "more"] as const satisfies readonly ChatDeviceAsk["wants"][];
+
+const deviceAsk = (v: unknown): ChatDeviceAsk | null => {
+  if (!isObject(v) || !str(v.visit)) return null;
+  return {
+    visit: v.visit as string,
+    wants: WANTS.find((w) => w === v.wants) ?? "access",
+    why: str(v.why),
+    command: str(v.command),
+    at: str(v.at),
+  };
+};
+
+const devices = (v: unknown): ChatDevice[] | undefined => {
+  if (!Array.isArray(v)) return undefined;
+  return objects(v).flatMap((d): ChatDevice[] => {
+    if (!str(d.id) || !str(d.name) || !str(d.visit)) return [];
+    return [{
+      id: d.id as string,
+      name: d.name as string,
+      visit: d.visit as string,
+      from: str(d.from),
+      until: str(d.until),
+      ending: ENDING.find((e) => e === d.ending) ?? null,
+      ask: deviceAsk(d.ask),
+    }];
+  });
+};
+
 const COPY = ["fetching", "ready", "unreachable"] as const satisfies readonly ChatProject["copy"][];
 const WAITS = ["disk", "disk_unknown"] as const satisfies readonly Exclude<ChatProject["waits"], null>[];
 
@@ -208,6 +239,7 @@ const project = (v: unknown): ChatProject | null => {
 export function cleanState(raw: unknown): ChatStateDoc | null {
   if (!isObject(raw)) return null;
   const { background, lastStop, mode, context, record, capabilities, turn } = raw;
+  const foundDevices = devices(raw.devices);
   return {
     rev: num(raw.rev) ?? 0,
     title: str(raw.title),
@@ -227,6 +259,7 @@ export function cleanState(raw: unknown): ChatStateDoc | null {
     context: isObject(context) ? { usedPct: num(context.usedPct), used: num(context.used), size: num(context.size), at: str(context.at), breakdown: breakdown(context.breakdown) } : null,
     ...(typeof raw.canSend === "boolean" ? { canSend: raw.canSend } : {}),
     ...(raw.paused === true ? { paused: true } : {}),
+    ...(foundDevices === undefined ? {} : { devices: foundDevices }),
     place: place(raw.place),
     project: project(raw.project),
     record: isObject(record) ? { complete: record.complete !== false } : null,

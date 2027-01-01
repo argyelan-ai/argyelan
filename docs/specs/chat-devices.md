@@ -246,6 +246,10 @@ end that is not confirmed:
   ask: null|{visit, wants: "access"|"more", why, command, at}}]
 ```
 
+`ending` is `null` while the window is open: a command that runs there, or one whose connection broke, takes no access
+away. Once the access is over it says whether a command still holds the device: `running`, or `unsure` when nobody saw it
+end. When the device is free again, it is `null`, although the run stays `unknown`.
+
 The ask lives here and not in an entry, because it outlives the turn. A chat with an open ask counts as waiting in the
 chat list.
 

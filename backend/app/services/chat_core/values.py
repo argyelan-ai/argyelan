@@ -390,6 +390,8 @@ ENTRY: dict[str, dict[str, Check]] = {
     "tool": {
         "status": one_of("running", "done", "failed", "stopped", "unfinished", other="unfinished"),
         "kind": one_of(*TOOL_KINDS, other="other"), "name": name, "title": title, "call": name, "input": given,
+        # The device a whole ``mc device ...`` command names (display only).
+        "device": name,
         # Its command works on beside the turn.
         "background": _only_yes,
         "result": said, "result_chars": number, "exit_code": number, "found": record(matches=number, files=number),
@@ -463,8 +465,43 @@ def shaped(table: dict[str, Check], data: Any, always: tuple[str, ...] = ()) -> 
     return {k: check(data.get(k)) for k, check in table.items() if k in data or k in always}
 
 
+# One word of a command as a shell reads it, without anything it would work
+# out: bare, in single quotes, or in double quotes without ``$`` and the like.
+# A word that begins with ``#`` begins a comment: what follows would be commands.
+_DEVICE_WORD = r"""(?!#)(?:[^\s;|&$`()<>\\"'\x00-\x1f]|'[^'\n\r]*'|"[^"$`\\\n\r]*")+"""
+_DEVICE_RUN = re.compile(
+    r"mc[ \t]+device[ \t]+run[ \t]+([A-Za-z0-9_-]{1,64})(?:[ \t]+" + _DEVICE_WORD + r")*"
+    # The script from a here-document, its word in quotes: the shell hands it on as it is.
+    r"""(?:[ \t]*<<[ \t]*(['"])([A-Za-z0-9_]+)\2)?[ \t]*""")
+_DEVICE_LIST = re.compile(r"mc[ \t]+device[ \t]+list[ \t]*")
+
+
+def device_of(command: Any) -> str | None:
+    """The slug of a whole ``mc device run <slug> …`` command, ``""`` for a
+    whole ``mc device list``; ``None`` for anything else (a second command,
+    a pipe, a variable, a script around it)."""
+    if not isinstance(command, str):
+        return None
+    first, *rest = command.lstrip(" \t\n").rstrip("\n").split("\n")
+    if not rest and _DEVICE_LIST.fullmatch(first):
+        return ""
+    found = _DEVICE_RUN.fullmatch(first)
+    if found is None:
+        return None
+    # With a here-document its word ends the command and stands nowhere before; without one there is no second line.
+    ends = [found.group(3)] if found.group(3) else []
+    return found.group(1) if [line for line in rest if line in ends] == ends and rest[-1:] == ends else None
+
+
 def entry(kind: str, data: Any) -> dict[str, Any]:
-    return shaped(ENTRY[kind], data, _ALWAYS[kind])
+    out = shaped(ENTRY[kind], data, _ALWAYS[kind])
+    if kind == "tool":
+        out.pop("device", None)
+        runs = out.get("kind") == "execute" and isinstance(out.get("input"), dict)
+        command = out["input"].get("command") if runs else None
+        if (device := device_of(command)) is not None:
+            out["device"] = name(device)
+    return out
 
 
 def question(data: Any) -> dict[str, Any]:
