@@ -149,6 +149,11 @@ def test_a_title_that_carries_a_secret_is_refused(title):
     assert acp_chat_title.clean(title) is None
 
 
+def test_a_short_bare_jwt_is_no_title():
+    # Short on purpose: from 25 characters on another rule refuses it anyway.
+    assert acp_chat_title.holds_secret("Login eyJhbGci.eyJzdWI.sig")
+
+
 def test_a_sentence_about_a_token_is_still_a_title():
     assert acp_chat_title.clean("The token is not valid anymore") == "The token is not valid anymore"
 

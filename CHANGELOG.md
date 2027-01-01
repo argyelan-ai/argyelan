@@ -167,6 +167,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   `~/.mc` archive — under its own prefix `mc_backup_preupdate_*`. The daily
   rotation never removes these; they keep their own: newest 3, at most 14
   days. `./backup.sh restore … --keep-env` leaves `.env` untouched.
+- Fix: secret masking (`mask_text` / `redact_secrets`) no longer stalls the
+  server on certain long inputs. Every pattern now runs in linear time in the
+  text length, including repeated `/search?`, repeated `eyJ-`, overlapping
+  private-key headers and unterminated quoted secret keys; the hidden output
+  is unchanged.
 - Feature (update engine, not reachable from the UI yet): when an update fails
   after the database changed — new schema, a migration chain that stopped
   half-way, or no readable schema — the engine stops `backend` and

@@ -466,7 +466,7 @@ def test_7a2_the_kind_of_refusal_comes_from_omps_status_field(tmp_path, status, 
 
 
 @pytest.mark.parametrize("text", [
-    "key sk-proj-ABCDEF1234567890abcdef is wrong", "Bearer eyJhbGciOiJIUzI1NiJ9.abc.def refused",
+    "key sk-proj-ABCDEF1234567890abcdef is wrong", "Bearer eyJhbGciOiJIUzI1NiJ9.abc.def refused", "token eyJhbGci.eyJzdWI.sig refused",
     "OPENAI_API_KEY=abc123secret is wrong", '{"api_key": "abc123secret"}', "x-api-key: abc123secret",
     "http://user:abc123secret@10.0.0.5:8000/v1 said no", "see file:///home/agent/x/y.json", "C:\\Users\\agent\\x.json",
     "path=/home/agent/.omp/logs/x.json", "'/home/agent/x.json'", "raw-http-request: /home/agent/b.json", "request:/home/agent/logs/x.json"])

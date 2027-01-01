@@ -73,7 +73,7 @@ _RETRY_BUDGET_RE = re.compile(r"^\s*retry budget exhausted after \d+ retr(?:y|ie
 #: image; a test holds the two together.
 _BARE_TOKENS = re.compile(
     r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}"
-    r"|hf_[A-Za-z0-9]{30,}|eyJ[\w-]+\.[\w-]+\.[\w-]+"
+    r"|hf_[A-Za-z0-9]{30,}"
     r"|xox[abprs]-[A-Za-z0-9-]{10,}|[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}"
     r"|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}"
     r"|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9]{20,}|whsec_[A-Za-z0-9+/=]{16,}|tskey-[a-z]+-[A-Za-z0-9-]{10,}"
@@ -81,6 +81,93 @@ _BARE_TOKENS = re.compile(
     r"|hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"
     r"|(?<![\w:])[A-Fa-f0-9]{64}(?![\w])"
 )
+
+
+def _is_word_char(ch):
+    return ch == "_" or ch.isalnum()
+
+
+def _is_run_char(ch):
+    return ch == "-" or _is_word_char(ch)
+
+
+def _jwt_matches(text):
+    """All ``\\beyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+\\b`` matches, in order, linearly."""
+    if "eyJ" not in text:
+        return []
+    length = len(text)
+    runs = []
+    at = 0
+    while at < length:
+        if _is_run_char(text[at]):
+            start = at
+            has_word = False
+            last_word_end = -1
+            while at < length and _is_run_char(text[at]):
+                if _is_word_char(text[at]):
+                    has_word = True
+                    last_word_end = at + 1
+                at += 1
+            runs.append((start, at, has_word, last_word_end))
+        else:
+            at += 1
+    matches = []
+    run_count = len(runs)
+    for index, (start, end, _has_word, _last_word_end) in enumerate(runs):
+        if end >= length or text[end] != ".":
+            continue
+        if index + 1 >= run_count or runs[index + 1][0] != end + 1:
+            continue
+        second_end = runs[index + 1][1]
+        if second_end >= length or text[second_end] != ".":
+            continue
+        if index + 2 >= run_count or runs[index + 2][0] != second_end + 1:
+            continue
+        _third_start, _third_end, third_has_word, third_last_word_end = runs[index + 2]
+        if not third_has_word:
+            continue
+        match_end = third_last_word_end
+        candidate = text.find("eyJ", start, end)
+        while candidate != -1:
+            if (candidate == 0 or not _is_word_char(text[candidate - 1])) and candidate + 3 < end:
+                matches.append((candidate, match_end))
+            candidate = text.find("eyJ", candidate + 1, end)
+    return matches
+
+
+def holds_bare_token(text):
+    """Whether :func:`_redact_bare_tokens` would hide something in ``text``."""
+    return _BARE_TOKENS.search(text) is not None or bool(_jwt_matches(text))
+
+
+def _redact_bare_tokens(text):
+    """``_BARE_TOKENS`` + bare JWTs, leftmost match wins as in one regex."""
+    jwt = _jwt_matches(text)
+    out = []
+    last = 0
+    pos = 0
+    jwt_index = 0
+    # Searched again only once the last answer lies behind ``pos``. "None left"
+    # stays true as well: asking again after every JWT would be quadratic.
+    match = _BARE_TOKENS.search(text)
+    while True:
+        while jwt_index < len(jwt) and jwt[jwt_index][0] < pos:
+            jwt_index += 1
+        next_jwt = jwt[jwt_index] if jwt_index < len(jwt) else None
+        if match is not None and match.start() < pos:
+            match = _BARE_TOKENS.search(text, pos)
+        if next_jwt is None and match is None:
+            break
+        if next_jwt is not None and (match is None or next_jwt[0] < match.start()):
+            start, end = next_jwt
+        else:
+            start, end = match.start(), match.end()
+        out.append(text[last:start])
+        out.append("…")
+        last = end
+        pos = end
+    out.append(text[last:])
+    return "".join(out)
 
 #: Where omp put the raw request it could not send.
 _RAW_REQUEST_RE = re.compile(r"raw-http-request\s*[=:]\s*\S*", re.IGNORECASE)
@@ -147,7 +234,10 @@ def for_people(text: Any) -> str:
     requests."""
     out = str(text or "")[:_CLEANED_CHARS]
     for what, instead in _NOT_FOR_PEOPLE:
-        out = what.sub(instead, out)
+        if what is _BARE_TOKENS:
+            out = _redact_bare_tokens(out)
+        else:
+            out = what.sub(instead, out)
     return _one_line(out)[:DETAIL_CHARS]
 
 
