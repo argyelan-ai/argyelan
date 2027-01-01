@@ -312,7 +312,8 @@ async def test_every_check_refuses_a_wrong_value():
         await _access(db, host, state="ready", host_key="ssh-ed25519 AAAA", address="windows-pc.example",
                       setup_hash="a" * 64, setup_until=soon)
         await _access(db, await _host(db), state="removing", removing_since=soon)
-        for more in ({"state": "ended", "ended_at": soon, "ended_why": "person"}, {"state": "declined", "ended_at": soon},
+        for more in (*({"state": "ended", "ended_at": soon, "ended_why": why} for why in ("person", "switched_off", "lengthened")),
+                     {"state": "declined", "ended_at": soon},
                      {"state": "lapsed", "ended_at": soon}):
             await _put(db, "device_visits", **await _open(db, host, chat, **more))
         await _put(db, "device_visits", **await _asked(db, host, chat))

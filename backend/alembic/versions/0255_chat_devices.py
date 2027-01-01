@@ -57,7 +57,7 @@ _VISIT_CHECKS = {
     "ck_device_visits_span": "span IS NULL OR span IN ('hour', 'today')",
     "ck_device_visits_ended_why":
         "ended_why IS NULL OR ended_why IN ('time', 'person', 'locked', 'removed', 'key_changed', "
-        "'chat_deleted', 'restored', 'unanswered')",
+        "'chat_deleted', 'restored', 'unanswered', 'switched_off', 'lengthened')",
     "ck_device_visits_asked": "state <> 'asked' OR (asked_at IS NOT NULL AND ask_until IS NOT NULL)",
     "ck_device_visits_open":
         "state <> 'open' OR (span IS NOT NULL AND opened_at IS NOT NULL AND until IS NOT NULL)",

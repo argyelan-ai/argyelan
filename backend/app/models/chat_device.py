@@ -47,7 +47,10 @@ CHECK_RESULTS = ("ok", "off", "closed", "refused", "changed")
 VISIT_STATES = ("asked", "open", "declined", "ended", "lapsed")
 VISIT_WANTS = ("access", "more")
 VISIT_SPANS = ("hour", "today")
-VISIT_ENDS = ("time", "person", "locked", "removed", "key_changed", "chat_deleted", "restored", "unanswered")
+#: ``switched_off``: ``CHAT_DEVICES`` went off; ``lengthened``: an ask for more
+#: time whose yes went into the window that was open.
+VISIT_ENDS = ("time", "person", "locked", "removed", "key_changed", "chat_deleted", "restored", "unanswered",
+              "switched_off", "lengthened")
 #: ``unknown``: nobody saw its end. It is never repeated.
 RUN_STATES = ("running", "ok", "failed", "stopped", "unknown")
 #: The longest a command may run, in seconds.
