@@ -956,8 +956,9 @@ internal:
   - "table:chat_stops"
   - "table:places"
   # Devices a chat may use (docs/specs/chat-devices.md, migration 0255): the
-  # access to a machine, the windows a chat got, the commands in them. Tables
-  # only; nothing writes them yet and no screen shows them.
+  # access to a machine, the windows a chat got, the commands in them. Behind
+  # CHAT_DEVICES (default off; needs PLACES_PER_CHAT and CHAT_CORE_MODE=on);
+  # still being built. Tables only; nothing writes them yet and no screen shows them.
   - "table:device_access"
   - "table:device_visits"
   - "table:device_runs"

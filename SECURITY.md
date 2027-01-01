@@ -27,6 +27,12 @@ for direct internet exposure. In particular:
 - Agents execute code and shell commands by design. Their capabilities are
   limited by scopes and per-agent tokens, but an agent with `deploy:execute`
   or a broad workspace mount can affect the host.
+- Devices a chat may use (`CHAT_DEVICES`, off by default, still being built;
+  [ADR-129](docs/decisions/129-devices-a-chat-may-use.md)): MC keeps one SSH
+  key per device in the credentials vault and runs a chat's script while a
+  person-opened time window is open. While a window is open, the chat can use
+  the device to reach other machines in that device's network, and with an
+  administrator account the command has that account's full rights over SSH.
 - All published service ports except the Caddy proxy bind to `127.0.0.1`.
 
 ## Hardening checklist for operators

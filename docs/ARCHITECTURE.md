@@ -1666,6 +1666,7 @@ All ADRs in `docs/decisions/`:
 | Command in Cmd-K (`palette.command`) | One `paletteCommands.register()` entry in `frontend-v2/src/extensionPoints/paletteCommands.ts` (`keywords`, `run({navigate, close})`) | `CommandPalette.tsx` lists and ranks the registry; the voice assistant item stays hand-wired (ROADMAP stage 2) |
 | Section in Settings (`settings.section`) | One entry in `frontend-v2/src/components/settings/sections.ts` (data only) + its body in `sectionBodies.tsx` (`SECTION_BODIES`) | Never a new `activeSection === "…"` branch in `app/settings/page.tsx` (ratchet test) |
 | New panel, page, command or card (an entry at an extension point) | One `register()` entry in the registry of the extension point (`frontend-v2/src/extensionPoints/…`) + label keys in `en.json` and `de.json` | ADR-107 — a row in `docs/extension-points.json` + `python3 tools/render-extension-points.py`; never a second list or an `if` over ids |
+| Devices a chat may use (ADR-129) | `backend/app/models/chat_device.py` + migration 0255; `backend/app/services/device_exec.py`; `backend/app/services/chat_devices_state.py`; place guard `backend/app/egress_proxy/place_policy.py` | `CHAT_DEVICES` (off; needs `PLACES_PER_CHAT` and `CHAT_CORE_MODE=on`); contract `docs/specs/chat-devices.md`; router and settings page not built yet |
 
 **Before larger changes:** `python3 tools/generate-code-map.py` + read `docs/code-map.md` (dependency graph).
 
@@ -1683,6 +1684,12 @@ All ADRs in `docs/decisions/`:
 
 ## Change history (high-level)
 
+- **2027-01-01** — **Devices a chat may use (ADR-129).** Behind `CHAT_DEVICES` (off by default; needs
+  `PLACES_PER_CHAT` and `CHAT_CORE_MODE=on`) and still being built: migration 0255 adds `device_access`,
+  `device_visits`, `device_runs`, `hosts.devices_hidden` and `chat_sent_messages.by_mc`; `services/device_exec.py`
+  runs one script over SSH with a pinned host key and a starter, `services/chat_devices_state.py` renders the
+  chat state (`docs/specs/chat-devices.md`), and the place guard allows the four place routes. No router and no
+  settings page yet.
 - **2026-12-29** — **Every answer stores what it cost by kind of token (ADR-127).** `model_usage_events`
   gets `cache_write_1h_tokens` and four cost columns (migration 0254), written with `cost_usd` by one
   function (`token_harvester.cost_columns`); `model_prices` gets a price for 1-hour cache writes and one for
