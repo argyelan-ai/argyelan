@@ -11,7 +11,8 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   10 minutes came back as empty text (loudness was read at the 95th percentile
   of the whole recording). It now judges loudness in windows of a few seconds
   and needs a short run of loud frames: speech anywhere counts, while silence, a
-  steady fan and a single click still answer empty.
+  steady fan and a single click still answer empty. Other noises, such as real
+  typing, can still reach the recogniser, as before.
 - Insights: when the terminal has not been read for a while, its warning now
   has "Not used any more". One tap ends the terminal as a source: the warning
   goes, all numbers stay, and "Count again" brings it back. A terminal event
