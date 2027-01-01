@@ -14,6 +14,14 @@
 # glibc-linked -> a glibc base (debian-slim), NOT Alpine (musl), or the binary's
 # loader is missing at runtime.
 
+# The command's own oom_score_adj (oomscore.c): built in a throwaway stage
+# with a compiler, so the runtime image stays without a toolchain.
+FROM debian:bookworm-slim AS oomscore
+RUN apt-get -q update && apt-get -q -y install --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY oomscore.c /tmp/oomscore.c
+RUN gcc -shared -fPIC -O2 -Wall -Wextra -o /oomscore.so /tmp/oomscore.c
+
 FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -235,6 +243,10 @@ COPY turn-end-hook.mjs    /opt/omp-bridge/turn-end-hook.mjs
 # context by scripts/build-agent-images.sh) on every omp bash call.
 COPY guard-hook.mjs       /opt/omp-bridge/guard-hook.mjs
 COPY guards/              /opt/omp-bridge/guards/
+# Every dynamic child of omp raises its own oom_score_adj at exec; omp itself
+# (and the chat daemon) stay at 0, so a full computer ends a command, not the
+# agent. MC_OOM_PARENT_COMM names the process whose children are commands.
+COPY --from=oomscore /oomscore.so /opt/omp-bridge/oomscore.so
 COPY launch-omp.sh        /opt/omp-bridge/launch-omp.sh
 # render-omp-config.sh (ADR-078): writes models.yml + omp.env. The entrypoint
 # calls it at start; MC calls it in the RUNNING container via
@@ -311,7 +323,9 @@ WORKDIR /home/agent
 ENV HOME=/home/agent \
     OMP_HOME=/home/agent/.omp \
     PI_CODING_AGENT_DIR=/home/agent/.omp/agent \
-    OMP_PROFILE=mc-agent
+    OMP_PROFILE=mc-agent \
+    LD_PRELOAD=/opt/omp-bridge/oomscore.so \
+    MC_OOM_PARENT_COMM=omp
 RUN mkdir -p /home/agent/.omp/profiles/mc-agent/agent
 
 # Health-check anchor (ADR-049): Window 0 now runs the native omp TUI, so its

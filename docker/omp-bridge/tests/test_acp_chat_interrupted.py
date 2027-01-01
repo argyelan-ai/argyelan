@@ -927,5 +927,59 @@ def test_10c_no_pending_interruption_no_card(tmp_path, pending):
     assert cards(again.transcript_path, "turn_interrupted") == []
 
 
+# ── 11. the kernel ended the child for lack of memory ─────────────────────
+
+OOM_TEXT = "The chat's computer ran out of memory — run fewer tests at once."
+
+
+def _memory_events(path, kills):
+    path.write_text(f"low 0\nhigh 0\nmax 0\noom 1\noom_kill {kills}\noom_group_kill 0\n")
+
+
+def test_memory_oom_kills_reads_the_file_and_missing_is_none(tmp_path):
+    events = tmp_path / "memory.events"
+    _memory_events(events, 7)
+    assert acp_chat.memory_oom_kills(str(events)) == 7
+    assert acp_chat.memory_oom_kills(str(tmp_path / "missing")) is None
+
+
+def test_process_exit_after_oom_uses_the_memory_sentence(tmp_path, monkeypatch):
+    events = tmp_path / "memory.events"
+    _memory_events(events, 1)
+    monkeypatch.setattr(acp_chat, "MEMORY_EVENTS", str(events))
+
+    class OomDyingClient(DyingClient):
+        def prompt(self, session_id, text, timeout=600.0):
+            _memory_events(events, 2)
+            return super().prompt(session_id, text, timeout)
+
+    sess, dying, respawned = child_dies(
+        tmp_path, "run the tests", dying=OomDyingClient(session_result=SESSION_RESULT))
+    try:
+        found = cards(sess.transcript_path, "process_exit")
+        assert len(found) == 1
+        assert found[0]["content"] == OOM_TEXT
+        assert found[0]["data"]["detail"] == "oom"
+        assert found[0]["data"]["retryText"] == "run the tests"
+        assert prompts(dying) == ["run the tests"]
+        assert prompts(respawned) == []
+    finally:
+        sess.close()
+
+
+def test_process_exit_without_oom_keeps_the_old_sentence(tmp_path, monkeypatch):
+    events = tmp_path / "memory.events"
+    _memory_events(events, 4)
+    monkeypatch.setattr(acp_chat, "MEMORY_EVENTS", str(events))
+    sess, _, _ = child_dies(tmp_path, "run the tests")
+    try:
+        found = cards(sess.transcript_path, "process_exit")
+        assert len(found) == 1
+        assert found[0]["content"] == "The ACP process died — reconnecting the session."
+        assert found[0]["data"]["detail"] != "oom"
+    finally:
+        sess.close()
+
+
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))

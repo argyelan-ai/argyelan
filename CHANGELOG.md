@@ -96,6 +96,14 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   a turn whose end was never written.
 - The interface starts in English for everyone; before, a first visit followed
   the browser language. The sign-in page now has a switch for English and German.
+- Fix: when a chat's computer runs out of memory, the kernel ends a command of
+  the agent instead of the agent itself. Every dynamic child of omp raises its
+  own `oom_score_adj` at start through a small preload helper in the omp image,
+  so a test run is killed first; the chat daemon and omp stay at 0. When omp
+  itself was ended for memory, the chat says in one sentence that the computer
+  ran out of memory and to run fewer tests at once; a command killed this way
+  also tells the agent in its result. Rebuild the omp image together with this
+  update.
 - Fix: updating the omp CLI no longer stops when GitHub answers with something
   that cannot be used (not JSON, another shape, an empty list, a rate limit
   page). It now takes the download through the host bridge, as it already did

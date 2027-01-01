@@ -83,6 +83,30 @@ import sink_migration  # noqa: E402
 
 logger = logging.getLogger("acp_chat")
 
+#: The cgroup's memory event counters. Tests replace this path; the place's
+#: own cgroup root exposes it at this path (ADR-121).
+MEMORY_EVENTS = "/sys/fs/cgroup/memory.events"
+
+#: One plain sentence when the kernel ended the agent because the computer ran
+#: out of memory. The UI translates it (process_exit_oomBody); this is the
+#: fallback carried in the transcript line.
+_OOM_TEXT = "The chat's computer ran out of memory — run fewer tests at once."
+
+
+def memory_oom_kills(path: Optional[str] = None) -> Optional[int]:
+    """The `oom_kill` counter of the cgroup, or None when it cannot be read."""
+    target = path or os.environ.get("MC_MEMORY_EVENTS") or MEMORY_EVENTS
+    try:
+        with open(target, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                key, _, value = line.partition(" ")
+                if key == "oom_kill":
+                    return int(value.strip())
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 #: Provider/quota failures worth their own code — the operator's fix is a key
 #: or a budget, not a retry, so the chat must say so instead of "rpc_error".
 _PROVIDER_ERROR_RE = re.compile(
@@ -4562,6 +4586,7 @@ class ChatSession:
         operator's report."""
         result = None
         error_text = ""
+        oom_kills_before: Optional[int] = None
         # True once a reload in this turn failed: its `process_exit` card
         # already told the operator — no second card for the same cause.
         restart_failed = not_opened = False
@@ -4604,6 +4629,7 @@ class ChatSession:
                 card()
             # The run context goes to the model only; the line above wrote
             # the operator's own text (t1 MUST-1).
+            oom_kills_before = memory_oom_kills()
             try:
                 result = self._prompt_once(text, context, message_id)
             except Exception as exc:  # noqa: BLE001
@@ -4719,13 +4745,17 @@ class ChatSession:
             # nothing to send again. The respawn below only reloads the
             # session — it never sends it again.
             offer = result is None and origin == ORIGIN_OPERATOR
+            oom_kills_after = memory_oom_kills()
+            oom_ended = (oom_kills_before is not None and oom_kills_after is not None
+                         and oom_kills_after > oom_kills_before)
+            detail = "oom" if oom_ended else (error_text or f"child exited during turn {turn}")
             self._emit_error(
                 "process_exit",
-                error_text or f"child exited during turn {turn}",
-                text="The ACP process died — reconnecting the session.",
+                detail,
+                text=_OOM_TEXT if oom_ended else "The ACP process died — reconnecting the session.",
                 data=retry_data(text, ran) if offer else None,
             )
-            outcome.update(code="process_exit", detail=error_text or f"child exited during turn {turn}")
+            outcome.update(code="process_exit", detail=detail)
             end_turn()
             self._restart_child()
         else:
