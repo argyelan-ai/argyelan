@@ -141,7 +141,7 @@ class _FamilyClient(_PidClient):
         super().__init__(root)
         self._family = {root: "1", detached: "2"}
 
-    def family(self):
+    def family(self, *, glance=False):
         return dict(self._family)
 
 
@@ -296,3 +296,32 @@ def test_a_round_error_does_not_end_the_thread(tmp_path):
     finally:
         watcher.stop()
     assert watcher._thread is not None and not watcher._thread.is_alive()
+
+
+def test_a_no_is_asked_again_and_ending_reads_afresh(monkeypatch):
+    """Between fork and exec a process does not show its mark yet."""
+    import builtins
+    import io
+
+    import acp_client
+
+    said = [b"OTHER=1"]
+    real = builtins.open
+
+    def fake(path, *a, **k):
+        return io.BytesIO(said[0]) if str(path) == "/proc/4242/environ" else real(path, *a, **k)
+
+    now = [100.0]
+    monkeypatch.setattr(builtins, "open", fake)
+    monkeypatch.setattr(acp_client.time, "monotonic", lambda: now[0])
+    acp_client._ENV_CACHE.clear()
+    assert not acp_client._tagged(4242, "t", "77")
+    said[0] = f"{acp_client.CHILD_TAG}=t".encode()
+    assert not acp_client._tagged(4242, "t", "77"), "a glance a moment later still remembers"
+    assert acp_client._tagged(4242, "t"), "whoever ends processes reads afresh"
+    now[0] += acp_client._ENV_NO_S + 0.1
+    assert acp_client._tagged(4242, "t", "77")
+    said[0] = b""
+    now[0] += 60
+    assert acp_client._tagged(4242, "t", "77"), "a yes stays"
+    acp_client._ENV_CACHE.clear()

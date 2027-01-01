@@ -100,7 +100,7 @@ assert(r && Array.isArray(r.content) && r.content.length === 2, "oom: appends a 
 assert(r && r.content[0].text === "killed", "oom: the original output is kept");
 assert(r && /out of memory/.test(r.content[1].text || "")
   && /fewer tests/.test(r.content[1].text || ""), "oom: the note says what to do");
-assert(r && r.isError === true, "oom: isError is kept");
+assert(r && !("isError" in r), "oom: the command's own isError is not touched");
 r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "oom1",
   input: { command: "pytest -q" }, content: [{ type: "text", text: "killed" }], isError: true });
 assert(!r, "oom: no baseline, no note");
@@ -131,7 +131,7 @@ await call("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "oom5
 setOomKills(31);
 r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "oom5",
   input: { command: "pytest -q" }, content: [{ type: "text", text: "ok" }], isError: false });
-assert(r && r.isError === false, "oom: isError false is kept");
+assert(r && !("isError" in r), "oom: isError is not named here either");
 setOomKills(0);
 
 // --- shape drift: a push-looking result without a command is logged, not ignored

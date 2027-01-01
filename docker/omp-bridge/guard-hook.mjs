@@ -138,10 +138,8 @@ export default function guardHook(api) {
         }
         if (additions.length === 0) return undefined;
         const content = Array.isArray(ev.content) ? ev.content : [];
-        return {
-          content: [...content, ...additions.map((text) => ({ type: "text", text }))],
-          isError: ev.isError === true,
-        };
+        // isError is not named: omp keeps the command's own.
+        return { content: [...content, ...additions.map((text) => ({ type: "text", text }))] };
       } catch (_e) {
         return undefined;
       }

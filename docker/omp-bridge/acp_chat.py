@@ -219,7 +219,7 @@ def _daemon_omp_families(session: Any, pool: Any) -> list[tuple[Optional[int], d
         family = getattr(client, "family", None)
         if not callable(family):
             continue
-        fam = family()
+        fam = family(glance=True)
         if not isinstance(fam, dict):
             continue
         proc = getattr(client, "_proc", None)
