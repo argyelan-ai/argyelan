@@ -96,21 +96,27 @@ HOSTILE = [
 
 
 def _cost(unit: str, length: int, runs: int = 3) -> float:
+    """Processor time of this thread: a busy machine that lets it wait does not show."""
     text = (unit * (length // len(unit) + 1))[:length]
     best = float("inf")
     for _ in range(runs):
-        start = time.perf_counter()
+        start = time.thread_time()
         lang.detect_language(text)
-        best = min(best, time.perf_counter() - start)
+        best = min(best, time.thread_time() - start)
     return best
 
 
 @pytest.mark.parametrize("unit", HOSTILE)
-def test_twice_the_text_costs_about_twice_as_much_not_four_times(unit):
-    # A ratio, so the speed of the machine does not matter. Under 5 ms the
-    # clock is noise and nothing can be quadratic in a way that hurts.
-    short, long = _cost(unit, 8_000), _cost(unit, 16_000)
-    assert long < 0.005 or long < 3 * short, (short, long)
+def test_four_times_the_text_costs_about_four_times_as_much_not_sixteen(unit):
+    # A ratio, so the speed of the machine does not matter. The limit lies in
+    # the middle between linear (4) and quadratic (16), far from both. Under
+    # 5 ms nothing can be quadratic in a way that hurts.
+    short = long = float("inf")
+    for _ in range(4):  # noise only ever adds time
+        short, long = min(short, _cost(unit, 8_000)), min(long, _cost(unit, 32_000))
+        if long < 0.005 or long < 8 * short:
+            return
+    raise AssertionError((unit, short, long))
 
 
 @pytest.mark.parametrize("unit", HOSTILE)
