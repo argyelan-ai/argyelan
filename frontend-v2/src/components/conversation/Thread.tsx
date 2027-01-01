@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { IconArrowDown } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
@@ -19,7 +19,7 @@ import { freeField } from "./question";
 import { ChatId } from "./Picture";
 import { BrowserReturned, NoteText, isBrowserReturned } from "./StepRow";
 import { Turn } from "./Turn";
-import { EARLIER_MAX, EARLIER_MAX_CHARS } from "./readAloud";
+import { earlierAnswers } from "./readAloud";
 import { waitsForRest } from "./useDraft";
 import { Grown, useFollow } from "./useFollow";
 import { newBehind, reasonText } from "./format";
@@ -82,24 +82,11 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen, proje
         return !id || !back.has(id);
       }) : timeline.items, shown);
   const newestAnswer = timeline.items.findLast((i) => i.type === "turn" && i.turn?.status !== "running" && i.answers.length > 0)?.key;
-  // Previous answers per turn, newest first, bounded as the speech route takes
-  // them. The signature keeps the arrays stable across a growing answer.
-  const earlierSig = items.map((i) => ("type" in i && i.type === "turn" ? `${i.key}:${i.answers.map((a) => a.key).join(",")}` : "")).join("|");
-  const earlierCache = useRef<{ sig: string; map: Map<string, string[]> }>({ sig: "\0", map: new Map() });
-  if (earlierCache.current.sig !== earlierSig) {
-    const map = new Map<string, string[]>();
-    const recent: string[] = [];
-    for (const item of items) {
-      if (!("type" in item) || item.type !== "turn") continue;
-      if (item.answers.length) map.set(item.key, recent.slice());
-      for (const answer of item.answers) {
-        recent.unshift(answer.text.slice(0, EARLIER_MAX_CHARS));
-        if (recent.length > EARLIER_MAX) recent.pop();
-      }
-    }
-    earlierCache.current = { sig: earlierSig, map };
-  }
-  const earlierByTurn = earlierCache.current.map;
+  // Read only when somebody taps "read aloud": one function for the life of the
+  // chat, so no turn is drawn again for what was answered before it.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const earlierOf = useCallback((key: string) => earlierAnswers(itemsRef.current, key), []);
   const lastTurn = items.findLast((i) => "type" in i && i.type === "turn");
   // Card B: each file of the chat's own folder under the newest turn that wrote it.
   const chatId = useContext(ChatId);
@@ -189,7 +176,7 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen, proje
         const runs = item.turn?.status === "running";
         // A helper can work on after its turn: its clock must stand still as well.
         const moves = runs || item.steps.some((s) => s.status === "running" || s.helpers?.some((h) => h.status === "running"));
-        return <Guard key={item.key} of={item} instead={part}><Turn item={item} frozen={moves && frozen} lost={runs && chat.rereading ? "signIn" : runs && chat.link.kind !== "ok" && chat.link.kind !== "back" ? (chat.link.kind === "lost" ? "connection" : "signIn") : null} stopping={!!chat.stopping?.split(" ").includes(item.turnId ?? "")} stopOpen={!!chat.stopOpen?.split(" ").includes(item.turnId ?? "")} silent={runs && silent} away={mine ? away : null} isReading={isReading} onAnswer={session.answer} fieldQuestion={item.waiting.some((w) => w.key === fieldQuestion) ? fieldQuestion : null} latest={item.key === newestAnswer} screen={item.key === lastTurn?.key ? screen : undefined} handedBack={isHandBack(items[n - 1])} results={results?.get(item.key)} earlier={earlierByTurn.get(item.key)} /></Guard>;
+        return <Guard key={item.key} of={item} instead={part}><Turn item={item} frozen={moves && frozen} lost={runs && chat.rereading ? "signIn" : runs && chat.link.kind !== "ok" && chat.link.kind !== "back" ? (chat.link.kind === "lost" ? "connection" : "signIn") : null} stopping={!!chat.stopping?.split(" ").includes(item.turnId ?? "")} stopOpen={!!chat.stopOpen?.split(" ").includes(item.turnId ?? "")} silent={runs && silent} away={mine ? away : null} isReading={isReading} onAnswer={session.answer} fieldQuestion={item.waiting.some((w) => w.key === fieldQuestion) ? fieldQuestion : null} latest={item.key === newestAnswer} screen={item.key === lastTurn?.key ? screen : undefined} handedBack={isHandBack(items[n - 1])} results={results?.get(item.key)} earlierOf={earlierOf} /></Guard>;
       }
       const divider = away?.firstKey === item.key ? <Divider>{away.label}</Divider> : null;
       if (item.type === "note") return <Fragment key={item.key}>{divider}<Guard of={item} instead={part}>{"code" in item.note && item.note.code === "no_record" ? <Foreign origin="none" text={item.note.text} /> : item.note.kind === "message" ? <Foreign origin={item.note.origin} text={item.note.text} cut={item.waits?.cut} waits={item.waits?.state} differs={item.note.differs} withdrawn={item.note.withdrawn}><TakeBack item={item} onTakeBack={session.retract} /></Foreign> : <p className="text-sm text-ui-muted-foreground wrap-anywhere">{isBrowserReturned(item.key, item.note) ? <BrowserReturned data={item.note.data ?? {}} /> : <NoteText note={item.note} />}</p>}</Guard></Fragment>;

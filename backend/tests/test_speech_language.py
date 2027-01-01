@@ -1,6 +1,8 @@
 """Which language an answer is read in: the words of the answer decide."""
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from app.services.speech import language as lang
@@ -84,3 +86,36 @@ def test_still_undecided_uses_the_interface_language():
 def test_an_earlier_answer_wins_over_the_interface_language():
     assert lang.resolve_language("Done.", [ENGLISH_EARLIER], "de") == "en"  # lang-de-ok
     assert lang.resolve_language("Done.", [GERMAN_EARLIER], "en") == "de"  # lang-de-ok
+
+
+# One character or opener repeated: each one drives some pattern to its worst.
+HOSTILE = [
+    "a", "/", "a/", "(", "<", "[", "[](", "![", "<http://", "http://", "`", "``a`", '"', "'",
+    "„", "“", "‚", "‘", "«", "»", "‹", " ", ">", "> ", "```\n", "\n",  # lang-de-ok
+]
+
+
+def _cost(unit: str, length: int, runs: int = 3) -> float:
+    text = (unit * (length // len(unit) + 1))[:length]
+    best = float("inf")
+    for _ in range(runs):
+        start = time.perf_counter()
+        lang.detect_language(text)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+@pytest.mark.parametrize("unit", HOSTILE)
+def test_twice_the_text_costs_about_twice_as_much_not_four_times(unit):
+    # A ratio, so the speed of the machine does not matter. Under 5 ms the
+    # clock is noise and nothing can be quadratic in a way that hurts.
+    short, long = _cost(unit, 8_000), _cost(unit, 16_000)
+    assert long < 0.005 or long < 3 * short, (short, long)
+
+
+@pytest.mark.parametrize("unit", HOSTILE)
+def test_no_text_costs_far_more_than_ordinary_prose_of_the_same_length(unit):
+    # The longest text the route accepts, measured against prose on this machine.
+    prose = _cost("The answer is not ready and the test is running. ", 60_000)
+    hostile = _cost(unit, 60_000, runs=1)
+    assert hostile < 40 * prose, (hostile, prose)

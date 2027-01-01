@@ -115,10 +115,15 @@ describe("2 · one answer from the first tap to the end", () => {
     expect(r.players[0].releases).toBe(1);
   });
 
-  it("passes earlier answers through to the platform", async () => {
+  it("reads the earlier answers once, inside the tap, after the player is unlocked", async () => {
     const r = rig();
-    const v = renderHook(() => useReadAloud({ text: "Done.", language: "en", earlier: ["Der Test ist nicht grün."], platform: r.platform })); // lang-de-ok
-    await tap(v);
+    const earlier = vi.fn(() => (r.log.push("earlier"), ["Der Test ist nicht grün."])); // lang-de-ok
+    const v = renderHook(() => useReadAloud({ text: "Done.", language: "en", earlier, platform: r.platform }));
+    expect(earlier).not.toHaveBeenCalled();
+    act(() => v.result.current.tap());
+    expect(r.log.slice(0, 2)).toEqual(["unlock", "earlier"]);
+    await flush();
+    expect(earlier).toHaveBeenCalledTimes(1);
     expect(r.speaks[0]).toMatchObject({ text: "Done.", language: "en", earlier: ["Der Test ist nicht grün."] }); // lang-de-ok
   });
 

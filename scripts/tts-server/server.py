@@ -70,7 +70,9 @@ def _normalize_language(value: str | None) -> str:
 
 
 def _voice_path(language: str | None) -> Path:
-    if _normalize_language(language) == "en" and VOICE_PATH_EN.is_file():
+    # Both files or neither: the engine cannot load a voice without its config.
+    config = VOICE_PATH_EN.with_name(VOICE_PATH_EN.name + ".json")
+    if _normalize_language(language) == "en" and VOICE_PATH_EN.is_file() and config.is_file():
         return VOICE_PATH_EN
     return VOICE_PATH
 

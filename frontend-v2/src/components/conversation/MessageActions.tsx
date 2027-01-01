@@ -50,8 +50,8 @@ export interface MessageActionsProps {
   quote?: boolean;
   /** An answer may be read aloud (the speaker beside copy). */
   read?: boolean;
-  /** Earlier answers of the chat, newest first, for an undecided answer. */
-  earlier?: string[];
+  /** Reads the earlier answers of the chat, newest first, when the speaker is tapped. */
+  earlier?: () => string[];
   /** Tests give a fake; the page uses the browser's. */
   speech?: SpeechPlatform;
 }

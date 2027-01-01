@@ -370,6 +370,40 @@ async def test_service_off_contacts_no_other_address(auth_client, monkeypatch):
 
 
 
+async def test_detecting_the_language_runs_off_the_event_loop(auth_client, service, monkeypatch):
+    service(httpx.Response(200, content=WAV))
+    from app.routers import chat_speech
+
+    real = chat_speech.resolve_language
+    seen: dict[str, int] = {}
+
+    def spy(*args):
+        seen["thread"] = threading.get_ident()
+        return real(*args)
+
+    monkeypatch.setattr(chat_speech, "resolve_language", spy)
+    r = await _post(auth_client, "Hallo zusammen.")  # lang-de-ok
+    assert r.status_code == 200
+    assert seen["thread"] != threading.get_ident()
+
+
+async def test_the_words_for_code_are_in_the_language_of_the_answer_not_of_the_page(auth_client, service):
+    svc = service(httpx.Response(200, content=WAV))
+    md = "The build is ready and the test is running.\n\n```sh\nmake\n```\n"
+    r = await _post(auth_client, md, language="de")  # lang-de-ok
+    assert r.status_code == 200
+    heard = json.loads(svc.requests[0].content)["input"]
+    assert "Here is a code block" in heard
+
+
+@pytest.mark.parametrize("status, answer", [(500, 502), (413, 413)])
+async def test_only_a_refused_field_is_asked_a_second_time(auth_client, service, status, answer):
+    svc = service(httpx.Response(status, json={"error": "no"}))
+    r = await _post(auth_client, "The build is ready.", language="en")
+    assert r.status_code == answer
+    assert len(svc.requests) == 1
+
+
 class _ByLanguageServer:
     """A strict server: it refuses a body that carries the unknown language field."""
 

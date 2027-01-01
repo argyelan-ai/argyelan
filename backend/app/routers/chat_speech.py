@@ -84,8 +84,10 @@ async def read_aloud(body: SpeechRequest, _user=Depends(require_user)) -> Respon
     # The source has a bound too, before any work is done on it.
     if len(body.text) > settings.speech_max_input_chars:
         raise _no(413, "too_long")
-    language = resolve_language(body.text, body.earlier, body.language)
-    # Up to 60,000 characters of patterns: never on the event loop.
+    # Up to 60,000 characters of patterns, twice: never on the event loop. The
+    # thread alone is no bound (``re`` keeps the interpreter lock), so every
+    # pattern behind these two calls takes linear time.
+    language = await asyncio.to_thread(resolve_language, body.text, body.earlier, body.language)
     spoken = await asyncio.to_thread(clean_for_speech, body.text, language)
     if not spoken:
         raise _no(422, "nothing_to_say")

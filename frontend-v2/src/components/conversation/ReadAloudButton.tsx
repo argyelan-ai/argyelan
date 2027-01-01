@@ -20,8 +20,8 @@ const STROKE = 1.75;
 /** The words of a failure are an announcement, not a second `status` of the row: copy owns that one. */
 export interface ReadAloudButtonProps {
   text: string;
-  /** Earlier answers of the chat, newest first. */
-  earlier?: string[];
+  /** Reads the earlier answers of the chat, newest first, when tapped. */
+  earlier?: () => string[];
   platform?: SpeechPlatform;
   tabIndex?: number;
   /** Says when it reads or loads: its row must stay in sight then. */

@@ -29,22 +29,27 @@ _UMLAUT = re.compile(r"[äöüß]")  # lang-de-ok
 _FENCE = re.compile(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1[ \t]*$|\Z)", re.S | re.M)
 _INLINE_CODE = re.compile(r"(?<!`)(`{1,3})(?!`)([^`\n]{1,2000}?)(?<!`)\1(?!`)", re.S)
 _QUOTED_LINE = re.compile(r"^[ \t]*(?:>[ \t]?)+.*$", re.M)
+# A quotation never holds its own opening sign: a run of openers fails at once
+# instead of scanning its full bound from every one of them.
 _QUOTED = re.compile(
     r'"[^"\n]{0,2000}"'
-    r"|„[^“\n]{0,2000}[“”]"
-    r"|“[^”\n]{0,2000}”"
-    r"|‚[^‘\n]{0,2000}‘"
-    r"|‘[^’\n]{0,2000}’"
-    r"|«[^»\n]{0,2000}»"
-    r"|»[^«\n]{0,2000}«"
-    r"|‹[^›\n]{0,2000}›"
+    r"|„[^„“”\n]{0,2000}[“”]"
+    r"|“[^“”\n]{0,2000}”"
+    r"|‚[^‚‘\n]{0,2000}‘"
+    r"|‘[^‘’\n]{0,2000}’"
+    r"|«[^«»\n]{0,2000}»"
+    r"|»[^»«\n]{0,2000}«"
+    r"|‹[^‹›\n]{0,2000}›"
     r"|(?<!\w)'[^'\n]{1,500}'(?!\w)"
 )
-_MD_LINK = re.compile(r"!?\[[^\]\n]{0,500}\]\([^)\n]{0,2000}\)")
-_REFLINK = re.compile(r"!?\[[^\]\n]{0,500}\]\[[^\]\n]{0,500}\]")
-_AUTOLINK = re.compile(r"<(?:https?|ftp)://[^>\s]{1,2000}>", re.I)
+# The same for links: the text stops at the next opening bracket.
+_MD_LINK = re.compile(r"!?\[[^\[\]\n]{0,500}\]\([^)\[\n]{0,2000}\)")
+_REFLINK = re.compile(r"!?\[[^\[\]\n]{0,500}\]\[[^\[\]\n]{0,500}\]")
+_AUTOLINK = re.compile(r"<(?:https?|ftp)://[^<>\s]{1,2000}>", re.I)
 _URL = re.compile(r"\b(?:https?://|ftp://|www\.)[^\s<>()\[\]]+", re.I)
-_SLASH_WORD = re.compile(r"\S*/\S*")
+# Only from the start of a word, and never giving characters back: a long word
+# without a slash is looked at once, not once from each of its characters.
+_SLASH_WORD = re.compile(r"(?<!\S)[^\s/]*+/\S*")
 
 
 def _without_noise(text: str) -> str:
