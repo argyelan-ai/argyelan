@@ -233,7 +233,7 @@ async def test_build_409_fails_and_rolls_back(async_session, fake_redis):
 
 # ── bridge unreachable → German message ───────────────────────────────────
 
-async def test_bridge_unreachable_german_message(async_session, fake_redis):
+async def test_bridge_unreachable_message(async_session, fake_redis):
     manifest = FakeManifest({"claude": {"version": "2.0.0"}})
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -248,7 +248,7 @@ async def test_bridge_unreachable_german_message(async_session, fake_redis):
 
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "failed"
-    assert prog["error"] == "Host-Bridge nicht erreichbar — läuft cli-bridge.py?"  # lang-de-ok: German production text
+    assert prog["error"] == "Host bridge not reachable — is cli-bridge.py running?"
     # bridge died during build POST → manifest was already bumped → rolled back
     assert manifest.data["claude"]["version"] == "2.0.0"
 
@@ -642,7 +642,7 @@ async def test_omp_sha_download_timeout_says_timeout(async_session, fake_redis):
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "failed"
     assert "timeout" in prog["error"].lower(), prog["error"]
-    assert "nicht erreichbar" not in prog["error"]
+    assert "not reachable" not in prog["error"]
     assert manifest.data["omp"] == {
         "version": "3.0.0", "sha256": "old", "sha256_amd64": "old64",
     }

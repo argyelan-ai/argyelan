@@ -77,7 +77,7 @@ TOOL_HARNESS: dict[str, str] = {
     # grok is a HOST tool — no image/recreate phase, see _run_host_update.
 }
 
-_BRIDGE_UNREACHABLE = "Host-Bridge nicht erreichbar — läuft cli-bridge.py?"
+_BRIDGE_UNREACHABLE = "Host bridge not reachable — is cli-bridge.py running?"
 
 
 class UnknownTool(Exception):
@@ -252,7 +252,7 @@ async def _fetch_omp_sha256(
     )
     if resp.status_code != 200:
         detail = _error_detail(resp)
-        raise UpdateError(f"omp SHA256 konnte nicht ermittelt werden: {detail}")
+        raise UpdateError(f"omp SHA256 could not be determined: {detail}")
     data = resp.json()
     arm64 = data.get("sha256") or sha256
     amd64 = data.get("sha256_amd64") or sha256_amd64
@@ -396,7 +396,7 @@ async def _run_update(
             sha256 = (await fetch_latest("kimi")).get("sha256")
             if not sha256:
                 raise UpdateError(
-                    "kimi sha256 konnte nicht aus dem Release-Manifest gelesen werden."
+                    "kimi sha256 could not be read from the release manifest."
                 )
 
         old_entry = bump_manifest(
@@ -415,7 +415,7 @@ async def _run_update(
                 "/host-cli/update", {"tool": tool}, timeout=30.0
             )
             if resp.status_code == 409:
-                raise UpdateError("Ein Host-CLI-Update läuft bereits (Bridge meldet 409).")
+                raise UpdateError("A host CLI update is already running (bridge says 409).")
             if resp.status_code != 200:
                 raise UpdateError(
                     f"Bridge lehnte das Host-Update ab: {_error_detail(resp)}"
@@ -449,7 +449,7 @@ async def _run_update(
             },
         )
         if resp.status_code == 409:
-            raise UpdateError("Ein Image-Build läuft bereits (Bridge meldet 409).")
+            raise UpdateError("An image build is already running (bridge says 409).")
         if resp.status_code != 200:
             raise UpdateError(f"Bridge lehnte den Build ab: {_error_detail(resp)}")
 
@@ -488,7 +488,7 @@ async def _run_update(
         elif not rollback_enabled:
             # Build already produced the new image; the manifest stays bumped.
             # Flag that the failure is in the post-build tail, not the update.
-            reason = f"Build ok, Recreate/Abschluss fehlgeschlagen: {reason}"
+            reason = f"Build ok, recreate or finish failed: {reason}"
         if redis is not None:
             await _write_progress(
                 redis, "failed", tool, from_version, to_version, error=reason
@@ -498,7 +498,7 @@ async def _run_update(
             await emit_event(
                 session,
                 "cli.update_failed",
-                f"{tool}: Update fehlgeschlagen — {reason}",
+                f"{tool}: update failed — {reason}",
                 severity="error",
                 detail={
                     "tool": tool,
@@ -546,7 +546,7 @@ async def _poll_build(
             return
         if state == "failed":
             rc = data.get("returncode")
-            raise UpdateError(f"Image-Build fehlgeschlagen (returncode={rc}).")
+            raise UpdateError(f"Image build failed (returncode={rc}).")
         if now >= deadline:
             raise UpdateError(f"Image-Build Timeout nach {BUILD_TIMEOUT}s.")
         await asyncio.sleep(POLL_INTERVAL)
@@ -582,7 +582,7 @@ async def _poll_host_update(
             return
         if state == "failed":
             rc = data.get("returncode")
-            raise UpdateError(f"Host-CLI-Update fehlgeschlagen (returncode={rc}).")
+            raise UpdateError(f"Host CLI update failed (returncode={rc}).")
         if now >= deadline:
             raise UpdateError(f"Host-CLI-Update Timeout nach {BUILD_TIMEOUT}s.")
         await asyncio.sleep(POLL_INTERVAL)
