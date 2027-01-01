@@ -442,7 +442,7 @@ function RuntimeDetailBody({ runtime, live }: { runtime: Runtime; live?: Runtime
   });
 
   // Same words as the box card's Wake (round-7 L5, r1 N1): the backend's
-  // message is German only, and a 503 means the wake helper on the Mac is
+  // message is German only, and a 503 means the wake helper is
   // not running — "Wake failed." alone would hide why.
   const wakeMutation = useMutation({
     mutationFn: () => api.runtimes.wake(runtime.id),

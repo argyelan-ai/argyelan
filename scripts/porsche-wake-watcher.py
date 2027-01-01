@@ -32,6 +32,7 @@ while loading and never beat (round-7 L5 re-check). A test runs it there.
 Logs to stdout (launchd redirects to ~/.mc/logs/).
 """
 import datetime as dt
+import importlib.util
 import json
 import os
 import subprocess
@@ -39,6 +40,19 @@ import sys
 import time
 from pathlib import Path
 from typing import Optional
+
+
+def _load_wol():
+    wol_path = Path(__file__).resolve().parents[1] / "backend" / "app" / "services" / "wol.py"
+    spec = importlib.util.spec_from_file_location("mc_wol", wol_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load shared WoL module from {wol_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+wol = _load_wol()
 
 # --- Config (overridable via env for testing) ---
 HOME_HOST = os.environ.get("HOME_HOST", str(Path.home()))
@@ -57,13 +71,13 @@ DEFAULT_IP = os.environ.get("PORSCHE_LAN_IP", "")
 DEFAULT_BROADCAST = os.environ.get("PORSCHE_BROADCAST", "255.255.255.255")
 
 # Sign of life for the backend — must match runtime_manager.WAKE_HELPER_HEARTBEAT_NAME.
-HEARTBEAT_NAME = "watcher.alive"
+HEARTBEAT_NAME = wol.HEARTBEAT_NAME
 HEARTBEAT = WAKE_DIR / HEARTBEAT_NAME
 
 # A request older than this is retired without waking. Above the backend's
 # WAKE_HELPER_STALE_S (120 s): a request the backend still counts as "on its
 # way" is always woken.
-MAX_REQUEST_AGE_S = int(os.environ.get("MC_WAKE_REQUEST_MAX_AGE_S", "300"))
+MAX_REQUEST_AGE_S = int(os.environ.get("MC_WAKE_REQUEST_MAX_AGE_S", str(wol.MAX_REQUEST_AGE_S)))
 
 
 def _now_iso() -> str:
@@ -121,10 +135,7 @@ def beat() -> None:
 
 
 def _request_age_s(req_path: Path) -> Optional[float]:
-    try:
-        return time.time() - req_path.stat().st_mtime
-    except OSError:
-        return None
+    return wol.request_age_s(req_path, now=time.time())
 
 
 def process_request(req_path: Path) -> bool:
@@ -138,23 +149,22 @@ def process_request(req_path: Path) -> bool:
         _retire(req_path)
         return False
     try:
-        data = json.loads(req_path.read_text())
+        req = wol.parse_request(
+            req_path,
+            default_mac=DEFAULT_MAC,
+            default_ip=DEFAULT_IP,
+            default_broadcast=DEFAULT_BROADCAST,
+        )
     except (OSError, ValueError) as exc:
         log(f"  malformed/unreadable request {req_path.name}: {exc} — skipping & retiring")
         _write_status(req_path, slug, ok=False, detail=f"malformed: {exc}")
         _retire(req_path)
         return False
 
-    if not isinstance(data, dict):
-        log(f"  request {req_path.name} is not a JSON object — skipping & retiring")
-        _write_status(req_path, slug, ok=False, detail="not a JSON object")
-        _retire(req_path)
-        return False
-
-    slug = str(data.get("slug") or slug)
-    mac = str(data.get("mac") or DEFAULT_MAC)
-    ip = str(data.get("ip") or DEFAULT_IP)
-    broadcast = str(data.get("broadcast") or DEFAULT_BROADCAST)
+    slug = req["slug"]
+    mac = req["mac"]
+    ip = req["ip"]
+    broadcast = req["broadcast"]
 
     cmd = [
         sys.executable,

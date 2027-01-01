@@ -146,17 +146,17 @@ describe("sleeping card from the host flag", () => {
     expect(within(card).getByTestId("wake-box")).not.toBeDisabled();
   });
 
-  it("no wake helper on the Mac (503): says the box was not woken, no 'Waking…'", async () => {
+  it("no wake helper (503): says the box was not woken, no 'Waking…'", async () => {
     vi.spyOn(api.hosts, "metrics").mockResolvedValue(ASLEEP);
     vi.spyOn(api.hosts, "wake").mockRejectedValue(
-      new Error('API 503: {"detail":"Wake helper on the Mac is not running"}'),
+      new Error('API 503: {"detail":"Wake helper is not running"}'),
     );
     wrap(<FleetStage stageGroups={[]} sleepingGroups={[{ host: wolHost, runtimes: unflaggedRows }]} onOpen={() => {}} />);
     const card = await screen.findByTestId("asleep-box");
     await waitFor(() => expect(card).toHaveTextContent("asleep"));
     fireEvent.click(within(card).getByTestId("wake-box"));
     const failed = await within(card).findByTestId("wake-failed");
-    expect(failed).toHaveTextContent("wake helper on the Mac is not running");
+    expect(failed).toHaveTextContent("wake helper is not running");
     expect(within(card).queryByTestId("wake-sent")).not.toBeInTheDocument();
     expect(card).not.toHaveTextContent("Waking");
     expect(within(card).getByTestId("wake-box")).not.toBeDisabled();

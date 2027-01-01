@@ -216,7 +216,7 @@ async def test_wake_forgets_the_remembered_asleep(auth_client, tmp_path):
     assert after["status"] == "awake"
 
 
-# ── the wake helper on the Mac is not running (PR #976 review, MUST 1) ──────
+# ── the wake helper is not running (PR #976 review, MUST 1) ─────────────────
 
 
 def _leave_a_stale_request(wake_dir, name: str = "other-box", age_s: int = 600):
@@ -268,6 +268,32 @@ async def test_wake_runtime_says_so_too(tmp_path):
         result = await runtime_manager.wake_runtime(runtime)
     assert result["ok"] is False and result["helper_down"] is True
     assert not (tmp_path / "wake-rt.request.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_non_regular_stale_names_do_not_count_as_waiting_requests(tmp_path):
+    import os
+    import time
+
+    wake_dir = tmp_path / "wake-requests"
+    wake_dir.mkdir()
+    old = time.time() - 600
+    (wake_dir / "folder.request.json").mkdir()
+    os.utime(wake_dir / "folder.request.json", (old, old))
+    target = tmp_path / "target.json"
+    target.write_text("{}", encoding="utf-8")
+    os.utime(target, (old, old))
+    link = wake_dir / "link.request.json"
+    link.symlink_to(target)
+    os.utime(link, (old, old), follow_symlinks=False)
+    fifo = wake_dir / "pipe.request.json"
+    os.mkfifo(fifo)
+    os.utime(fifo, (old, old))
+    _watcher_alive(wake_dir)
+    with patch.object(runtime_manager.settings, "wake_request_dir", wake_dir):
+        result = await runtime_manager.wake_host(_wol_host())
+    assert result["ok"] is True, result
+    assert "helper_down" not in result
 
 
 @pytest.mark.asyncio

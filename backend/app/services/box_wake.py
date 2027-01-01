@@ -22,9 +22,9 @@ from app.services import host_liveness, runtime_readiness
 def raise_unless_sent(result: dict) -> None:
     """Turn a failed wake into its HTTP answer; a sent wake passes.
 
-    503 when the wake helper on the Mac is down — the request is fine, nothing
-    reads it. The detail then carries ``reason`` (``no_heartbeat``,
-    ``heartbeat_stale``, ``request_waiting``) next to the German ``message``.
+    503 when the wake helper is down — the request is fine, nothing reads it.
+    The detail then carries ``reason`` (``no_heartbeat``, ``heartbeat_stale``,
+    ``request_waiting``) next to the ``message``.
     Anything else that failed (no MAC, not power-managed) is a 400.
     """
     if result.get("ok"):

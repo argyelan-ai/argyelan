@@ -70,6 +70,17 @@ mc_env_unset() {
   cat "$tmp" >"$file" && rm -f "$tmp"
 }
 
+# mc_wake_helper_supported <os> <kernel-release> — 0 when the host can run the
+# Linux wake-helper compose sidecar. WSL2 shares a virtualized kernel whose
+# host networking does not reach the LAN; macOS has its launchd watcher.
+mc_wake_helper_supported() {
+  [ "${1:-}" = Linux ] || return 1
+  case "${2:-}" in
+    *microsoft*|*Microsoft*|*MICROSOFT*|*WSL*|*wsl*) return 1 ;;
+  esac
+  return 0
+}
+
 # mc_is_headless — 0 when nobody can open a browser ON this machine: an SSH
 # session, or Linux without a graphical session.
 mc_is_headless() {

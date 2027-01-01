@@ -738,7 +738,7 @@ async def wake_host(
     must still be wakeable. Same trigger-file path as
     ``POST /runtimes/{id}/wake`` (runtime_manager), keyed by the host, and the
     same rules (round-7 L5): a viewer only looks — waking a box is an operator
-    action; 503 when the wake helper on the Mac sends no heartbeat.
+    action; 503 when the wake helper sends no heartbeat.
     """
     host = await _get_host(session, host_id)
     if not host:

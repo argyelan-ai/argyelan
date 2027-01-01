@@ -1084,7 +1084,7 @@ async def wake_runtime(
     Drops a trigger file for the host-side launchd watcher (the Docker backend
     cannot send an L2 broadcast). Only valid for runtimes with power_managed=true.
     Same rules as ``POST /hosts/{id}/wake`` (round-7 re-check, L5): waking a
-    box is an operator action, 503 when the wake helper on the Mac is down, and
+    box is an operator action, 503 when the wake helper is down, and
     a sent wake drops the box's remembered "asleep" and the readiness of every
     runtime on it.
     """

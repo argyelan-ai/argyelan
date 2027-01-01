@@ -238,6 +238,17 @@ def test_update_runs_all_phases_in_order_and_ends_done(world: World):
     assert "✅ Update complete" in r.stdout
 
 
+def test_update_starts_the_wake_helper_only_with_its_profile(world: World):
+    env_file = world.inst / ".env"
+    env_file.write_text(env_file.read_text() + "COMPOSE_PROFILES=voice,wake-helper\n")
+    r = world.run("start")
+    assert r.returncode == 0, r.stdout + r.stderr
+    ups = world.compose_calls("up")
+    assert ups and all("wake-helper" in c[3:] for c in ups)
+    # The update still checks only the core services for health/images.
+    assert world.run("start").returncode == 0
+
+
 def test_pull_takes_only_mc_images(world: World):
     """Sabotage (c): add qdrant to the pull list → red."""
     assert world.run("start").returncode == 0

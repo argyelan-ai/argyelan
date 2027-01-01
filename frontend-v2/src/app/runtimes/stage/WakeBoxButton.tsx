@@ -16,7 +16,7 @@
  * and the cockpit of the same box agree — no "Wake" in one while the other
  * says "Waking…".
  * A viewer only looks: waking a box is an operator action (403 otherwise).
- * When the wake helper on the Mac is not running (no heartbeat) the backend
+ * When the wake helper is not running (no heartbeat) the backend
  * says so (503) and the button says it too — no "Waking…" for a box nobody
  * wakes.
  */

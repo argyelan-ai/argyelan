@@ -129,6 +129,19 @@ fi
 # (Docker would create a missing one as root on Linux).
 mkdir -p "${HOME}/.mc/mcp-screenshots"
 
+# Linux wake helper: a compose sidecar with host networking can send the
+# magic packet. Enabled through the `wake-helper` profile only on Linux; on
+# macOS Docker Desktop host networking does not reach the LAN, so the launchd
+# helper stays the one sign of life.
+if mc_wake_helper_supported "$(uname -s)" "$(uname -r)"; then
+  mkdir -p "${HOME}/.mc/wake-requests"
+  current_profiles="$(mc_env_get COMPOSE_PROFILES .env)"
+  case ",$current_profiles," in
+    *,wake-helper,*) ;;
+    *) mc_env_set COMPOSE_PROFILES "${current_profiles:+$current_profiles,}wake-helper" .env ;;
+  esac
+fi
+
 # Bundled text-only skills (skills/ in this repo, e.g. web-search) into the
 # skills library — follows new versions only for untouched copies, never
 # overwrites your edits and never re-adds a skill you deleted.

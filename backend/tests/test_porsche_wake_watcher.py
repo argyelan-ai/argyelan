@@ -145,6 +145,17 @@ def test_the_max_age_is_beyond_the_backend_stale_rule(watcher):
     assert watcher.MAX_REQUEST_AGE_S > runtime_manager.WAKE_HELPER_STALE_S
 
 
+def test_a_request_with_a_malformed_mac_is_retired_without_waking(watcher):
+    watcher.WAKE_DIR.mkdir(parents=True, exist_ok=True)
+    req = watcher.WAKE_DIR / "bad.request.json"
+    req.write_text(json.dumps({"slug": "bad", "mac": "not-a-mac"}), encoding="utf-8")
+    watcher.main()
+    assert _calls(watcher) == []
+    assert not req.exists()
+    status = json.loads((watcher.WAKE_DIR / "bad.status.json").read_text())
+    assert status["ok"] is False and "malformed" in status["detail"]
+
+
 def test_a_missing_folder_is_created_for_the_heartbeat(watcher):
     assert not watcher.WAKE_DIR.exists()
     assert watcher.main() == 0
@@ -229,6 +240,26 @@ def test_watcher_source_is_python_39():
         if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr)
     ]
     assert unions == [], f"use Optional[...] / Union[...] — 3.9 crashes on: {unions}"
+
+
+SHARED_WOL_PATH = REPO_ROOT / "backend" / "app" / "services" / "wol.py"
+
+
+def test_shared_wol_module_is_python_39_and_stdlib_only():
+    """The Mac watcher loads this module under its Python 3.9."""
+    src = SHARED_WOL_PATH.read_text(encoding="utf-8")
+    tree = ast.parse(src, feature_version=MAC_PYTHON)
+    unions = [
+        ast.get_source_segment(src, ann)
+        for ann in _annotations(tree)
+        for sub in ast.walk(ann)
+        if isinstance(sub, ast.BinOp) and isinstance(sub.op, ast.BitOr)
+    ]
+    assert unions == [], f"use Optional[...] / Union[...] — 3.9 crashes on: {unions}"
+    for line in src.splitlines():
+        if line.startswith(("import ", "from ")):
+            mod = line.split()[1].split(".")[0]
+            assert mod in sys.stdlib_module_names, line
 
 
 @pytest.mark.skipif(not SYSTEM_PYTHON.exists(), reason="no /usr/bin/python3 here")

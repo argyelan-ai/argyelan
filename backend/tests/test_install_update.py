@@ -177,6 +177,8 @@ def world(tmp_path: Path):
         r.calls = log.read_text()  # type: ignore[attr-defined]
         return r
 
+    run.env = env  # type: ignore[attr-defined]
+
     def head_tag() -> str:
         return _git(inst, "describe", "--tags", "--exact-match", "HEAD")
 
@@ -310,6 +312,41 @@ def test_default_health_wait_outlasts_the_backend_start_period():
     m = re.search(r'^MC_HEALTH_TIMEOUT="\$\{MC_HEALTH_TIMEOUT:-(\d+)\}"', INSTALL_SH.read_text(), re.M)
     assert m, "install.sh must define a default MC_HEALTH_TIMEOUT"
     assert int(m.group(1)) > start_period
+
+
+@pytest.mark.parametrize(
+    "system,kernel,expected",
+    [
+        ("Linux", "6.1.0-generic", "wake-helper"),
+        ("Linux", "5.15.153.1-microsoft-standard-WSL2", ""),
+        ("Darwin", "23.6.0", ""),
+    ],
+)
+def test_fresh_install_enables_wake_helper_profile_only_where_it_can_work(
+    world, tmp_path: Path, system: str, kernel: str, expected: str
+):
+    run, _head_tag, inst = world
+    bin_dir = tmp_path / f"uname-{system}-{kernel}"
+    bin_dir.mkdir()
+    uname = bin_dir / "uname"
+    uname.write_text(
+        "#!/usr/bin/env bash\n"
+        f'if [ "$1" = "-s" ]; then echo {system}; elif [ "$1" = "-r" ]; then echo {kernel}; '
+        'else /usr/bin/uname "$@"; fi\n',
+        encoding="utf-8",
+    )
+    uname.chmod(0o755)
+    env = {**run.env, "PATH": f"{bin_dir}:{run.env['PATH']}"}
+    env.pop("COMPOSE_PROFILES", None)
+    proc = subprocess.run(
+        ["bash", str(INSTALL_SH), "--here", "--non-interactive"],
+        cwd=inst, env=env, capture_output=True, text=True, timeout=120,
+        start_new_session=True,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    values = [line.split("=", 1)[1] for line in (inst / ".env").read_text().splitlines()
+              if line.startswith("COMPOSE_PROFILES=")]
+    assert (values[-1] if values else "") == expected
 
 
 def test_fresh_install_and_update_share_the_health_wait():
