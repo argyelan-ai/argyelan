@@ -646,10 +646,16 @@ def test_of_one_endless_line_the_end_is_still_there(tail):
     assert cut and text.startswith("begin x") and text.rstrip().endswith("x last words")
 
 
-@pytest.mark.parametrize("line_breaks", [True, False])
-def test_a_secret_at_a_cut_edge_never_shows(line_breaks):
+#: Nearly all of it goes behind the masks, so what stands at the edge of the part
+#: that was held moves into the 4 + 12 KB that are shown.
+SHRINKS = b"password=" + b"x" * 990
+
+
+@pytest.mark.parametrize("fill", [
+    b"word " * 9 + b"word\n", b"word " * 10, SHRINKS + b"\n", SHRINKS + b" ",
+], ids=["lines", "one line", "shrinking lines", "one shrinking line"])
+def test_a_secret_at_a_cut_edge_never_shows(fill):
     """The token stands at every offset over each of the four places where something is cut."""
-    fill = (b"word " * 9 + b"word\n") if line_breaks else b"word " * 10
     size = 200_000
     raw = (fill * (size // len(fill) + 1))[:size]
     edges = [4 * 1024, 16 * 1024, size - 48 * 1024, size - 12 * 1024]
@@ -661,15 +667,17 @@ def test_a_secret_at_a_cut_edge_never_shows(line_breaks):
             assert cut
             for i in range(0, len(TOKEN) - 7, 4):
                 assert TOKEN[i:i + 8] not in text, (edge, shift)
-            assert masked <= 1
+            assert masked <= 1 or b"password" in fill
 
 
 @pytest.mark.parametrize("extra", ["", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\n"])
 @pytest.mark.parametrize("line_break", ["\n", "\r\n", "\\n"])
-def test_a_private_key_that_reaches_over_a_cut_never_shows(extra, line_break):
+@pytest.mark.parametrize("fill", ["a line\n", SHRINKS.decode() + "\n"], ids=["lines", "shrinking lines"])
+def test_a_private_key_that_reaches_over_a_cut_never_shows(extra, line_break, fill):
     body = "\n".join(f"{i:02d}" + "MIIEvQIBADANBgkq" * 3 for i in range(40))
     key = f"-----BEGIN RSA PRIVATE KEY-----\n{extra}{body}\n-----END RSA PRIVATE KEY-----".replace("\n", line_break)
-    before, size = "a line\n" * 30_000, 210_000
+    size = 210_000
+    before = (fill * (size // len(fill) + 1))[:size]
     for edge in (4 * 1024, 16 * 1024, size - 48 * 1024, size - 12 * 1024):
         for shift in range(0, len(key) + 40, 97):
             at = edge - shift
