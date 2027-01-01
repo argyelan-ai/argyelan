@@ -18,6 +18,19 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   goes, all numbers stay, and "Count again" brings it back. A terminal event
   after the end brings it back by itself. New admin route
   `PUT /api/v1/intelligence/usage-sources/terminal/ended`.
+- Reading an answer aloud now follows the language of the answer, not the
+  interface: German answers get the German voice, English answers the English
+  one. The language is read from the answer before speech cleaning (code,
+  quotes, links and slash words ignored); on a tie the newest decided earlier
+  answer of the chat (sent bounded with the request) decides, then the
+  interface language as before. The local TTS server gains the English voice
+  `en_US-lessac-medium`; `scripts/tts-server/setup.sh` and its README install
+  both pinned voices. The language travels in the optional `language` field
+  (`"de"`/`"en"`) of the request; the URL and existing fields stay unchanged
+  and servers that do not know the field ignore it.
+- Dictation waits longer before giving up: the local provider 120 s instead of
+  60 s, the browser 130 s instead of 90 s, and Next.js' rewrite proxy default
+  of 30 s is raised to 300 s. A timed-out recording stays.
 - Fix: when the machine does not say whether it can limit swap, a message to a
   chat computer stays waiting and the start is tried again; before, the message
   was marked as lost. A failed backup is also still reported when reading the

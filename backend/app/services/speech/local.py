@@ -46,11 +46,16 @@ def _is_wav(data: bytes) -> bool:
 class LocalTextToSpeech:
     name = "local"
 
-    async def speak(self, text: str) -> bytes:
+    async def speak(self, text: str, language: str | None = None) -> bytes:
         url = f"{_base()}/audio/speech"
+        payload = {"input": text, "response_format": "wav"}
+        if language:
+            # The optional field the speech server reads for the voice. Older
+            # servers ignore an unknown field.
+            payload["language"] = language
         try:
             async with _client() as http:
-                r = await http.post(url, json={"input": text, "response_format": "wav"})
+                r = await http.post(url, json=payload)
         except httpx.ReadTimeout as exc:
             logger.warning("local speech service took longer than %.0f s", settings.speech_timeout_s)
             raise Unavailable("service_slow") from exc

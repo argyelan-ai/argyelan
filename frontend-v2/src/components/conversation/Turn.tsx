@@ -173,9 +173,11 @@ interface TurnProps {
   handedBack?: boolean;
   /** Files of the chat's files folder this turn wrote last, one per line, main first (`newestResults`). */
   results?: string;
+  /** Earlier answers of this chat, newest first; an undecided answer keeps their voice. */
+  earlier?: string[];
 }
 
-export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false, screen, handedBack = false, results }: TurnProps) {
+export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen, silent, away, isReading, onAnswer, fieldQuestion, latest = false, screen, handedBack = false, results, earlier }: TurnProps) {
   const t = useTranslations("conversation");
   const { turn } = item;
   const steps = item.steps.filter((s) => !inSight(s));
@@ -278,7 +280,7 @@ export const Turn = memo(function Turn({ item, frozen, lost, stopping, stopOpen,
             {/* The same frame while it grows and after: another one would build the whole answer anew at its end. */}
             <div className="group/said flex min-w-0 flex-col gap-1" onClick={toggleActions}>
               <Prose text={a.text} growing={a.growing} />
-              {last && !running ? <MessageActions text={answerText} at={turn?.ended_at ?? item.at.ts ?? null} side="left" shown={latest || actionsOpen} quote read /> : null}
+              {last && !running ? <MessageActions text={answerText} at={turn?.ended_at ?? item.at.ts ?? null} side="left" shown={latest || actionsOpen} quote read earlier={earlier} /> : null}
             </div>
           </Guard>
         );

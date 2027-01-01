@@ -45,6 +45,7 @@ describe("the calls", () => {
     const [path, init] = call.mock.calls[0];
     expect(path).toBe("/api/v1/chat/dictation?duration_ms=7401&language=de");
     expect(init.method).toBe("POST");
+    expect(call.mock.calls[0][2]).toBe(130_000);
     expect((init.body as FormData).get("file")).toBeInstanceOf(Blob);
     expect(((init.body as FormData).get("file") as File).name).toBe("dictation.m4a");
   });

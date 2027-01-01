@@ -4,8 +4,9 @@ import type { SocketLike } from "./scribeSession";
 import type { LiveTicket, Mic, Platform, Recording, Smoothed, Status } from "./useDictation";
 
 const PATH = "/api/v1/chat/dictation";
-/** A first call after a pause loads the speech model: it can take a while. */
-const TRANSCRIBE_TIMEOUT_MS = 90_000;
+/** A first call after a pause loads the speech model: it can take a while.
+ *  The local provider waits 120 s; this is a bit more. */
+const TRANSCRIBE_TIMEOUT_MS = 130_000;
 /** The server gives the model 4 s (6 s for long texts); this is a bit more. */
 const CLEANUP_TIMEOUT_MS = 9_000;
 const TOKEN_TIMEOUT_MS = 10_000;

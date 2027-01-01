@@ -15,6 +15,8 @@ LOG_DIR="$HOME/.mc/logs"
 VOICE_DIR="$HOME/.mc/voices"
 VOICE="de_DE-thorsten-medium"
 BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium"
+ENGLISH_VOICE="en_US-lessac-medium"
+ENGLISH_BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium"
 
 PY=python3.12
 command -v $PY >/dev/null || PY=python3
@@ -24,13 +26,17 @@ echo "==> venv + dependencies ($PY)"
 "$VENV/bin/pip" -q install --upgrade pip
 "$VENV/bin/pip" -q install piper-tts fastapi 'uvicorn[standard]' python-multipart
 
-echo "==> voice file ($VOICE, about 63 MB)"
+echo "==> voice files ($VOICE and $ENGLISH_VOICE, about 63 MB each)"
 mkdir -p "$VOICE_DIR"
-for f in "$VOICE.onnx" "$VOICE.onnx.json"; do
-    [ -s "$VOICE_DIR/$f" ] && continue
-    # Only a whole file gets the name: a broken download is fetched again.
-    curl -fL --retry 3 -o "$VOICE_DIR/$f.part" "$BASE/$f"
-    mv "$VOICE_DIR/$f.part" "$VOICE_DIR/$f"
+for spec in "$VOICE|$BASE" "$ENGLISH_VOICE|$ENGLISH_BASE"; do
+    VOICE_NAME="${spec%%|*}"
+    VOICE_BASE="${spec#*|}"
+    for f in "$VOICE_NAME.onnx" "$VOICE_NAME.onnx.json"; do
+        [ -s "$VOICE_DIR/$f" ] && continue
+        # Only a whole file gets the name: a broken download is fetched again.
+        curl -fL --retry 3 -o "$VOICE_DIR/$f.part" "$VOICE_BASE/$f"
+        mv "$VOICE_DIR/$f.part" "$VOICE_DIR/$f"
+    done
 done
 
 echo "==> launchd service"
@@ -56,8 +62,16 @@ curl -sf -H 'content-type: application/json' -d "{\"input\":\"$SENTENCE\"}" \
     http://127.0.0.1:$PORT/v1/audio/speech -o "$TMP/test.wav"
 BYTES=$(wc -c < "$TMP/test.wav")
 file "$TMP/test.wav" | grep -qi 'WAVE' || { echo "ERROR: answer is not a wav file" >&2; exit 1; }
-rm -rf "$TMP"
 echo "    ok: $BYTES bytes of audio"
+echo "==> self-test: speaking one English sentence"
+SENTENCE_EN='Good morning, this is a test of the local speech output.'
+curl -sf -H 'content-type: application/json' \
+    -d "{\"input\":\"$SENTENCE_EN\",\"language\":\"en\"}" \
+    http://127.0.0.1:$PORT/v1/audio/speech -o "$TMP/test-en.wav"
+BYTES_EN=$(wc -c < "$TMP/test-en.wav")
+file "$TMP/test-en.wav" | grep -qi 'WAVE' || { echo "ERROR: English answer is not a wav file" >&2; exit 1; }
+rm -rf "$TMP"
+echo "    ok: $BYTES_EN bytes of audio"
 echo
 echo "OK. Next step: set this in the MC .env and restart the backend and the worker:"
 echo "    TTS_BASE_URL=http://host.docker.internal:$PORT/v1"

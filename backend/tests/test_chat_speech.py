@@ -25,6 +25,10 @@ from app.services.speech import local as local_mod
 URL = "/api/v1/chat/speech"
 WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 40
 
+GERMAN_EARLIER = "Der Test ist nicht grün und der Build läuft noch."  # lang-de-ok
+ENGLISH_EARLIER = "The answer is not ready and the test is running."
+
+
 
 @pytest.fixture(autouse=True)
 def _settings():
@@ -83,6 +87,102 @@ async def test_audio_comes_back(auth_client, service):
     assert r.headers.get("cache-control") == "no-store"
     assert [str(q.url) for q in svc.requests] == ["http://tts.local.test:8587/v1/audio/speech"]
     assert json.loads(svc.requests[0].content)["input"] == "Hallo zusammen."  # lang-de-ok
+
+
+async def test_the_language_is_an_optional_field_and_the_old_fields_are_unchanged(auth_client, service):
+    svc = service(httpx.Response(200, content=WAV))
+    r = await _post(auth_client, "Der Test ist nicht grün.", language="en")  # lang-de-ok
+    assert r.status_code == 200
+    body = json.loads(svc.requests[0].content)
+    assert body == {
+        "input": "Der Test ist nicht grün.",  # lang-de-ok
+        "response_format": "wav",
+        "language": "de",  # lang-de-ok
+    }
+
+
+async def test_the_voice_language_is_sent_in_the_language_field(auth_client, service):
+    svc = service(httpx.Response(200, content=WAV))
+    r = await _post(auth_client, "The build passed with 214 tests.", language="de")  # lang-de-ok
+    assert r.status_code == 200
+    assert json.loads(svc.requests[0].content)["language"] == "en"
+
+
+@pytest.mark.parametrize(
+    "earlier, expected",
+    [
+        ([], "en"),
+        (["Done."], "en"),
+        (["the and or"], "en"),
+        ([GERMAN_EARLIER], "de"),
+    ],
+)
+async def test_undecided_answer_uses_the_first_decided_earlier_answer(auth_client, service, earlier, expected):
+    svc = service(httpx.Response(200, content=WAV))
+    r = await _post(auth_client, "Done.", language="en", earlier=earlier)
+    assert r.status_code == 200
+    assert json.loads(svc.requests[0].content)["language"] == expected
+
+
+async def test_earlier_answers_decide_an_undecided_answer(auth_client, service):
+    svc = service(httpx.Response(200, content=WAV))
+    r = await _post(auth_client, "Done.", language="en", earlier=[GERMAN_EARLIER])  # lang-de-ok
+    assert r.status_code == 200
+    assert json.loads(svc.requests[0].content)["language"] == "de"  # lang-de-ok
+
+
+async def test_earlier_answers_are_bounded_in_number_and_length(auth_client, service):
+    service(httpx.Response(200, content=WAV))
+    too_many = ["The test is not ready and the build is slow."] * 6
+    r = await _post(auth_client, "Done.", language="en", earlier=too_many)
+    assert r.status_code == 422
+    too_long = ["The test is not ready and the build is slow." * 100]
+    r = await _post(auth_client, "Done.", language="en", earlier=too_long)
+    assert r.status_code == 422
+
+
+VOICE_CASES = [
+    # German answers, English interface, German earlier answer.
+    ("Done.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Build läuft durch, 214 Tests bestanden.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Hier ist die Änderung:\n\n```ts\nconst items = ['the', 'and', 'or', 'but'];\nconst ready = items.length > 0;\n```\n\nSie ist nicht kaputt.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Der Test ist nicht grün.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Kannst du das bitte noch prüfen?", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Wir haben heute keine Zeit für das.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Das ist ein sehr guter Vorschlag.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Bitte öffne die Datei und speichere sie.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Der Server ist schon wieder aus.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Wenn das so ist, dann warte ich.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Hier fehlt noch eine Zeile im Bericht.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Das Ergebnis überzeugt mich nicht.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Morgen wird der Bericht fertig.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Soll ich das jetzt starten?", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    ("Nein, so geht das nicht.", ["Der Test ist nicht grün und der Build läuft noch."], "en", "de"),  # lang-de-ok
+    # English answers, German interface, English earlier answer.
+    ("Done.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("The build passed with 214 tests.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("She said „Das ist nicht richtig“ and we agreed.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("The file is not there.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("Please run the tests again.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("Can you check this now?", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("This is not the right branch.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("There is no error in the log.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("We have all the files.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("That should work today.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("I need a new plan.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("How does this work?", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("The server is very slow.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("Thank you, that is all.", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+    ("Where are the files now?", ["The answer is not ready and the test is running."], "de", "en"),  # lang-de-ok
+]
+
+
+@pytest.mark.parametrize("text, earlier, interface, expected", VOICE_CASES)
+async def test_voice_language_follows_the_answer_not_the_interface(auth_client, service, text, earlier, interface, expected):
+    svc = service(httpx.Response(200, content=WAV))
+    r = await _post(auth_client, text, language=interface, earlier=earlier)
+    assert r.status_code == 200
+    assert json.loads(svc.requests[0].content)["language"] == expected
 
 
 async def test_the_service_hears_cleaned_text_never_code_or_markup(auth_client, service):

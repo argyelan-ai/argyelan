@@ -1,6 +1,6 @@
 /** What reading aloud asks of the real browser and the real server. */
 import { callBlob } from "@/lib/chatCore/transport";
-import type { Player, SpeechPlatform } from "./readAloud";
+import { EARLIER_MAX, EARLIER_MAX_CHARS, type Player, type SpeechPlatform } from "./readAloud";
 
 const PATH = "/api/v1/chat/speech";
 /** The service gets 60 s to make the sound; this is a bit more. */
@@ -61,9 +61,14 @@ function unlock(): Player {
 const KEPT = 4;
 const kept = new Map<string, Blob>();
 
-async function speak(text: string, { language, signal }: { language: string; signal: AbortSignal }): Promise<Blob> {
-  const key = `${language}\n${text}`;
-  const blob = kept.get(key) ?? (await callBlob(PATH, { method: "POST", body: JSON.stringify({ text, language }), signal }, SPEAK_TIMEOUT_MS));
+async function speak(text: string, { language, earlier, signal }: { language: string; earlier?: string[]; signal: AbortSignal }): Promise<Blob> {
+  const history = (earlier ?? [])
+    .slice(0, EARLIER_MAX)
+    .map((item) => item.slice(0, EARLIER_MAX_CHARS))
+    .filter((item) => item.trim().length > 0);
+  const key = JSON.stringify([language, history, text]);
+  const body = { text, language, ...(history.length ? { earlier: history } : {}) };
+  const blob = kept.get(key) ?? (await callBlob(PATH, { method: "POST", body: JSON.stringify(body), signal }, SPEAK_TIMEOUT_MS));
   // Last used goes to the end; the one unused for longest falls out.
   kept.delete(key);
   kept.set(key, blob);

@@ -38,7 +38,7 @@ class FakePlayer implements Player {
 function rig(over: Partial<SpeechPlatform> = {}) {
   const players: FakePlayer[] = [];
   const log: string[] = [];
-  const speaks: { text: string; language: string; signal: AbortSignal; out: ReturnType<typeof later<Blob>> }[] = [];
+  const speaks: { text: string; language: string; earlier?: string[]; signal: AbortSignal; out: ReturnType<typeof later<Blob>> }[] = [];
   const platform: SpeechPlatform = {
     unlock: vi.fn(() => {
       log.push("unlock");
@@ -49,7 +49,7 @@ function rig(over: Partial<SpeechPlatform> = {}) {
     speak: vi.fn((text, o) => {
       log.push("speak");
       const out = later<Blob>();
-      speaks.push({ text, language: o.language, signal: o.signal, out });
+      speaks.push({ text, language: o.language, earlier: o.earlier, signal: o.signal, out });
       return out.promise;
     }),
     ...over,
@@ -113,6 +113,13 @@ describe("2 · one answer from the first tap to the end", () => {
     await flush();
     expect(kind(v)).toBe("idle");
     expect(r.players[0].releases).toBe(1);
+  });
+
+  it("passes earlier answers through to the platform", async () => {
+    const r = rig();
+    const v = renderHook(() => useReadAloud({ text: "Done.", language: "en", earlier: ["Der Test ist nicht grün."], platform: r.platform })); // lang-de-ok
+    await tap(v);
+    expect(r.speaks[0]).toMatchObject({ text: "Done.", language: "en", earlier: ["Der Test ist nicht grün."] }); // lang-de-ok
   });
 
   it("shows how far it is, only while it plays", async () => {

@@ -4,18 +4,23 @@ The chat can read an answer aloud. With this server the voice is made
 **locally**: the text never leaves the machine, and no key is needed.
 
 - **Engine**: [Piper](https://github.com/OHF-Voice/piper1-gpl), a small neural
-  voice on the CPU. Default voice: `de_DE-thorsten-medium` (about 63 MB, the
-  voice data is CC0). The first sound comes after about 0.05 s; 24 s of speech
-  takes about 0.6 s to make.
+  voice on the CPU. Default voices: `de_DE-thorsten-medium` for German and
+  `en_US-lessac-medium` for English (about 63 MB each, the voice data is CC0).
+  The voice is chosen by the optional `language` field of the request
+  (`"de"` or `"en"`); an old client that sends none gets German. A server
+  without the English file keeps the German voice for everything, as before.
+  The first sound comes after about 0.05 s; 24 s of speech takes about 0.6 s to
+  make.
 - **Licence note**: the Piper engine is GPL-3.0. It runs here as **its own
   process** and is not part of MC. Do not copy it into the MC code.
 - **Protocol**: `POST /v1/audio/speech` (`{"input": "..."}`, answers `audio/wav`)
   and `GET /health`, on port `8587`, bound to `127.0.0.1` (not exposed on LAN or
   Tailscale). The backend container reaches it as `host.docker.internal`.
-- **The voice file is not in the repository** and is never downloaded while a
-  request is served. `setup.sh` fetches it once into `~/.mc/voices/`; the server
-  refuses to start without it. To use another Piper voice, put its `.onnx` and
-  `.onnx.json` there and set `TTS_VOICE_PATH`.
+- **The voice files are not in the repository** and are never downloaded while a
+  request is served. `setup.sh` fetches both once into `~/.mc/voices/`; the
+  server refuses to start without the German one. To use other Piper voices, put
+  their `.onnx` and `.onnx.json` there and set `TTS_VOICE_PATH` (German) and
+  `TTS_VOICE_PATH_EN` (English).
 - **Why on the host, not in Docker**: it keeps the Docker VM's small RAM budget
   free, and it runs via launchd like the other host services.
 
@@ -29,9 +34,9 @@ The chat can read an answer aloud. With this server the voice is made
 ./setup.sh
 ```
 
-Creates the venv, fetches the voice, registers and starts the launchd service
-`com.mc.tts`, then runs a **self-test** (one German sentence, checks the answer
-is a wav file).
+Creates the venv, fetches both voices, registers and starts the launchd service
+`com.mc.tts`, then runs a **self-test** (one German and one English sentence,
+checks both answers are wav files).
 
 Then point MC at it, in the MC `.env`:
 

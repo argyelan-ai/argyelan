@@ -53,8 +53,8 @@ class NothingToSay(SpeechError):
 class TextToSpeech(Protocol):
     name: str
 
-    async def speak(self, text: str) -> bytes:
-        """Audio (a wav file) for ``text``."""
+    async def speak(self, text: str, language: str | None = None) -> bytes:
+        """Audio (a wav file) for ``text`` in ``language``."""
         ...
 
     async def available(self) -> bool: ...

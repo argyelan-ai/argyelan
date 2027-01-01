@@ -37,7 +37,7 @@ export interface SpeechPlatform {
   /** Called inside the tap, before any await. */
   unlock(): Player;
   /** The audio (a wav file) for the text of an answer. */
-  speak(text: string, o: { language: string; signal: AbortSignal }): Promise<Blob>;
+  speak(text: string, o: { language: string; earlier?: string[]; signal: AbortSignal }): Promise<Blob>;
 }
 
 export type ReadState =
@@ -54,6 +54,9 @@ export interface ReadTime {
 
 /** A failure stays this long. */
 export const FAILED_MS = 4_000;
+/** Earlier answers sent with a request: bounded as the server expects. */
+export const EARLIER_MAX = 5;
+export const EARLIER_MAX_CHARS = 4_000;
 const TICK_MS = 250;
 /** The service is off, slow, or not set up: it is "off", not "broken". */
 const OFF = new Set(["service_off", "service_slow", "provider_unknown"]);
@@ -84,10 +87,12 @@ export interface ReadAloudOptions {
   text: string;
   /** Language of the page; the server says its own words ("code block") in it. */
   language: string;
+  /** Earlier answers of the chat, newest first, for an undecided answer. */
+  earlier?: string[];
   platform: SpeechPlatform;
 }
 
-export function useReadAloud({ text, language, platform }: ReadAloudOptions) {
+export function useReadAloud({ text, language, earlier, platform }: ReadAloudOptions) {
   const [state, setState] = useState<ReadState>({ kind: "idle" });
   const [time, setTime] = useState<ReadTime>({ current: 0, duration: 0 });
   const epoch = useRef(0);
@@ -95,8 +100,8 @@ export function useReadAloud({ text, language, platform }: ReadAloudOptions) {
   const stateRef = useRef<ReadState>(state);
   const held = useRef<{ player: Player; abort: AbortController; me: { cancel: () => void }; tick?: ReturnType<typeof setInterval> } | null>(null);
   const fade = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const live = useRef({ text, language, platform });
-  live.current = { text, language, platform };
+  const live = useRef({ text, language, earlier, platform });
+  live.current = { text, language, earlier, platform };
 
   const set = (s: ReadState) => {
     stateRef.current = s;
@@ -158,7 +163,7 @@ export function useReadAloud({ text, language, platform }: ReadAloudOptions) {
     set({ kind: "loading" });
     void (async () => {
       try {
-        const blob = await live.current.platform.speak(live.current.text, { language: live.current.language, signal: abort.signal });
+        const blob = await live.current.platform.speak(live.current.text, { language: live.current.language, earlier: live.current.earlier, signal: abort.signal });
         if (epoch.current !== mine) return;
         const h = held.current;
         if (!h) return;

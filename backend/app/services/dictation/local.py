@@ -33,7 +33,7 @@ _ENDINGS = {
     "audio/mp3": "mp3",
 }
 _CONNECT_S = 3.0
-_READ_S = 60.0
+_READ_S = 120.0
 
 
 def ending_for(content_type: str | None) -> str | None:
