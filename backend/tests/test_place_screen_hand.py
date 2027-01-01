@@ -943,24 +943,34 @@ async def test_a_full_budget_closes_the_connection_that_holds_the_most(monkeypat
     monkeypatch.setattr(keeper_mod, "MAX_CLIENT_QUEUE", 64 * 1024 * 1024)
     slow_r, slow_w = await _ws_connect(port, "/devtools/browser/x")
     slow_w.transport.pause_reading()
-    await asyncio.sleep(0.05)
     (slow,) = keeper.clients
+    queued_big = asyncio.Event()
+    closed_slow = asyncio.Event()
+    real_send, real_close = slow._send, slow.close
+
+    def note_send(msg):
+        real_send(msg)
+        if slow.queued > 1024 * 1024:
+            queued_big.set()
+
+    def note_close():
+        real_close()
+        closed_slow.set()
+
+    slow._send, slow.close = note_send, note_close
     quick_r, quick_w = await _ws_connect(port, "/devtools/browser/x")
-    await asyncio.sleep(0.05)
     (quick,) = [c for c in keeper.clients if c is not slow]
     big = "x" * (512 * 1024)
     for _ in range(12):  # 6 MiB for the slow one: it never reads
         keeper.from_browser(json.dumps({"method": "Runtime.consoleAPICalled", "sessionId": slow.root,
                                         "params": {"v": big}}).encode())
-        await asyncio.sleep(0)
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(queued_big.wait(), timeout=WAIT * 3)
     assert slow.queued > 1024 * 1024 and not slow.closed
     # the budget is full now; the next bytes come for the quick one
     monkeypatch.setattr(keeper_mod, "MAX_AGENT_QUEUE", keeper.agent_queued + 500)
-    for _ in range(4):
-        keeper.from_browser(json.dumps({"method": "Runtime.consoleAPICalled", "sessionId": quick.root,
-                                        "params": {"v": "y" * 1000}}).encode())
-        await asyncio.sleep(0.01)
+    keeper.from_browser(json.dumps({"method": "Runtime.consoleAPICalled", "sessionId": quick.root,
+                                    "params": {"v": "y" * 1000}}).encode())
+    await asyncio.wait_for(closed_slow.wait(), timeout=WAIT * 3)
     assert slow.closed and not quick.closed
     for w in (slow_w, quick_w):
         w.close()

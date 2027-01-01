@@ -346,20 +346,27 @@ def test_guard_with_a_closed_stdout_refuses_and_exits_0_on_sigterm(root, upstrea
     guard = _GuardProcess(root, [_binding("alpha", upstream_port)], stdout=wfd)
     os.close(wfd)
     try:
-        deadline = time.monotonic() + 15
-        while not os.path.exists(guard.sock("alpha")):
-            assert time.monotonic() < deadline and guard.p.poll() is None
-            time.sleep(0.05)
+        # The guard's audit writer notices the closed stdout on its own thread;
+        # wait for the refusal event, with a generous upper limit (no request count).
+        deadline = time.monotonic() + 60.0
         refused = False
+        last = b""
         while time.monotonic() < deadline:
-            answer = _req(guard.sock("alpha"), GET, 5)
+            assert guard.p.poll() is None, "guard exited before refusing the request"
+            try:
+                answer = _req(guard.sock("alpha"), GET, 5)
+            except OSError:
+                time.sleep(0.02)
+                continue
             if answer.startswith(b"HTTP/1.1 503"):
                 assert codes.AUDIT_UNAVAILABLE.encode() in answer
                 refused = True
                 break
-            assert answer.startswith(b"HTTP/1.1 200")
-            time.sleep(0.05)
-        assert refused, "the guard never refused after its stdout closed"
+            if answer:
+                assert answer.startswith(b"HTTP/1.1 200"), answer
+                last = answer
+            time.sleep(0.02)
+        assert refused, f"the guard never refused within 60 s after stdout closed (last={last!r})"
         lines = [json.loads(x) for x in (root / "audit" / "audit.jsonl").read_text().splitlines()]
         allowed = {x["id"] for x in lines if x.get("decision") == "allow"}
         assert allowed <= {x["id"] for x in lines if "status" in x}

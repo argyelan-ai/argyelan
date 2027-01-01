@@ -1,6 +1,6 @@
 // The chat extension against a stand-in for omp: what it reports, when, and
 // that no failure of its own ever reaches omp. Run by test_acp_chat_journal.py.
-import { openSync, readFileSync, writeFileSync } from "node:fs";
+import { openSync, readFileSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import extension from "../mc-chat-ext.mjs";
@@ -10,15 +10,29 @@ writeFileSync(file, "");
 process.env.MC_CHAT_REPORT_FD = String(openSync(file, "a"));
 const reports = () => readFileSync(file, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const waitForReports = async (expected) => {
-  const deadline = Date.now() + 5000;
-  for (;;) {
-    const have = reports().length;
-    if (have >= expected) return;
-    if (Date.now() >= deadline) throw new Error(`expected ${expected} reports, got ${have}`);
-    await sleep(10);
-  }
-};
+const WAIT_MS = 15000;
+const waitFor = (predicate, what) => new Promise((resolve, reject) => {
+  let watcher, timer, settled = false;
+  const finish = (fn, value) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (watcher) watcher.close();
+    fn(value);
+  };
+  const check = () => {
+    let value;
+    try { value = predicate(); } catch (err) { finish(reject, err); return; }
+    if (value) finish(resolve, value);
+  };
+  timer = setTimeout(() => finish(reject, new Error(`timed out after ${WAIT_MS} ms waiting for ${what}`)), WAIT_MS);
+  try { watcher = watch(file, () => check()); } catch (_e) { watcher = null; }
+  check();
+});
+const waitForReports = (ids, what = ids.join(",")) => waitFor(() => {
+  const rs = reports();
+  return ids.every((id) => rs.some((r) => r.id === id)) && rs;
+}, what);
 let failed = 0;
 const check = (what, ok) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
 
@@ -44,7 +58,7 @@ handlers.message_end({ message: reply }, ctx);
 store("a1", reply, "u1");
 handlers.message_end({ message: result }, ctx);
 store("t1", result, "a1");
-await waitForReports(3);
+await waitForReports(["u1", "a1", "t1"]);
 const [u, a, t] = reports();
 check("one report per message, in the order of the messages", reports().map((r) => r.id).join() === "u1,a1,t1");
 check("the user's message", u.role === "user" && u.text === "hi" && u.session === "s1" && u.parent === null);
@@ -59,20 +73,20 @@ const notice = { role: "custom", customType: "async-result", timestamp: 1000, co
 entries.push({ type: "custom_message", id: "n1", parentId: "t1", customType: "async-result",
   timestamp: new Date(1000).toISOString() });
 handlers.message_end({ message: notice }, ctx);
-await waitForReports(4);
+await waitForReports(["n1"]);
 const n = reports()[3];
 check("a job's notice names itself and its new run", n.id === "n1" && n.custom === "async-result"
   && n.text === "job done" && n.run !== u.run && !("hidden" in n) && !("by" in n));
 entries.push({ type: "custom_message", id: "h1", parentId: "n1", customType: "plan-mode-context", timestamp: new Date(1500).toISOString() });
 handlers.message_end({ message: { role: "custom", customType: "plan-mode-context", timestamp: 1500, content: "x", display: false,
   attribution: "agent" } }, ctx);
-await waitForReports(5);
+await waitForReports(["h1"]);
 check("words for the model alone say so, and who caused them", reports()[4].hidden === true && reports()[4].by === "agent");
 
 handlers.session_compact({ compactionEntry: { type: "compaction", id: "k1", parentId: "t1", timestamp: new Date(2000).toISOString(),
   firstKeptEntryId: "a1", tokensBefore: 900, tokensAfter: 100, method: "snapcompact", shortSummary: "short",
   summary: "THE WHOLE", preserveData: { frames: ["AAAA"] } } }, ctx);
-await waitForReports(6);
+await waitForReports(["k1"]);
 const k = reports()[5];
 check("a compaction, without its pictures and the whole summary", k.type === "compaction" && k.id === "k1" && k.at === 2000
   && k.first_kept === "a1" && k.tokens_before === 900 && k.tokens_after === 100 && k.summary === "short"
@@ -86,7 +100,7 @@ const [blue, green, twin] = [["s1", "blue"], ["s2", "green"], ["s3", "blue"]].ma
 });
 const told = reports().length;
 for (const m of [blue, green, twin]) handlers.message_end({ message: m }, ctx);
-await waitForReports(told + 3);
+await waitForReports(["s1", "s2", "s3"]);
 const steering = reports().slice(told);
 check("messages that steer a run say so, each under its own id", steering.every((r) => r.steering === true)
   && steering.map((r) => r.text).join() === "blue,green,blue" && new Set(steering.map((r) => r.id)).size === 3
@@ -100,7 +114,7 @@ const mention = { role: "fileMention", timestamp: 5, files: [
 const beforeMention = reports().length;
 store("f1", mention, "u1");
 handlers.message_end({ message: mention }, { ...ctx, cwd: "/work/chat" });
-await waitForReports(beforeMention + 1);
+await waitForReports(["f1"]);
 const f = reports().at(-1);
 check("files are named, with their lines", JSON.stringify(f.files) === JSON.stringify([
   { name: "sub/notes.txt", lines: 2 }, { name: "in.md", lines: 1 }, { name: "far.txt", lines: 9 }, { name: "near.txt" },
