@@ -225,14 +225,14 @@ def test_quiet_word_loudness_misses_is_kept_by_detector(server, monkeypatch):
     assert server.speech_audio(sound) is not None
 
 
-def test_noise_loudness_lets_through_is_not_emptied_when_detector_finds_nothing(server, monkeypatch):
+def test_noise_the_loudness_rule_hears_is_empty_when_the_detector_finds_no_speech(server, monkeypatch):
     sound = _noise(0.002)
     for start in range(4000, 44000, 8000):
         sound[start : start + 4000] += _noise(0.05, 0.25)
     assert not server.nobody_speaks(sound)
     monkeypatch.setattr(server, "_load_vad", lambda: _StandInVad(0.1))
-    assert server.speech_present(sound)
-    assert np.array_equal(server.speech_audio(sound), sound)
+    assert not server.speech_present(sound)
+    assert server.speech_audio(sound) is None
 
 
 def test_pure_silence_and_steady_fan_are_empty_with_detector(server, monkeypatch):
@@ -358,6 +358,14 @@ def test_broken_vad_file_falls_back_and_logs_once(server, monkeypatch, tmp_path,
         assert np.array_equal(server.speech_audio(sound), sound)
     notices = [r for r in caplog.records if "vad" in r.message.lower()]
     assert len(notices) == 1
+
+
+def test_a_detector_that_answers_no_number_counts_as_failed(server, monkeypatch):
+    sound = _noise(0.002)
+    for start in range(4000, 44000, 8000):
+        sound[start : start + 4000] += _noise(0.05, 0.25)
+    monkeypatch.setattr(server, "_load_vad", lambda: _StandInVad(float("nan")))
+    assert np.array_equal(server.speech_audio(sound), sound)  # not an empty text
 
 
 def test_vad_run_failure_falls_back_and_logs_once(server, monkeypatch, caplog):

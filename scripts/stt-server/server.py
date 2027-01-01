@@ -13,14 +13,13 @@ Engines (`STT_ENGINE`), one loaded at a time:
 * `parakeet`: Parakeet TDT 0.6B v3. Faster, but it only guesses the language
   among 25 and cannot be told: with an accent, German came out in Cyrillic.
 
-Before the transcription model is asked, the loudness pre-check and Silero VAD
-(ONNX via onnxruntime, MIT) both look at the recording. With a working
-detector, empty text only when both find no speech, so a quiet word the
-loudness rule misses is still transcribed. A stretch is left out only when
-both agree there is nothing: quiet at the start and end is left out (0.5 s
-around speech kept) and middle pauses longer than 3 s are shortened to 1 s,
-never cutting inside or right at speech; typing after a sentence therefore
-stays in. The model file is fetched once by setup.sh into ~/.mc/models.
+Before the transcription model is asked, Silero VAD (ONNX via onnxruntime, MIT)
+says whether anybody speaks: no speech, empty text. It hears a quiet word the
+loudness rule misses, and typing is not speech to it. A stretch is left out
+only when the detector and the loudness rule agree there is nothing: quiet at
+the start and end (0.5 s around speech kept), and middle pauses longer than 3 s
+are shortened to 1 s. It never cuts inside or right at speech; typing after a
+sentence therefore stays in. The model file is fetched once by setup.sh into ~/.mc/models.
 Without it, or when it cannot be loaded or run, nothing is cut, the loudness
 rule alone decides and the service logs that once; after five minutes the
 detector is tried again. /health reports detector on, off or missing.
@@ -199,7 +198,10 @@ def _vad_probabilities(samples, session):
             chunk = np.pad(chunk, (0, VAD_FRAME_SAMPLES - len(chunk)))
         inp = np.concatenate([context, chunk])[None, :]
         out, state = session.run(None, {"input": inp, "state": state, "sr": sr})
-        probs.append(float(out[0, 0]))
+        prob = float(out[0, 0])
+        if not 0.0 <= prob <= 1.0:  # also NaN: "no speech" would lose the words
+            raise ValueError("the detector answered no probability")
+        probs.append(prob)
         context = inp[0, -64:]
     return probs
 
@@ -318,26 +320,25 @@ def nobody_speaks(samples) -> bool:
 
 def speech_audio(samples, session=None):
     """Audio to transcribe, or ``None`` when nobody speaks. With a working
-    detector, empty only when both the detector and nobody_speaks find
-    nothing; quiet at the start and end is left out (0.5 s around speech
+    detector, the detector alone decides that: the loudness rule hears typing
+    and misses a soft word. Quiet at the start and end is left out (0.5 s around speech
     kept) and middle pauses longer than 3 s become 1 s only where both rules
     agree there is nothing. Without or on failure of the detector nothing is
     cut and the loudness rule alone decides."""
     flags = speech_flags(samples, session)
     if flags is None:
         return None if nobody_speaks(samples) else samples
-    if not any(flags) and nobody_speaks(samples):
+    if not any(flags):
         return None
     return trim_quiet(samples, flags)
 
 
 def speech_present(samples) -> bool:
-    """False only when the detector and the loudness rule both find nothing.
-    Without a detector, the loudness rule alone decides."""
+    """The detector decides; without one, the loudness rule."""
     flags = speech_flags(samples)
     if flags is None:
         return not nobody_speaks(samples)
-    return any(flags) or not nobody_speaks(samples)
+    return any(flags)
 
 
 def choose_language(probabilities: dict[str, float], languages: list[str]) -> str | None:

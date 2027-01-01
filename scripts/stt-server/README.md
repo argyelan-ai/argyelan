@@ -13,10 +13,11 @@ chain. By default that chain uses the OpenAI cloud; with this server it runs
   guesses among 25 languages and cannot be told: with an accent, German came
   out in Cyrillic letters.
 - **Voice detection**: [Silero VAD](https://github.com/snakers4/silero-vad)
-  (MIT) runs as ONNX through `onnxruntime`. With it present, empty text only
-  when both the detector and the loudness rule find no speech, so a quiet
-  one-word sentence the loudness rule misses is still transcribed. A stretch
-  is left out only when both agree there is nothing: quiet at the start and
+  (MIT) runs as ONNX through `onnxruntime`. With it present, it
+  alone decides whether anybody speaks: typing, a door or a fan give empty
+  text, and a quiet one-word sentence the loudness rule misses is still
+  transcribed. A stretch is left out only when the detector and the loudness
+  rule agree there is nothing: quiet at the start and
   end is left out, keeping 0.5 s around the speech, and pauses longer than
   3 s in the middle are shortened to 1 s; it never cuts inside or right at
   speech. Typing after a sentence therefore stays in (the loudness rule sees

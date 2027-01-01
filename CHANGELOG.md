@@ -14,10 +14,10 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   steady fan and a single click still answer empty.
 - Local speech service (`scripts/stt-server`): a Silero VAD ONNX model (MIT,
   pinned revision and SHA-256, fetched once by `setup.sh` into `~/.mc/models/`)
-  works beside the loudness rule. With the detector present, empty text only
-  when both find no speech, so a quiet one-word sentence the loudness rule
-  misses is still transcribed. A stretch is left out only when both agree
-  there is nothing: quiet at the start and end is left out, keeping 0.5 s
+  works beside the loudness rule. With the detector present, it alone decides
+  whether anybody speaks: Whisper no longer invents a phrase for typing or a
+  door, and a quiet one-word sentence the loudness rule misses is still
+  transcribed. A stretch is left out only when both agree there is nothing: quiet at the start and end is left out, keeping 0.5 s
   around speech, and pauses longer than 3 s in the middle are shortened to
   1 s; it never cuts inside or right at speech. Typing after a sentence stays
   in because the loudness rule sees it. A single-frame knock does not count as
