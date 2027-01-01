@@ -310,7 +310,7 @@ def test_main_without_network_warns_and_uses_fallback(tmp_path, capsys):
     for family in fetch_fonts.REQUIRED_FAMILIES:
         assert family in err
     assert len(err.splitlines()) == len(fetch_fonts.REQUIRED_FAMILIES)
-    assert "look different" in err
+    assert "looks different" in err
 
 
 def test_main_not_found_warns_and_keeps_the_other_fonts(tmp_path, capsys):
@@ -330,7 +330,7 @@ def test_main_not_found_warns_and_keeps_the_other_fonts(tmp_path, capsys):
     err = capsys.readouterr().err
     assert len(err.splitlines()) == 1
     assert "General Sans" in err and "404" in err
-    assert "look different" in err
+    assert "looks different" in err
 
 
 def test_main_timeout_warns_and_keeps_the_other_fonts(tmp_path, capsys):
@@ -352,7 +352,7 @@ def test_main_timeout_warns_and_keeps_the_other_fonts(tmp_path, capsys):
     err = capsys.readouterr().err
     assert len(err.splitlines()) == 1
     assert "General Sans" in err and "timed out" in err
-    assert "look different" in err
+    assert "looks different" in err
 
 
 def test_main_html_page_instead_of_a_font_warns_and_skips_that_family(tmp_path, capsys):
@@ -373,7 +373,7 @@ def test_main_html_page_instead_of_a_font_warns_and_skips_that_family(tmp_path, 
     err = capsys.readouterr().err
     assert len(err.splitlines()) == 1
     assert "General Sans" in err and "HTML page" in err
-    assert "look different" in err
+    assert "looks different" in err
 
 
 def test_main_html_page_instead_of_css_warns_and_keeps_the_other_fonts(tmp_path, capsys):

@@ -108,9 +108,8 @@ RUN python3 /app/check_browser.py
 # stop a normal installation: each family is attempted separately, a missing
 # family is reported in one line (which font, why, and what looks different),
 # and the remaining families are still embedded. A remote url() is never
-# written. Where the exact brand fonts are required (the release build of
-# official branded bench videos), set --build-arg BENCH_FONTS_STRICT=1;
-# normal installs leave it 0. The grep is an independent second guard on the
+# written. BENCH_FONTS_STRICT=1 (.env, off by default) stops the build for
+# a missing font instead. The grep is an independent second guard on the
 # output.
 ARG BENCH_FONTS_STRICT=0
 RUN BENCH_FONTS_STRICT=$BENCH_FONTS_STRICT python3 /app/templates/bench/fetch_fonts.py \

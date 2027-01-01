@@ -6,12 +6,6 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
-- Fix: the `mc-playwright` image build no longer fails when a brand font cannot
-  be fetched from Fontshare or Google Fonts. It warns in one line which family
-  is missing and what looks different, embeds the remaining families, and
-  never writes a CDN reference; every download is bounded in time and size.
-  `BENCH_FONTS_STRICT=1` keeps the build strict for the release build of
-  official branded bench videos (default 0).
 - Fix: the local speech-to-text server (`scripts/stt-server`) treated a short
   sentence in a long silence as silence, so 2.4 s of speech in 45 s or 2 s in
   10 minutes came back as empty text (loudness was read at the 95th percentile
@@ -103,6 +97,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   SHA-256 of GitHub is accepted. All messages of the update are English.
 - Handbook: how to run behind an HTTPS door such as `tailscale serve`, so the
   sign-in cookie is `Secure` and the microphone works.
+- Fix: the `mc-playwright` image build no longer fails when a font for the bench
+  videos cannot be fetched, as happened when its source did not answer. It says
+  in one line which font is missing and what looks different, and embeds the
+  others. Every download is bounded in time and size. `BENCH_FONTS_STRICT=1`
+  stops the build instead; `BENCH_FONTS_OPTIONAL` is gone and has no effect.
 - New sign-in page: the name, two fields, one button. A refused sign-in now
   shows a clear sentence in the language of the page instead of the raw server
   answer.

@@ -881,8 +881,7 @@ services:
         # The image build embeds the bench-video brand fonts. A font that
         # cannot be fetched does not stop a normal install: it warns which
         # font is missing and what looks different, and embeds the rest.
-        # Only the release build of official branded bench videos sets
-        # BENCH_FONTS_STRICT=1 (missing brand fonts then fail the build).
+        # BENCH_FONTS_STRICT=1 in .env: a missing font stops the build.
         BENCH_FONTS_STRICT: ${BENCH_FONTS_STRICT:-0}
     # Optional: only with COMPOSE_PROFILES=browser (visual verify for agents).
     profiles: ["browser"]

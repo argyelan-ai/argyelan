@@ -24,10 +24,9 @@ Failure policy (changed 2027-01-01): a font that cannot be fetched never
 stops the build of a normal installation. Each family is attempted on its
 own; a missing family is reported in one line (which family, why, and what
 looks different then) and the remaining families are still embedded. A
-remote reference is never written. Where the exact brand fonts are required
-(the release build of official branded bench videos), set
-`BENCH_FONTS_STRICT=1` (Dockerfile build-arg, default 0): any missing family
-or download failure then fails the build. Normal installs never set it.
+remote reference is never written. `BENCH_FONTS_STRICT=1` (.env, off by
+default; nothing in this repository sets it) is for whoever needs exactly
+these fonts: any missing family then fails the build.
 """
 from __future__ import annotations
 
@@ -80,7 +79,7 @@ REQUIRED_FAMILIES = tuple(family for family, _url in FONT_SOURCES)
 # What a missing family changes on the rendered cards.
 MISSING_IMPACT = {
     "Clash Display": "headlines fall back to sans-serif (DejaVu Sans) and look different",
-    "General Sans": "body text falls back to sans-serif (DejaVu Sans) and look different",
+    "General Sans": "body text falls back to sans-serif (DejaVu Sans) and looks different",
     "JetBrains Mono": "code and labels fall back to monospace and look different",
 }
 

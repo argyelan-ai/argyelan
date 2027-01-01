@@ -62,6 +62,5 @@ and optional profiles — runs on a Mac mini M4 while staying under a
   if you use them. Building the browser sidecar (`mc-playwright`) downloads
   the bench-video fonts from Fontshare and Google Fonts into the image. A font
   that cannot be fetched does not stop the build: it warns which font is
-  missing and what looks different, and embeds the rest. Normal installs keep
-  `BENCH_FONTS_STRICT=0`; only the release build of official branded bench
-  videos sets `BENCH_FONTS_STRICT=1` (strict: missing brand fonts fail).
+  missing and what looks different, and embeds the rest. With
+  `BENCH_FONTS_STRICT=1` in `.env` a missing font stops the build instead.
