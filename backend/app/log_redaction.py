@@ -180,6 +180,18 @@ def _redact_arg(value):
     return cleaned if cleaned != text else value
 
 
+def _redact_traceback(record: logging.LogRecord) -> None:
+    """An exception names addresses and values too. Every formatter takes the
+    text kept in ``exc_text`` when there is one."""
+    if record.exc_info and not record.exc_text:
+        text = logging.Formatter().formatException(record.exc_info)
+    else:
+        text = record.exc_text or ""
+    cleaned = redact_secrets(text)
+    if cleaned != text:
+        record.exc_text = cleaned
+
+
 class SecretRedactingFilter(logging.Filter):
     """Logging filter that removes secrets from the message.
 
@@ -189,11 +201,13 @@ class SecretRedactingFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003
         try:
+            _redact_traceback(record)
             original = record.getMessage()
         except Exception:  # noqa: BLE001 — never let broken %-args cause a crash
             return True
 
-        if redact_secrets(original) == original:
+        redacted = redact_secrets(original)
+        if redacted == original:
             return True  # nothing to do — most common case, no touching
 
         # Redact in place: msg AND every arg individually. The %-structure
@@ -208,6 +222,19 @@ class SecretRedactingFilter(logging.Filter):
             record.args = {k: _redact_arg(v) for k, v in record.args.items()}
         elif isinstance(record.args, tuple):
             record.args = tuple(_redact_arg(a) for a in record.args)
+
+        # Cleaned apart, template and arguments may no longer fit: in
+        # "key=%s" the placeholder itself is the value and goes, and the line
+        # was lost (live, 01.01.2027). Or the secret shows only when both are
+        # together. Then the finished text counts. Not for the access log,
+        # whose formatter needs its five fields.
+        if record.name != "uvicorn.access":
+            try:
+                fits = record.getMessage() == redacted
+            except Exception:  # noqa: BLE001
+                fits = False
+            if not fits:
+                record.msg, record.args = redacted, None
         return True
 
 
