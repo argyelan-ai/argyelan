@@ -151,13 +151,17 @@ setting.
     answer sent bounded with the request decides, else the interface language,
     as before. The local provider sends the language in the optional
     `language` field (`"de"` or `"en"`) of the request body; the URL and the
-    existing `input`/`response_format` fields stay unchanged, and servers that
-    do not know the field ignore it, so an old local server without the English
-    voice and a foreign OpenAI-compatible server keep working.
-    `scripts/tts-server` loads a
-    second Piper voice (`en_US-lessac-medium`) next to the German one and picks
-    by that field; `setup.sh` and its README fetch both with the same pinned
-    voice names. Local dictation waits 120 s (was 60 s) and the browser 130 s
+    existing `input`/`response_format` fields stay unchanged. A server that
+    refuses the unknown field with 400/422 is asked once more without it, and
+    that address is remembered for the rest of the process, so a strict
+    OpenAI-compatible server keeps working and later answers cost one request;
+    a truly refused text still fails after at most that one retry. An old local
+    server without the English voice keeps working.
+    `scripts/tts-server` loads a second Piper voice
+    (`en_US-ljspeech-medium`, public-domain LJSpeech data) next to the German
+    one and picks by that field; `setup.sh` and its README fetch both pinned to
+    revision `8d2c956a41f53fda9e69322732b123196795ab29` of
+    `rhasspy/piper-voices`. Local dictation waits 120 s (was 60 s) and the browser 130 s
     (was 90 s). No Caddy or route limit cuts in earlier; Next.js' rewrite
     proxy default of 30 s was raised to 300 s in `next.config.ts`. A timed-out
     recording stays on the device as before.

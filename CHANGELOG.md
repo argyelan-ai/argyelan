@@ -24,10 +24,14 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   quotes, links and slash words ignored); on a tie the newest decided earlier
   answer of the chat (sent bounded with the request) decides, then the
   interface language as before. The local TTS server gains the English voice
-  `en_US-lessac-medium`; `scripts/tts-server/setup.sh` and its README install
-  both pinned voices. The language travels in the optional `language` field
-  (`"de"`/`"en"`) of the request; the URL and existing fields stay unchanged
-  and servers that do not know the field ignore it.
+  `en_US-ljspeech-medium` (public-domain LJSpeech data); `scripts/tts-server/setup.sh`
+  and its README install both voices pinned to revision
+  `8d2c956a41f53fda9e69322732b123196795ab29` of `rhasspy/piper-voices`. The
+  language travels in the optional `language` field (`"de"`/`"en"`) of the
+  request; the URL and existing fields stay unchanged. A server that rejects
+  the unknown field with 400 or 422 is asked once more without it and then
+  remembered per address for the process; a truly refused text still fails
+  after at most that one retry.
 - Dictation waits longer before giving up: the local provider 120 s instead of
   60 s, the browser 130 s instead of 90 s, and Next.js' rewrite proxy default
   of 30 s is raised to 300 s. A timed-out recording stays.

@@ -38,7 +38,11 @@ def _settings():
     )
     settings.tts_base_url = "http://tts.local.test:8587/v1"
     settings.speech_provider = "local"
+    if hasattr(local_mod, "_NO_LANGUAGE"):
+        local_mod._NO_LANGUAGE.clear()
     yield
+    if hasattr(local_mod, "_NO_LANGUAGE"):
+        local_mod._NO_LANGUAGE.clear()
     (
         settings.tts_base_url, settings.openai_api_key, settings.speech_provider,
         settings.speech_max_chars, settings.speech_max_input_chars,
@@ -363,6 +367,100 @@ async def test_service_off_contacts_no_other_address(auth_client, monkeypatch):
     assert seen, "the spy saw nothing: the test proves nothing"
     assert all(u.startswith(f"http://127.0.0.1:{port}/") for u in seen), seen
 
+
+
+
+class _ByLanguageServer:
+    """A strict server: it refuses a body that carries the unknown language field."""
+
+    def __init__(self, status: int):
+        self.status = status
+        self.bodies: list[dict] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        if "language" in body:
+            return httpx.Response(self.status, json={"error": "unknown field language"})
+        return httpx.Response(200, content=WAV)
+
+
+@pytest.mark.parametrize("status", [400, 422])
+async def test_a_strict_server_is_asked_once_without_language_and_then_remembered(auth_client, monkeypatch, status):
+    strict = _ByLanguageServer(status)
+    monkeypatch.setattr(local_mod, "_transport", lambda: httpx.MockTransport(strict))
+    r = await _post(auth_client, "The build passed with 214 tests.", language="de")  # lang-de-ok
+    assert r.status_code == 200 and r.content == WAV
+    assert [("language" in body) for body in strict.bodies] == [True, False]
+    assert strict.bodies[0]["language"] == "en"
+    r2 = await _post(auth_client, "Where are the files now?", language="de")  # lang-de-ok
+    assert r2.status_code == 200
+    assert len(strict.bodies) == 3
+    assert "language" not in strict.bodies[2]
+
+
+async def test_a_tolerant_server_keeps_receiving_language(auth_client, monkeypatch):
+    bodies: list[dict] = []
+
+    def tolerant(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=WAV)
+
+    monkeypatch.setattr(local_mod, "_transport", lambda: httpx.MockTransport(tolerant))
+    for text in ("The build passed with 214 tests.", "Where are the files now?"):
+        r = await _post(auth_client, text, language="de")  # lang-de-ok
+        assert r.status_code == 200
+    assert len(bodies) == 2
+    assert [body["language"] for body in bodies] == ["en", "en"]
+
+
+async def test_a_refused_text_fails_after_one_extra_request_and_does_not_mark_the_server(auth_client, monkeypatch):
+    bodies: list[dict] = []
+    refused = "This text is not accepted."
+
+    def picky(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if body["input"] == refused:
+            return httpx.Response(400, json={"error": "bad text"})
+        return httpx.Response(200, content=WAV)
+
+    monkeypatch.setattr(local_mod, "_transport", lambda: httpx.MockTransport(picky))
+    r = await _post(auth_client, refused, language="de")  # lang-de-ok
+    assert (r.status_code, r.json()["detail"]["reason"]) == (502, "speech_failed")
+    assert len(bodies) == 2
+    assert "language" in bodies[0] and "language" not in bodies[1]
+    r2 = await _post(auth_client, "The build passed with 214 tests.", language="de")  # lang-de-ok
+    assert r2.status_code == 200
+    assert len(bodies) == 3
+    assert bodies[2]["language"] == "en"
+
+
+async def test_a_marked_address_does_not_hide_the_field_from_another_address(auth_client, monkeypatch):
+    seen: dict[str, list[dict]] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        seen.setdefault(request.url.host, []).append(body)
+        if request.url.host == "strict.local.test" and "language" in body:
+            return httpx.Response(400, json={"error": "unknown field language"})
+        return httpx.Response(200, content=WAV)
+
+    monkeypatch.setattr(local_mod, "_transport", lambda: httpx.MockTransport(handler))
+    settings.tts_base_url = "http://strict.local.test/v1"
+    r1 = await _post(auth_client, "The build passed with 214 tests.", language="de")  # lang-de-ok
+    assert r1.status_code == 200
+    assert len(seen["strict.local.test"]) == 2
+    settings.tts_base_url = "http://tolerant.local.test/v1"
+    r2 = await _post(auth_client, "The build passed with 214 tests.", language="de")  # lang-de-ok
+    assert r2.status_code == 200
+    assert len(seen["tolerant.local.test"]) == 1
+    assert seen["tolerant.local.test"][0]["language"] == "en"
+    settings.tts_base_url = "http://strict.local.test/v1"
+    r3 = await _post(auth_client, "Where are the files now?", language="de")  # lang-de-ok
+    assert r3.status_code == 200
+    assert len(seen["strict.local.test"]) == 3
+    assert "language" not in seen["strict.local.test"][2]
 
 def test_the_registry_knows_only_what_is_registered():
     assert speech.registered() == ["local"]

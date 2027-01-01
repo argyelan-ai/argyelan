@@ -41,7 +41,7 @@ VOICE_PATH = Path(
     os.environ.get("TTS_VOICE_PATH", str(Path.home() / ".mc" / "voices" / "de_DE-thorsten-medium.onnx"))
 )
 VOICE_PATH_EN = Path(
-    os.environ.get("TTS_VOICE_PATH_EN", str(Path.home() / ".mc" / "voices" / "en_US-lessac-medium.onnx"))
+    os.environ.get("TTS_VOICE_PATH_EN", str(Path.home() / ".mc" / "voices" / "en_US-ljspeech-medium.onnx"))
 )
 # Longest text accepted, in characters. The backend limits as well; this is
 # the service's own bound so it holds for every caller.

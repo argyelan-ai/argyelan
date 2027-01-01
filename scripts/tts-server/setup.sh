@@ -13,10 +13,11 @@ PLIST_SRC="$DIR/com.mc.tts.plist"
 PLIST_DST="$HOME/Library/LaunchAgents/com.mc.tts.plist"
 LOG_DIR="$HOME/.mc/logs"
 VOICE_DIR="$HOME/.mc/voices"
+VOICE_REVISION="8d2c956a41f53fda9e69322732b123196795ab29"
 VOICE="de_DE-thorsten-medium"
-BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/de/de_DE/thorsten/medium"
-ENGLISH_VOICE="en_US-lessac-medium"
-ENGLISH_BASE="https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_US/lessac/medium"
+BASE="https://huggingface.co/rhasspy/piper-voices/resolve/$VOICE_REVISION/de/de_DE/thorsten/medium"
+ENGLISH_VOICE="en_US-ljspeech-medium"
+ENGLISH_BASE="https://huggingface.co/rhasspy/piper-voices/resolve/$VOICE_REVISION/en/en_US/ljspeech/medium"
 
 PY=python3.12
 command -v $PY >/dev/null || PY=python3

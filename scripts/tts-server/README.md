@@ -5,12 +5,14 @@ The chat can read an answer aloud. With this server the voice is made
 
 - **Engine**: [Piper](https://github.com/OHF-Voice/piper1-gpl), a small neural
   voice on the CPU. Default voices: `de_DE-thorsten-medium` for German and
-  `en_US-lessac-medium` for English (about 63 MB each, the voice data is CC0).
-  The voice is chosen by the optional `language` field of the request
-  (`"de"` or `"en"`); an old client that sends none gets German. A server
-  without the English file keeps the German voice for everything, as before.
-  The first sound comes after about 0.05 s; 24 s of speech takes about 0.6 s to
-  make.
+  `en_US-ljspeech-medium` for English (public-domain LJSpeech data; about 63 MB
+  each). Both are pinned to revision
+  `8d2c956a41f53fda9e69322732b123196795ab29` of `rhasspy/piper-voices` by
+  `setup.sh`. The voice is chosen by the optional `language` field of the
+  request (`"de"` or `"en"`); an old client that sends none gets German. A
+  server without the English file keeps the German voice for everything, as
+  before. The first sound comes after about 0.05 s; 24 s of speech takes about
+  0.6 s to make.
 - **Licence note**: the Piper engine is GPL-3.0. It runs here as **its own
   process** and is not part of MC. Do not copy it into the MC code.
 - **Protocol**: `POST /v1/audio/speech` (`{"input": "..."}`, answers `audio/wav`)

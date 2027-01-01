@@ -21,7 +21,7 @@ def _server():
 
 def _voices(monkeypatch, tmp_path, server):
     de = tmp_path / "de_DE-thorsten-medium.onnx"
-    en = tmp_path / "en_US-lessac-medium.onnx"
+    en = tmp_path / "en_US-ljspeech-medium.onnx"
     de.write_bytes(b"x")
     en.write_bytes(b"x")
     monkeypatch.setattr(server, "VOICE_PATH", de)
@@ -78,3 +78,7 @@ def test_with_both_voices_english_is_chosen(monkeypatch, tmp_path):
     assert server._voice_path("de") == de
     assert server._voice_path("en") == en
     assert server._voice_path("en-US") == en
+
+def test_the_default_english_voice_is_ljspeech():
+    server = _server()
+    assert server.VOICE_PATH_EN.name == "en_US-ljspeech-medium.onnx"
