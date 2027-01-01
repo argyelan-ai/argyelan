@@ -6,6 +6,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Chat devices (behind `CHAT_DEVICES`, still off): a chat's state document now
+  carries `devices` while it has an open ask, an open window or a command end
+  that is not confirmed, and the chat list counts an open ask as waiting. A
+  whole `mc device run <slug> …` or `mc device list` tool step names its
+  device for display.
 - Fix: the local speech-to-text server (`scripts/stt-server`) treated a short
   sentence in a long silence as silence, so 2.4 s of speech in 45 s or 2 s in
   10 minutes came back as empty text (loudness was read at the 95th percentile

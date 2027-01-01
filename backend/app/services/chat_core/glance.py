@@ -17,6 +17,7 @@ import asyncio
 import logging
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import func, or_
@@ -25,7 +26,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.config import settings
 from app.models.chat_record import Chat, ChatEvent
-from app.services import chat_journals, chat_record
+from app.services import chat_journals, chat_devices_state, chat_record
 from app.services.chat_core import live, state, values
 
 logger = logging.getLogger(__name__)
@@ -127,9 +128,25 @@ async def _compacting(session: AsyncSession, asked: list[tuple[uuid.UUID, str, s
     return {c for c, t in open_ if (c, t) not in done}
 
 
-def _since(doc: dict[str, Any]) -> str | None:
+def _since(doc: dict[str, Any], ask_at: Any = None) -> str | None:
     times = [r.get("at") for r in doc.get("requests") or [] if isinstance(r, dict) and r.get("at")]
-    return min(times) if times else None
+    if ask_at is not None:
+        times.append(ask_at if isinstance(ask_at, str) else _ask_iso(ask_at))
+    if not times:
+        return None
+    from app.services.chat_core.journal import parse_ts
+
+    def at_of(value: Any) -> datetime:
+        parsed = parse_ts(value) if isinstance(value, str) else None
+        return parsed or datetime.min.replace(tzinfo=timezone.utc)
+
+    return min(times, key=at_of)
+
+
+def _ask_iso(at: Any) -> str:
+    from app.utils import ensure_aware
+
+    return ensure_aware(at).astimezone(timezone.utc).isoformat()
 
 
 async def overview(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
@@ -141,16 +158,21 @@ async def overview(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
     # wait (``state.document``): the database leaves it out, so the state of
     # up to MAX_CHATS quiet chats is not loaded every couple of seconds. The
     # two lists are compared as text ("[]"), which both databases give for
-    # an element of a JSON column.
+    # an element of a JSON column. An open ask of a device is waiting too,
+    # also without a turn: one query for all chats tells which ones.
     quiet = "[]"
+    open_asks = await chat_devices_state.open_asks(session) if settings.chat_devices else {}
+    active = [
+        func.coalesce(Chat.state["turns"].as_string(), quiet) != quiet,
+        func.coalesce(Chat.state["helpers"].as_string(), quiet) != quiet,
+    ]
+    if open_asks:
+        active.append(Chat.id.in_(open_asks))
     q = (
         select(Chat.id, Chat.legacy_agent_id, Chat.agent_default, Chat.state, Chat.place_id)
         .where(Chat.archived_at.is_(None))
-        .where(Chat.state.is_not(None))
-        .where(or_(
-            func.coalesce(Chat.state["turns"].as_string(), quiet) != quiet,
-            func.coalesce(Chat.state["helpers"].as_string(), quiet) != quiet,
-        ))
+        .where(or_(Chat.state.is_not(None), Chat.id.in_(open_asks)) if open_asks else Chat.state.is_not(None))
+        .where(or_(*active))
         .order_by(Chat.last_activity_at.desc().nulls_last(), Chat.created_at.desc())
         .limit(MAX_CHATS)
     )
@@ -164,23 +186,29 @@ async def overview(session: AsyncSession, user: Any) -> list[dict[str, Any]]:
     places: dict[uuid.UUID, uuid.UUID | None] = {}
     for chat_id, agent_id, main, held, place_id in (await session.exec(q)).all():
         places[chat_id] = place_id
-        if not isinstance(held, dict):
+        ask_at = open_asks.get(chat_id)
+        if isinstance(held, dict):
+            try:
+                doc = state.document(held, rev=0, now=now, harness=None, requested_model=None, complete=True)
+            except Exception:  # noqa: BLE001 — one odd state hides no other chat
+                logger.warning("chat %s: its state could not be read for the list", chat_id, exc_info=True)
+                continue
+            if doc is None:
+                doc = state.unknown_document([], now=now, harness=None, requested_model=None, complete=True)
+        elif ask_at is not None:
+            doc = state.unknown_document([], now=now, harness=None, requested_model=None, complete=True)
+        else:
             continue
-        try:
-            doc = state.document(held, rev=0, now=now, harness=None, requested_model=None, complete=True)
-        except Exception:  # noqa: BLE001 — one odd state hides no other chat
-            logger.warning("chat %s: its state could not be read for the list", chat_id, exc_info=True)
-            continue
-        waiting = doc["turn"]["status"] == "waiting"
+        waiting = doc["turn"]["status"] == "waiting" or ask_at is not None
         if doc["working"] != "yes" and not waiting:
             continue
         row = {"chatId": str(chat_id), "agentId": str(agent_id) if agent_id else None, "main": bool(main),
                "working": doc["working"] == "yes", "waiting": waiting, "step": None,
                # Since when it waits: the oldest open question's time (None = it works).
-               "waitingSince": _since(doc) if waiting else None}
+               "waitingSince": _since(doc, _ask_iso(ask_at) if ask_at is not None else None) if waiting else None}
         listed.append(row)
         turns = {t["id"] for t in doc["turn"]["turns"]}
-        native = held.get("session")
+        native = held.get("session") if isinstance(held, dict) else None
         if not waiting:
             begun += [(chat_id, t["id"], t["messageId"]) for t in doc["turn"]["turns"] if t["messageId"]]
         # "Waiting for you" says no step, so the file is not even opened.

@@ -228,6 +228,13 @@ async def state_of(session: AsyncSession, chat: Chat, user: Any = None) -> dict[
         doc["place"] = await place_view(session, chat)
         if (project := await project_view(session, chat)) is not None:  # only a chat that has one (ADR-124)
             doc["project"] = project
+    from app.config import settings
+
+    if settings.chat_devices:  # off: no query and no field (ADR-129)
+        from app.services import chat_devices_state
+
+        if devices := await chat_devices_state.devices_of(session, chat.id):
+            doc["devices"] = devices
     return doc
 
 

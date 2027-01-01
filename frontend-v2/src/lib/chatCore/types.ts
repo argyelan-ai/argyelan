@@ -94,6 +94,9 @@ export interface ToolEvent extends Base {
   helpers?: Helper[] | null;
   /** Its command works on beside the turn. */
   background?: boolean;
+  /** The device of a whole `mc device run <slug> …` command (`""` for
+   *  `mc device list`); for display only. */
+  device?: string | null;
   /** Only in the live stream: it does not run yet, the model is still writing
    *  what it is to do. So many characters are there. */
   writing?: number;
@@ -232,6 +235,27 @@ export interface ChatPlace {
   installing: { since: string } | null;
 }
 
+/** A device of a chat's state document (ADR-129, docs/specs/chat-devices.md). */
+export interface ChatDeviceAsk {
+  visit: string;
+  wants: "access" | "more";
+  why: string | null;
+  command: string | null;
+  at: string | null;
+}
+
+export interface ChatDevice {
+  id: string;
+  /** The host's slug. */
+  name: string;
+  visit: string;
+  from: string | null;
+  until: string | null;
+  /** `running` or `unsure`: an end that is not confirmed; `null`: none. */
+  ending: "running" | "unsure" | null;
+  ask: ChatDeviceAsk | null;
+}
+
 /** The GitHub project a chat works on, in a copy of its own (ADR-124). */
 export interface ChatProject {
   name: string;
@@ -301,6 +325,9 @@ export interface ChatStateDoc {
   /** The part of the server this chat belongs to is switched off: nothing can
    *  be sent, for nobody. Stop and taking back work. */
   paused?: boolean;
+  /** Only while the devices switch is on and the chat has an open ask, an
+   *  open window or an end that is not confirmed. */
+  devices?: ChatDevice[];
   /** Only in a chat with a computer of its own (ADR-121). */
   place?: ChatPlace | null;
   /** Only in a chat that works on a GitHub project. */
