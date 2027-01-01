@@ -17,12 +17,16 @@
 // Kill switch: OMP_GUARD_HOOK=0 at launch. Guards folder: OMP_GUARDS_DIR
 // (default /opt/omp-bridge/guards, copied in at image build).
 //
+// It also looks at the cgroup's `oom_kill` counter before and after a bash
+// call: when the kernel ended the command for lack of memory, the result gets
+// one sentence telling the agent to run fewer tests at once.
+//
 // ROBUSTNESS (non-negotiable): omp turns a THROWING tool_call hook into "blocked"
 // for every tool call. Every handler is wrapped; any error, timeout or missing
 // script fails OPEN (returns nothing) — a guard bug must never stop the agent.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -73,6 +77,23 @@ function commandOf(ev) {
   return typeof c === "string" && c.trim() ? c : null;
 }
 
+// A command the kernel ended for lack of memory: the cgroup's own counter
+// before and after the bash call. The path is replaceable for tests.
+const OOM_NOTE = "The kernel ended a command because the chat's computer ran out of memory — run fewer tests at once.";
+const oomBefore = new Map();
+
+function readOomKills() {
+  try {
+    const path = process.env.MC_MEMORY_EVENTS || "/sys/fs/cgroup/memory.events";
+    for (const line of readFileSync(path, "utf-8").split("\n")) {
+      if (!line.startsWith("oom_kill ")) continue;
+      const n = Number.parseInt(line.slice(9).trim(), 10);
+      return Number.isFinite(n) ? n : null;
+    }
+  } catch (_e) { /* no cgroup file: no note */ }
+  return null;
+}
+
 function cwdOf(ev, ctx, api) {
   const c = (ev && ev.input && ev.input.cwd) || (ctx && ctx.cwd) || (api && api.cwd);
   return typeof c === "string" && c ? c : process.cwd();
@@ -85,8 +106,17 @@ export default function guardHook(api) {
         if (!ev || ev.toolName !== "bash") return undefined;
         const command = commandOf(ev);
         if (!command) return undefined;
+        const before = readOomKills();
+        if (before !== null && ev.toolCallId !== undefined) {
+          if (oomBefore.size >= 512) oomBefore.clear();
+          oomBefore.set(ev.toolCallId, before);
+        }
         const reason = runGuard("bash-hook.sh", "PreToolUse", command, cwdOf(ev, ctx, api), TIMEOUT_PRE_MS);
-        return reason ? { block: true, reason } : undefined;
+        if (reason) {
+          oomBefore.delete(ev.toolCallId);
+          return { block: true, reason };
+        }
+        return undefined;
       } catch (_e) {
         return undefined;
       }
@@ -94,16 +124,22 @@ export default function guardHook(api) {
     api.on("tool_result", (ev, ctx) => {
       try {
         if (!ev || ev.toolName !== "bash") return undefined;
+        const additions = [];
+        const before = ev.toolCallId !== undefined ? oomBefore.get(ev.toolCallId) : undefined;
+        if (ev.toolCallId !== undefined) oomBefore.delete(ev.toolCallId);
+        const after = readOomKills();
+        if (before !== undefined && after !== null && after > before) additions.push(OOM_NOTE);
         const command = commandOf(ev);
         if (!command) {
           logShapeDrift(ev, "no command in a bash tool_result (input.command missing: omp event shape changed?)");
-          return undefined;
+        } else if (/\bpush\b/.test(command)) {
+          const reason = runGuard("post-push-hook.sh", "PostToolUse", command, cwdOf(ev, ctx, api), TIMEOUT_POST_MS);
+          if (reason) additions.push(reason);
         }
-        if (!/\bpush\b/.test(command)) return undefined;
-        const reason = runGuard("post-push-hook.sh", "PostToolUse", command, cwdOf(ev, ctx, api), TIMEOUT_POST_MS);
-        if (!reason) return undefined;
+        if (additions.length === 0) return undefined;
         const content = Array.isArray(ev.content) ? ev.content : [];
-        return { content: [...content, { type: "text", text: reason }] };
+        // isError is not named: omp keeps the command's own.
+        return { content: [...content, ...additions.map((text) => ({ type: "text", text }))] };
       } catch (_e) {
         return undefined;
       }

@@ -83,6 +83,231 @@ import sink_migration  # noqa: E402
 
 logger = logging.getLogger("acp_chat")
 
+#: The cgroup's memory event counters. Tests replace this path; the place's
+#: own cgroup root exposes it at this path (ADR-121).
+MEMORY_EVENTS = "/sys/fs/cgroup/memory.events"
+
+#: One plain sentence when the kernel ended the agent because the computer ran
+#: out of memory. The UI translates it (process_exit_oomBody); this is the
+#: fallback carried in the transcript line.
+_OOM_TEXT = "This chat's memory was full. Run fewer tests at once."
+
+
+def memory_oom_kills(path: Optional[str] = None) -> Optional[int]:
+    """The `oom_kill` counter of the cgroup, or None when it cannot be read."""
+    target = path or os.environ.get("MC_MEMORY_EVENTS") or MEMORY_EVENTS
+    try:
+        with open(target, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                key, _, value = line.partition(" ")
+                if key == "oom_kill":
+                    return int(value.strip())
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+#: The chat daemon raises the score of every descendant of every agent child it
+#: holds, so a full computer ends a command before omp or the daemon.
+#: A command that fills the whole computer within one round (0.2 s) can still
+#: hit the agent before the next round raises it.
+OOM_SCORE_ADJ = 1000
+OOM_SCORE_ROUND_S = 0.2
+PROC_ROOT = "/proc"
+
+
+def _proc_table(proc_root: Optional[str] = None) -> dict[int, tuple[int, str]]:
+    """One read of the proc directory: pid -> (ppid, starttime).
+
+    The comm in /proc/<pid>/stat is between parentheses and may hold spaces
+    and parentheses; rpartition(')') splits after the last one.
+    """
+    root = PROC_ROOT if proc_root is None else proc_root
+    table: dict[int, tuple[int, str]] = {}
+    if not os.path.isdir(root):
+        return table
+    try:
+        entries = os.scandir(root)
+    except (FileNotFoundError, NotADirectoryError):
+        return table
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                with open(os.path.join(root, entry.name, "stat"),
+                          encoding="utf-8", errors="replace") as fh:
+                    tail = fh.read().rpartition(")")[2].split()
+                if len(tail) < 20 or tail[0] in ("Z", "X"):
+                    continue
+                table[int(entry.name)] = (int(tail[1]), tail[19])
+            except (OSError, ValueError):
+                continue
+    return table
+
+
+def _raise_oom_score(pid: int, proc_root: Optional[str] = None) -> bool:
+    """Write 1000 to one process's score if its current value is lower."""
+    root = PROC_ROOT if proc_root is None else proc_root
+    path = os.path.join(root, str(pid), "oom_score_adj")
+    try:
+        with open(path, encoding="ascii", errors="replace") as fh:
+            value = int(fh.read().strip())
+    except (OSError, ValueError):
+        return False  # gone meanwhile, or no score to read
+    if value >= OOM_SCORE_ADJ:
+        return False
+    try:
+        with open(path, "w", encoding="ascii") as fh:
+            fh.write(str(OOM_SCORE_ADJ))
+    except OSError:
+        return False  # gone meanwhile: normal
+    return True
+
+
+def raise_descendant_oom_scores(roots: Any, proc_root: Optional[str] = None) -> list[int]:
+    """Raise the score of all descendants of the given omp child pids.
+
+    The roots themselves are never written. Parent chains come from the same
+    single /proc read; a process that ends meanwhile is ignored.
+    """
+    table = _proc_table(proc_root)
+    if not table:
+        return []
+    root_set = {int(pid) for pid in roots if isinstance(pid, int) and int(pid) in table}
+    if not root_set:
+        return []
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _start) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    marked: list[int] = []
+    seen = set(root_set)
+    stack = list(root_set)
+    daemon = os.getpid()
+    while stack:
+        parent = stack.pop()
+        for child in children.get(parent, ()):
+            if child in seen:
+                continue
+            seen.add(child)
+            if child not in root_set and child != daemon:
+                if _raise_oom_score(child, proc_root):
+                    marked.append(child)
+            stack.append(child)
+    return marked
+
+
+def _daemon_omp_clients(session: Any, pool: Any) -> list[Any]:
+    """Every ACP client the daemon holds: default, pool chats and openings."""
+    clients: list[Any] = []
+    seen: set[int] = set()
+    for holder in (session, pool):
+        getter = getattr(holder, "omp_clients", None)
+        if not callable(getter):
+            continue
+        for client in getter():
+            if client is not None and id(client) not in seen:
+                seen.add(id(client))
+                clients.append(client)
+    return clients
+
+
+def _daemon_omp_families(session: Any, pool: Any) -> list[tuple[Optional[int], dict[int, str]]]:
+    """Each held client's `MC_ACP_CHILD` family (root pid, pid -> start)."""
+    out: list[tuple[Optional[int], dict[int, str]]] = []
+    for client in _daemon_omp_clients(session, pool):
+        family = getattr(client, "family", None)
+        if not callable(family):
+            continue
+        fam = family(glance=True)
+        if not isinstance(fam, dict):
+            continue
+        proc = getattr(client, "_proc", None)
+        pid = getattr(proc, "pid", None) if proc is not None else None
+        out.append((pid if isinstance(pid, int) else None, fam))
+    return out
+
+
+def _daemon_omp_roots(session: Any, pool: Any) -> list[int]:
+    """Every live omp child the daemon holds: sessions, pool and title maker."""
+    roots: list[int] = []
+    for holder in (session, pool, acp_chat_title.MAKER):
+        getter = getattr(holder, "omp_child_pids", None)
+        if callable(getter):
+            roots.extend(getter())
+    return roots
+
+
+def watch_oom_scores(session: Any, pool: Any, **how: Any) -> "OomScoreWatcher":
+    watch = OomScoreWatcher(
+        lambda: _daemon_omp_roots(session, pool),
+        families=lambda: _daemon_omp_families(session, pool),
+        **how,
+    )
+    watch.start()
+    return watch
+
+
+class OomScoreWatcher:
+    """One daemon thread that keeps the descendants of the omp children raised."""
+
+    def __init__(self, roots: Callable[[], Collection[int]], *,
+                 interval: float = OOM_SCORE_ROUND_S,
+                 proc_root: Optional[str] = None,
+                 families: Optional[Callable[[], list[tuple[Optional[int], dict[int, str]]]]] = None):
+        self._roots = roots
+        self._families = families
+        self._interval = interval
+        self._proc_root = PROC_ROOT if proc_root is None else proc_root
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> bool:
+        if not os.path.isdir(self._proc_root):
+            return False
+        thread = threading.Thread(target=self._run, name="acp-chat-oom", daemon=True)
+        self._thread = thread
+        thread.start()
+        return True
+
+    def stop(self, timeout: float = 2.0) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+
+    def round(self) -> list[int]:
+        roots = {int(pid) for pid in self._roots() if isinstance(pid, int)}
+        marked: list[int] = []
+        covered: set[int] = set()
+        daemon = os.getpid()
+        families = self._families() if self._families is not None else []
+        for root, family in families:
+            if root is not None:
+                covered.add(root)
+            for pid in family:
+                if pid in roots or pid == root or pid == daemon:
+                    continue
+                if _raise_oom_score(pid, self._proc_root):
+                    marked.append(pid)
+        for root in roots - covered:
+            marked.extend(raise_descendant_oom_scores([root], self._proc_root))
+        return marked
+
+    def _run(self) -> None:
+        logged = False
+        while not self._stop.is_set():
+            try:
+                self.round()
+                logged = False
+            except Exception:  # noqa: BLE001 — a bad round never ends the watcher
+                if not logged:
+                    logger.exception("oom score watcher round failed")
+                    logged = True
+            if self._stop.wait(self._interval):
+                return
+
+
 #: Provider/quota failures worth their own code — the operator's fix is a key
 #: or a budget, not a retry, so the chat must say so instead of "rpc_error".
 _PROVIDER_ERROR_RE = re.compile(
@@ -4562,6 +4787,7 @@ class ChatSession:
         operator's report."""
         result = None
         error_text = ""
+        oom_kills_before: Optional[int] = None
         # True once a reload in this turn failed: its `process_exit` card
         # already told the operator — no second card for the same cause.
         restart_failed = not_opened = False
@@ -4604,6 +4830,7 @@ class ChatSession:
                 card()
             # The run context goes to the model only; the line above wrote
             # the operator's own text (t1 MUST-1).
+            oom_kills_before = memory_oom_kills()
             try:
                 result = self._prompt_once(text, context, message_id)
             except Exception as exc:  # noqa: BLE001
@@ -4719,13 +4946,20 @@ class ChatSession:
             # nothing to send again. The respawn below only reloads the
             # session — it never sends it again.
             offer = result is None and origin == ORIGIN_OPERATOR
+            oom_kills_after = memory_oom_kills()
+            oom_ended = (self._omp_exit_code() == -signal.SIGKILL
+                         and oom_kills_before is not None and oom_kills_after is not None
+                         and oom_kills_after > oom_kills_before)
+            detail = "oom" if oom_ended else (error_text or f"child exited during turn {turn}")
             self._emit_error(
                 "process_exit",
-                error_text or f"child exited during turn {turn}",
-                text="The ACP process died — reconnecting the session.",
+                detail,
+                text=_OOM_TEXT if oom_ended else "The ACP process died — reconnecting the session.",
                 data=retry_data(text, ran) if offer else None,
             )
-            outcome.update(code="process_exit", detail=error_text or f"child exited during turn {turn}")
+            outcome.update(code="process_exit", detail=detail)
+            if oom_ended:
+                self._end_dead_family(self._client)
             end_turn()
             self._restart_child()
         else:
@@ -5022,6 +5256,74 @@ class ChatSession:
             return proc.poll() is None
         except Exception:  # noqa: BLE001
             return False
+
+    def omp_clients(self) -> list[Any]:
+        """Clients this session holds: current, opening and moving."""
+        with self._lock:
+            clients = [self._client]
+            for slot in (self._opening, self._moving):
+                if isinstance(slot, dict):
+                    clients.append(slot.get("client"))
+        out: list[Any] = []
+        seen: set[int] = set()
+        for client in clients:
+            if client is None:
+                continue
+            if getattr(client, "_proc", None) is None \
+                    and not callable(getattr(client, "family", None)):
+                continue
+            if id(client) not in seen:
+                seen.add(id(client))
+                out.append(client)
+        return out
+
+    def omp_child_pids(self) -> list[int]:
+        """Live omp children this session holds: current, opening and moving."""
+        pids: list[int] = []
+        seen: set[int] = set()
+        for client in self.omp_clients():
+            proc = getattr(client, "_proc", None)
+            if proc is None:
+                continue
+            try:
+                if proc.poll() is not None:
+                    continue
+            except Exception:  # noqa: BLE001 — a broken fake has no pid
+                continue
+            pid = getattr(proc, "pid", None)
+            if isinstance(pid, int) and pid not in seen:
+                seen.add(pid)
+                pids.append(pid)
+        return pids
+
+    def _end_dead_family(self, client: Any) -> None:
+        """End what the dead omp child left behind (detached commands too)."""
+        try:
+            ender = getattr(client, "end_hard", None)
+            if callable(ender):
+                left = ender()
+            else:
+                family = getattr(client, "family", None)
+                left = acp_client.end_all(family) if callable(family) else None
+        except Exception as exc:  # noqa: BLE001 — the chat still goes on
+            logger.warning("ending what the dead omp left failed: %s", exc)
+            return
+        if left:
+            logger.warning("what the dead omp left: %s", left)
+
+    def _omp_exit_code(self) -> Optional[int]:
+        proc = getattr(self._client, "_proc", None)
+        if proc is None:
+            return None
+        code = getattr(proc, "returncode", None)
+        if code is None:
+            poll = getattr(proc, "poll", None)
+            if poll is not None:
+                try:
+                    code = poll()
+                except Exception:  # noqa: BLE001
+                    return None
+        return code if isinstance(code, int) else None
 
     def _reopen_if_dead(self, *, only_at_rest: bool = False, offer: Optional[str] = None,
                         cards: Optional[list] = None) -> bool:
@@ -6700,6 +7002,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     # with its own omp child and native session.
     pool = acp_chat_pool.build_pool(session)
     server = ChatSocketServer(session, args.socket or default_socket_path(), pool=pool)
+    watch = watch_oom_scores(session, pool)
     stop = threading.Event()
     failed: list[BaseException] = []
 
@@ -6729,6 +7032,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         pass
     finally:
         stop.set()
+        watch.stop()
         acp_chat_title.MAKER.cancel()
         server.shutdown()
         pool.close()

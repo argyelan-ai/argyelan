@@ -236,6 +236,20 @@ class TitleMaker:
     def register(self, session: Any) -> None:
         self._sessions.add(session)
 
+    def omp_child_pids(self) -> list[int]:
+        """The title omp process while it runs, for the daemon score watcher."""
+        with self._lock:
+            proc = self._proc
+        if proc is None:
+            return []
+        try:
+            if proc.poll() is not None:
+                return []
+        except Exception:  # noqa: BLE001 — a broken handle has no child
+            return []
+        pid = getattr(proc, "pid", None)
+        return [pid] if isinstance(pid, int) else []
+
     def somebody_waits(self) -> bool:
         """Any chat of the bridge that works on an answer or has a message waiting."""
         return any(s.works_for_a_person() for s in list(self._sessions))

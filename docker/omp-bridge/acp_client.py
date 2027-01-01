@@ -472,14 +472,45 @@ def _processes() -> dict[int, tuple[int, str]]:
     return found
 
 
-def _tagged(pid: int, tag: str) -> bool:
-    """Also what left the family tree: its parent ended, it did not. Only
-    where the system tells (Linux)."""
+#: The `MC_ACP_CHILD` entries of a process, for a look that is repeated several
+#: times a second: (pid, start time) -> (entries, when read). A "yes" stays. A
+#: "no" is asked again after a moment: between fork and exec a process still
+#: shows other words, or none. Whoever ENDS processes reads afresh.
+_ENV_CACHE: dict[tuple[int, str], tuple[frozenset[bytes], float]] = {}
+_ENV_LOCK = threading.Lock()
+_ENV_NO_S = 2.0
+_CHILD_PREFIX = f"{CHILD_TAG}=".encode()
+
+
+def _env_tags(pid: int, start: str) -> frozenset[bytes]:
+    key, now = (pid, start), time.monotonic()
+    with _ENV_LOCK:
+        cached = _ENV_CACHE.get(key)
+    if cached is not None and (cached[0] or now - cached[1] < _ENV_NO_S):
+        return cached[0]
     try:
         with open(f"/proc/{pid}/environ", "rb") as fh:
-            return f"{CHILD_TAG}={tag}".encode() in fh.read().split(b"\0")
+            found = frozenset(e for e in fh.read().split(b"\0") if e.startswith(_CHILD_PREFIX))
     except OSError:
-        return False
+        return frozenset()
+    with _ENV_LOCK:
+        if len(_ENV_CACHE) >= 4096:
+            _ENV_CACHE.clear()
+        _ENV_CACHE[key] = (found, now)
+    return found
+
+
+def _tagged(pid: int, tag: str, start: Optional[str] = None) -> bool:
+    """Also what left the family tree: its parent ended, it did not. Only
+    where the system tells (Linux)."""
+    wanted = f"{CHILD_TAG}={tag}".encode()
+    if start is None:
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                return wanted in fh.read().split(b"\0")
+        except OSError:
+            return False
+    return wanted in _env_tags(pid, start)
 
 
 def _signal(pid: int, number: int) -> None:
@@ -489,14 +520,15 @@ def _signal(pid: int, number: int) -> None:
         pass  # gone, or not ours: whoever asks looks again
 
 
-def _family(child: Optional[subprocess.Popen], tag: str) -> dict[int, str]:
+def _family(child: Optional[subprocess.Popen], tag: str, *, glance: bool = False) -> dict[int, str]:
     """``child`` and all it started, the ones it started through them too:
     pid -> when it began."""
     running = _processes()
     # Asked after the look: a child that is over gives its number back, and
     # then it is somebody else's.
     root = child.pid if child is not None and child.poll() is None else None
-    mine = {pid for pid in running if pid == root or _tagged(pid, tag)} - {os.getpid()}
+    mine = {pid for pid in running
+            if pid == root or _tagged(pid, tag, running[pid][1] if glance else None)} - {os.getpid()}
     while more := {pid for pid, (parent, _) in running.items() if parent in mine and pid not in mine}:
         mine |= more
     return {pid: running[pid][1] for pid in mine}
@@ -1307,9 +1339,11 @@ class ACPClient:
                     proc.kill()
         self._proc = None
 
-    def family(self) -> dict[int, str]:
-        """The child and everything it started, for :func:`end_all`."""
-        return _family(self._proc, self._tag)
+    def family(self, *, glance: bool = False) -> dict[int, str]:
+        """The child and everything it started, for :func:`end_all`.
+        ``glance``: cheaper, for a look that comes again in a moment; what
+        started just now may be missing."""
+        return _family(self._proc, self._tag, glance=glance)
 
     def answers(self) -> threading.Event:
         """Set as soon as the child answers a question that costs it nothing

@@ -4,8 +4,9 @@
 // The hook must (1) block a wrong bash command in block mode with the guard's
 // reason, (2) let a right one through, (3) only log in shadow mode, (4) append the
 // push-proof finding to a bash result after a push that did not reach the remote,
-// and (5) never throw — a throwing omp hook blocks EVERY tool call.
-import { mkdtempSync, mkdirSync, readFileSync, existsSync } from "node:fs";
+// (5) append the memory note when the cgroup's oom_kill counter rose during the
+// call, and (6) never throw — a throwing omp hook blocks EVERY tool call.
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,11 @@ const dir = mkdtempSync(join(tmpdir(), "omp-guard-"));
 process.env.OMP_GUARDS_DIR = guards;
 process.env.GUARD_HOOK_LOG = join(dir, "log.jsonl");
 process.env.HOME = dir; // no operator mode file leaks into the test
+const memoryEvents = join(dir, "memory.events");
+const setOomKills = (kills) => writeFileSync(memoryEvents,
+  `low 0\nhigh 0\nmax 0\noom 0\noom_kill ${kills}\noom_group_kill 0\n`);
+setOomKills(0);
+process.env.MC_MEMORY_EVENTS = memoryEvents;
 
 const handlers = {};
 const api = { cwd: dir, on: (ev, cb) => { (handlers[ev] ||= []).push(cb); } };
@@ -82,6 +88,51 @@ execFileSync("git", ["-C", repo, P, "-q", "-u", "origin", "feat/x"]);
 r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "6",
   input: { command: pushCmd }, content, isError: false });
 assert(!r, "post: a proven push changes nothing");
+
+// --- a command the kernel ended for lack of memory ------------------------
+setOomKills(10);
+await call("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "oom1",
+  input: { command: "pytest -q" } });
+setOomKills(11);
+r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "oom1",
+  input: { command: "pytest -q" }, content: [{ type: "text", text: "killed" }], isError: true });
+assert(r && Array.isArray(r.content) && r.content.length === 2, "oom: appends a note to the result");
+assert(r && r.content[0].text === "killed", "oom: the original output is kept");
+assert(r && /out of memory/.test(r.content[1].text || "")
+  && /fewer tests/.test(r.content[1].text || ""), "oom: the note says what to do");
+assert(r && !("isError" in r), "oom: the command's own isError is not touched");
+r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "oom1",
+  input: { command: "pytest -q" }, content: [{ type: "text", text: "killed" }], isError: true });
+assert(!r, "oom: no baseline, no note");
+
+// --- no note when the counter did not move --------------------------------
+setOomKills(20);
+await call("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "oom2",
+  input: { command: "pytest -q" } });
+r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "oom2",
+  input: { command: "pytest -q" }, content: [{ type: "text", text: "still alive" }], isError: false });
+assert(!r, "oom: same counter gives no note");
+
+// --- no note and no throw when the counter file is missing ----------------
+execFileSync("git", ["-C", repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t",
+  "commit", "-q", "--allow-empty", "-m", "ahead"]);
+await call("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "oom3",
+  input: { command: pushCmd } });
+execFileSync("rm", ["-f", memoryEvents]);
+r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "oom3",
+  input: { command: pushCmd }, content: [{ type: "text", text: "killed" }], isError: true });
+assert(r && r.content.length === 2 && /NOT proven/.test(r.content[1].text || ""),
+  "oom: missing counter file leaves the push guard working");
+assert(r && !/out of memory/.test(r.content[1].text || ""),
+  "oom: missing counter file gives no note");
+setOomKills(30);
+await call("tool_call", { type: "tool_call", toolName: "bash", toolCallId: "oom5",
+  input: { command: "pytest -q" } });
+setOomKills(31);
+r = await call("tool_result", { type: "tool_result", toolName: "bash", toolCallId: "oom5",
+  input: { command: "pytest -q" }, content: [{ type: "text", text: "ok" }], isError: false });
+assert(r && !("isError" in r), "oom: isError is not named here either");
+setOomKills(0);
 
 // --- shape drift: a push-looking result without a command is logged, not ignored
 const before = existsSync(process.env.GUARD_HOOK_LOG) ? readFileSync(process.env.GUARD_HOOK_LOG, "utf-8") : "";

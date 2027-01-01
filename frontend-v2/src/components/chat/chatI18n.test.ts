@@ -235,6 +235,7 @@ const ERROR_TEXT_KEYS = [
   "ran",
   "process_exitBody",
   "process_exit_restart_failedBody",
+  "process_exit_oomBody",
   "resendQuoteLabel",
   "resendQuote",
   "session_resetBody",

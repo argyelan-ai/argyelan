@@ -294,6 +294,24 @@ describe("Chat error card — resend (S1-R7)", () => {
     );
   });
 
+  it("process_exit after the kernel ended the agent for memory: one sentence with what to do", () => {
+    renderCard(
+      mkError({
+        text: "The ACP process died — reconnecting the session.",
+        error: { code: "process_exit", detail: "oom" },
+      })
+    );
+
+    expect(screen.getByTestId("chat-error-code")).toHaveTextContent("Process ended");
+    expect(screen.getByTestId("chat-error-body")).toHaveTextContent(
+      "This chat's memory was full. Run fewer tests at once."
+    );
+    expect(screen.queryByTestId("chat-error-detail")).not.toBeInTheDocument();
+    expect(tDe("error.process_exit_oomBody")).toBe(
+      "Der Speicher dieses Chats war voll. Lass weniger Tests gleichzeitig laufen." // lang-de-ok: asserts German UI text from de.json
+    );
+  });
+
   it("process_exit with the child's own error keeps that cause as small print", () => {
     renderCard(mkError({ error: { code: "process_exit", detail: "BrokenPipeError: [Errno 32] Broken pipe" } }));
 
