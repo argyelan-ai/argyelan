@@ -185,8 +185,10 @@ starter and speaks with it in lines; `N` is a random word of this run that the s
 1. MC → `N <limit in seconds>`
 2. starter → `N pid <process id> <start time>`. MC stores both, **then** checks window, lock and stop wish once more. When
    one of them says no, MC sends nothing and closes the connection.
-3. MC → **one line**: `<worker> <script>`, both Base64, the worker (the part that runs the script) as UTF-16LE, the script
-   as UTF-8. Never the script in clear. Without this line within 30 s, or when the connection closes, the starter ends: `N end 75 no_script`.
+3. MC → **one line**: `<worker> <script> <length>.`, the first two Base64, the worker (the part that runs the script) as
+   UTF-16LE, the script as UTF-8; the length counts the characters before the last space. When the full stop is missing or
+   the length is wrong, nothing runs: a script that was cut on the way could do something else than the whole one. Never
+   the script in clear. Without this line within 30 s, or when the connection closes, the starter ends: `N end 75 no_script`.
 4. The starter puts a child process into a group of the operating system (Windows: a job object) **before** the child
    gets a byte of the script. When there can be no group, nothing runs: `N end 70 no_job`.
 5. Output of the script, UTF-8.
