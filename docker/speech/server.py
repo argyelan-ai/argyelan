@@ -19,6 +19,9 @@ nothing of a recording or a text is written to disk or to the log.
 """
 from __future__ import annotations
 
+import asyncio
+import ctypes
+import gc
 import io
 import logging
 import os
@@ -29,11 +32,15 @@ import wave
 from pathlib import Path
 
 import numpy as np
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 from starlette.formparsers import MultiPartParser
+
+# onnxruntime reports usage to its maker unless told not to, before it is
+# imported. The image sets this as well.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("mc.speech")
@@ -85,7 +92,9 @@ def nobody_speaks(samples) -> bool:
         return True
     power = np.mean(np.square(np.asarray(samples[: n * frame], dtype="float64").reshape(n, frame)), axis=1)
     level = 10 * np.log10(power + 1e-12)
-    loud, quiet = np.percentile(level, 95), np.percentile(level, 10)
+    # The loudest 0.3 s, not a share of the recording: one short sentence in a
+    # minute of quiet is still speech. Fewer frames than that are a click.
+    loud, quiet = np.sort(level)[-min(10, max(1, n // 20))], np.percentile(level, 10)
     return bool(loud < -60 or loud - quiet < 5)
 
 
@@ -213,15 +222,20 @@ class TooLong(Exception):
     pass
 
 
-def _is_recording(data: bytes) -> bool:
-    """Only containers that hold audio themselves. A playlist would make the
-    decoder open other files or addresses."""
+def _container_of(data: bytes) -> str | None:
+    """The one reader the decoder may use, from the first bytes. Left to guess,
+    it would also open playlists and session descriptions behind a tag, which
+    reach for other files and addresses."""
     head = data[:12]
-    return (
-        head.startswith((b"RIFF", b"OggS", b"fLaC", b"ID3", b"caff", b"\x1a\x45\xdf\xa3"))
-        or head[4:8] == b"ftyp"
-        or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)  # mp3, aac
-    )
+    for magic, name in ((b"RIFF", "wav"), (b"OggS", "ogg"), (b"fLaC", "flac"), (b"ID3", "mp3"),
+                        (b"caff", "caf"), (b"\x1a\x45\xdf\xa3", "matroska")):
+        if head.startswith(magic):
+            return name
+    if head[4:8] == b"ftyp":
+        return "mov"  # mp4, m4a
+    if len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0:
+        return "aac" if head[1] & 0xF6 == 0xF0 else "mp3"
+    return None
 
 
 def decode(data: bytes) -> np.ndarray:
@@ -229,11 +243,12 @@ def decode(data: bytes) -> np.ndarray:
     small file that unpacks to hours never fills the memory."""
     import av
 
-    if not _is_recording(data):
+    reader = _container_of(data)
+    if reader is None:
         raise Unreadable
     limit, total, pieces = MAX_SECONDS * 16000, 0, []
     try:
-        with av.open(io.BytesIO(data), metadata_errors="ignore") as container:
+        with av.open(io.BytesIO(data), format=reader, metadata_errors="ignore") as container:
             resampler = av.AudioResampler(format="s16", layout="mono", rate=16000)
 
             def frames():
@@ -257,26 +272,74 @@ def decode(data: bytes) -> np.ndarray:
 
 #: One dictation at a time: two at once are slower each and need twice the memory.
 _writing = threading.Lock()
+#: Writing down longer audio than this leaves much memory behind.
+LONG_SECONDS = 120
 
 
-def transcribe_recording(data: bytes, requested: str) -> tuple[str, str | None]:
+class Abandoned(Exception):
+    """The caller hung up; nobody would read the result."""
+
+
+def _still_wanted(gone: threading.Event) -> None:
+    if gone.is_set():
+        raise Abandoned
+
+
+def _heard(model, samples) -> str | None:
+    # Without the silence around the words: silence alone sounds like any language.
+    _, _, probabilities = model.detect_language(samples, vad_filter=True)
+    return choose_language(dict(probabilities), LANGUAGES)
+
+
+def _language_of(model, samples) -> str | None:
+    """The small model tells quickly. It mistakes some German for English, and
+    English forced on German gets translated: anything but the usual language
+    is confirmed by the model that writes."""
+    try:
+        detector = PARTS["detect"].get()
+    except ModelMissing:
+        return _heard(model, samples)  # slower, same answer
+    language = _heard(detector, samples)
+    return language if language == LANGUAGES[0] else _heard(model, samples)
+
+
+def _give_memory_back(model) -> None:
+    """After a long recording gigabytes stay with the process. Loading the
+    weights again and trimming the heap returns them to the machine."""
+    try:
+        if hasattr(model, "model"):
+            model.model.unload_model()
+            model.model.load_model()
+        gc.collect()
+        ctypes.CDLL(None).malloc_trim(0)
+    except (AttributeError, OSError, RuntimeError) as e:  # no glibc, or no such model
+        logger.warning("memory not returned: %s", type(e).__name__)
+
+
+def transcribe_recording(data: bytes, requested: str, gone: threading.Event) -> tuple[str, str | None]:
     with _writing:
+        _still_wanted(gone)
         model = PARTS["stt"].get()
         samples = decode(data)
         if nobody_speaks(samples):
             return "", None
         language = requested if requested in model.supported_languages else None
         if language is None:
-            try:
-                detector = PARTS["detect"].get()
-            except ModelMissing:
-                detector = model  # slower, same answer
-            _, _, probabilities = detector.detect_language(samples)
-            language = choose_language(dict(probabilities), LANGUAGES)
-        # Each window on its own: carried-over text makes Whisper repeat itself.
-        segments, _ = model.transcribe(samples, language=language, beam_size=1,
-                                       condition_on_previous_text=False)
-        return "".join(segment.text for segment in segments).strip(), language
+            language = _language_of(model, samples)
+        _still_wanted(gone)
+        try:
+            # Each window on its own: carried-over text makes Whisper repeat
+            # itself. Silence is cut out, or words are invented for it.
+            segments, _ = model.transcribe(samples, language=language, beam_size=1,
+                                           condition_on_previous_text=False, vad_filter=True)
+            pieces = []
+            for segment in segments:  # the next window is only computed when asked for
+                pieces.append(segment.text)
+                _still_wanted(gone)
+            return "".join(pieces).strip(), language
+        finally:
+            if len(samples) > LONG_SECONDS * 16000:
+                _give_memory_back(model)
 
 
 # ── reading aloud ───────────────────────────────────────────────────────
@@ -296,16 +359,18 @@ def voice_for(language: str):
     raise ModelMissing("voice")
 
 
-def synthesize(text: str, language: str) -> bytes:
+def synthesize(text: str, language: str, gone: threading.Event) -> bytes:
     with _speaking:
+        _still_wanted(gone)
         voice = voice_for(language)
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as out:
             out.setnchannels(1)
             out.setsampwidth(2)
             out.setframerate(voice.sample_rate)
-            for chunk in voice.pcm(text):
+            for chunk in voice.pcm(text):  # one sentence each
                 out.writeframes(chunk)
+                _still_wanted(gone)
         return buffer.getvalue()
 
 
@@ -373,9 +438,25 @@ def _failed(what: str, e: Exception) -> JSONResponse:
     return _error(type(e).__name__, 500)
 
 
+async def _while_wanted(request: Request, work, *args):
+    """Run the work in a thread and tell it when the caller hangs up."""
+    gone = threading.Event()
+
+    async def watch():
+        while not await request.is_disconnected():
+            await asyncio.sleep(0.5)
+        gone.set()
+
+    watcher = asyncio.create_task(watch())
+    try:
+        return await run_in_threadpool(work, *args, gone)
+    finally:
+        watcher.cancel()
+
+
 @app.post("/v1/audio/transcriptions")
 async def transcriptions(
-    file: UploadFile = File(...), model: str = Form(""), language: str = Form("")
+    request: Request, file: UploadFile = File(...), model: str = Form(""), language: str = Form("")
 ):
     """Multipart file in, ``{"text": …, "language": …}`` out. ``language`` in
     the request is the operator's own choice and the only way to force one."""
@@ -384,7 +465,10 @@ async def transcriptions(
         return _error("empty file", 400)
     started = time.monotonic()
     try:
-        text, heard = await run_in_threadpool(transcribe_recording, data, _short(language))
+        text, heard = await _while_wanted(request, transcribe_recording, data, _short(language))
+    except Abandoned:
+        logger.info("a dictation was given up after %.1fs", time.monotonic() - started)
+        return _error("abandoned", 499)
     except ModelMissing:
         return _error("model_missing", 503)
     except Unreadable:
@@ -398,7 +482,7 @@ async def transcriptions(
 
 
 @app.post("/v1/audio/speech")
-async def speech(req: SpeechRequest):
+async def speech(req: SpeechRequest, request: Request):
     """JSON in, wav out."""
     text = req.input.strip()
     if not text:
@@ -409,7 +493,9 @@ async def speech(req: SpeechRequest):
         return _error("only wav", 415)
     started = time.monotonic()
     try:
-        audio = await run_in_threadpool(synthesize, text, _short(req.language))
+        audio = await _while_wanted(request, synthesize, text, _short(req.language))
+    except Abandoned:
+        return _error("abandoned", 499)
     except ModelMissing:
         return _error("model_missing", 503)
     except Exception as e:  # noqa: BLE001 — one bad text must not kill the service
