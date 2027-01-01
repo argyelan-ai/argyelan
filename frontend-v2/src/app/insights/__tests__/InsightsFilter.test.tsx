@@ -180,7 +180,7 @@ describe("what is said about a pick", () => {
     expect(heading()).toBe("Thu, Oct 8");
     fireEvent.click(cell("2026-12-22"));
     fireEvent.click(screen.getByRole("button", { name: "incomplete" }));
-    expect(await screen.findByRole("dialog")).toHaveTextContent(/^incompleteBoxes: no data since Dec 20$/);
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/^incompleteBoxes: last read Dec 20$/);
   });
 });
 

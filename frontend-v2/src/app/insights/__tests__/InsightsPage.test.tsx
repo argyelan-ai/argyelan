@@ -64,6 +64,13 @@ function show(data: UsageOverview | Error) {
   return { client, ...render(<QueryClientProvider client={client}><InsightsPage /></QueryClientProvider>) };
 }
 
+/** A mock that answers a picked period with the picked range, as the server does. */
+function showDays(data: UsageOverview) {
+  vi.spyOn(api.intelligence, "overview").mockImplementation(async (_days, _weeks, _tz, range) => ({ ...data, period: range ?? null }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return { client, ...render(<QueryClientProvider client={client}><InsightsPage /></QueryClientProvider>) };
+}
+
 beforeEach(() => {
   window.history.replaceState(null, "", "/insights");
   vi.restoreAllMocks();
@@ -114,9 +121,80 @@ describe("InsightsPage", () => {
     const data = overview();
     data.sources[1] = { ...data.sources[1], stale: true };
     show(data);
-    expect(await screen.findByTestId("insights-stale")).toHaveTextContent("Boxes: no data since Dec 27");
-    expect(screen.getByTestId("source-boxes")).toHaveTextContent("last Dec 27");
+    expect(await screen.findByTestId("insights-stale")).toHaveTextContent("Boxes: last read Dec 27");
+    expect(screen.getByTestId("source-boxes")).toHaveTextContent("last read Dec 27");
+    expect(screen.queryByRole("button", { name: "Not used any more" })).toBeNull();
     expect(screen.getByTestId("heatmap-day")).toHaveTextContent("incomplete");
+  });
+
+  it("ends a source from its warning and counts it again from its line", async () => {
+    const quiet = overview();
+    quiet.sources[0] = { ...quiet.sources[0], stale: true };
+    const ended = overview();
+    ended.sources[0] = { ...ended.sources[0], measured_at: "2026-12-30T12:00:00Z", ended_at: at };
+    show(quiet);
+    await screen.findByTestId("insights-stale");
+    vi.mocked(api.intelligence.overview).mockResolvedValueOnce(ended);
+    const save = vi.spyOn(api.intelligence, "setSourceEnded").mockResolvedValue({ source: "terminal", ended: true, ended_at: at });
+
+    fireEvent.click(screen.getByRole("button", { name: "Not used any more" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("terminal", true));
+    expect(await screen.findByTestId("source-terminal")).toHaveTextContent("until Dec 27");
+    expect(screen.queryByTestId("insights-stale")).toBeNull();
+    expect(screen.getByTestId("heatmap-day")).not.toHaveTextContent("incomplete");
+    const again = within(screen.getByTestId("source-terminal")).getByRole("button", { name: "Count again" });
+    const sheet = await openInfo();
+    expect(sheet).toHaveTextContent("Terminal: until Dec 27");
+    const inSheet = within(sheet).getByRole("button", { name: "Count again" });
+    // 16 px of text and 14 px above and below: a tap area of 44 px without a taller row.
+    for (const b of [again, inSheet]) expect(b).toHaveClass("before:-inset-y-3.5");
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    vi.mocked(api.intelligence.overview).mockResolvedValueOnce(quiet);
+    save.mockResolvedValueOnce({ source: "terminal", ended: false, ended_at: null });
+    fireEvent.click(again);
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith("terminal", false));
+    expect(await screen.findByTestId("insights-stale")).toHaveTextContent("Terminal: last read Dec 27");
+  });
+
+  it("shows a short failure where ending the terminal fails", async () => {
+    const data = overview();
+    data.sources[0] = { ...data.sources[0], stale: true };
+    show(data);
+    await screen.findByTestId("insights-stale");
+    vi.spyOn(api.intelligence, "setSourceEnded").mockRejectedValue(new Error("boom"));
+    fireEvent.click(screen.getByRole("button", { name: "Not used any more" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved. Please try again.");
+  });
+
+  it("shows a short failure where Count again fails", async () => {
+    const ended = overview();
+    ended.sources[0] = { ...ended.sources[0], measured_at: at, ended_at: at };
+    show(ended);
+    await screen.findByTestId("source-terminal");
+    vi.spyOn(api.intelligence, "setSourceEnded").mockRejectedValue(new Error("boom"));
+    fireEvent.click(screen.getByRole("button", { name: "Count again" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not saved. Please try again.");
+  });
+
+  it("counts the terminal again from the sheet", async () => {
+    const ended = overview();
+    ended.sources[0] = { ...ended.sources[0], measured_at: at, ended_at: at };
+    show(ended);
+    const sheet = await openInfo();
+    const save = vi.spyOn(api.intelligence, "setSourceEnded").mockResolvedValue({ source: "terminal", ended: false, ended_at: null });
+    fireEvent.click(within(sheet).getByRole("button", { name: "Count again" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith("terminal", false));
+  });
+
+  it("shows a short failure in the sheet where Count again fails", async () => {
+    const ended = overview();
+    ended.sources[0] = { ...ended.sources[0], measured_at: at, ended_at: at };
+    show(ended);
+    const sheet = await openInfo();
+    vi.spyOn(api.intelligence, "setSourceEnded").mockRejectedValue(new Error("boom"));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Count again" }));
+    expect(await within(sheet).findByRole("alert")).toHaveTextContent("Not saved. Please try again.");
   });
 
   it("explains the time before counting was complete only on a day before it", async () => {
@@ -208,18 +286,72 @@ describe("InsightsPage", () => {
     expect(vi.mocked(api.intelligence.overview).mock.calls).toEqual([[371, 12, browserTimeZone()]]);
   });
 
-  it("says a source switched on but never read has no data yet", async () => {
+  it("says a source switched on but never read is not read yet", async () => {
     const data = overview();
     data.sources.push({ id: "chats", cloud: none, local: none, measured_at: null, stale: true });
     show(data);
-    expect(await screen.findByTestId("insights-stale")).toHaveTextContent("Chats: no data yet");
-    expect(screen.getByTestId("source-chats")).toHaveTextContent("no data yet0");
+    expect(await screen.findByTestId("insights-stale")).toHaveTextContent("Chats: not read yet");
+    expect(screen.getByTestId("source-chats")).toHaveTextContent("not read yet0");
+    expect(screen.queryByRole("button", { name: "Not used any more" })).toBeNull();
   });
 
   it("says nothing yet on a week without usage, not a price and not a missing one", async () => {
     show(overview({ days: days.map((d, i) => (i < 7 ? d : { ...d, cloud: none, local: none })), sources: [], services: [], models: [], paid_week_usd: null }));
     expect(await screen.findByTestId("hero-list")).toHaveTextContent(/^Nothing yet$/);
     expect(document.querySelector("main, [data-region=hero]")).not.toHaveTextContent("$0");
+  });
+});
+
+describe("Local head", () => {
+  const local = () => fireEvent.click(within(screen.getByTestId("bar")).getByRole("radio", { name: "Local" }));
+  const said = () => screen.getByTestId("period-head").querySelector("[aria-live]")!.textContent;
+  const change = (f: (d: OverviewDay, i: number) => OverviewDay) => overview({ days: days.map(f) });
+
+  it("says Nothing counted on Local when only cloud was used", async () => {
+    showDays(change((d) => d.date === "2026-12-24" ? { ...d, local: none } : d));
+    await screen.findByTestId("hero-list");
+    local();
+    fireEvent.click(document.querySelector('[data-date="2026-12-24"]')!);
+    expect(screen.getByTestId("hero-list")).toHaveTextContent(/^Nothing counted/);
+    expect(screen.getByTestId("hero-local")).toHaveTextContent(/^0answer tokens/);
+    expect(screen.getByTestId("hero-local").querySelectorAll("p")).toHaveLength(2);
+  });
+
+  it("keeps the Local token and share lines on an empty day", async () => {
+    showDays(change((d) => d.date === "2026-12-24" ? { ...d, cloud: none, local: none } : d));
+    await screen.findByTestId("hero-list");
+    local();
+    fireEvent.click(document.querySelector('[data-date="2026-12-24"]')!);
+    expect(screen.getByTestId("hero-list")).toHaveTextContent(/^Nothing counted/);
+    expect(screen.getByTestId("hero-local").querySelectorAll("p")).toHaveLength(2);
+  });
+
+  it("keeps an unknown local model without price and without zero", async () => {
+    showDays(change((d) => ({ ...d, local: { tokens: 1_000_000, list_usd: null } })));
+    await screen.findByTestId("hero-list");
+    local();
+    expect(screen.getByTestId("hero-list")).toHaveTextContent(/^no price/);
+    expect(screen.getByTestId("hero-list")).not.toHaveTextContent(/\$0\.00/);
+    expect(screen.queryByTestId("hero-change")).toBeNull();
+    fireEvent.click(document.querySelector('[data-date="2026-12-24"]')!);
+    expect(said()).toMatch(/no price$/);
+  });
+
+  it("shows incomplete on Local before the complete date", async () => {
+    showDays(overview({ complete_since: "2026-12-23" }));
+    await screen.findByTestId("hero-list");
+    local();
+    fireEvent.click(document.querySelector('[data-date="2026-12-22"]')!);
+    expect(screen.getByTestId("hero-incomplete")).toHaveTextContent("incomplete");
+  });
+
+  it("compares Local price with the previous Local period", async () => {
+    showDays(change((d, i) => ({ ...d, local: { tokens: 1_000_000, list_usd: i < 7 ? 1 : 1.5 } })));
+    await screen.findByTestId("hero-list");
+    local();
+    expect(screen.getByTestId("hero-change")).toHaveTextContent("+50% on last week");
+    fireEvent.click(document.querySelector('[data-date="2026-12-24"]')!);
+    expect(said()).toMatch(/\$1\.50$/);
   });
 });
 

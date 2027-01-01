@@ -31,22 +31,30 @@ Origins (``model_usage_events.origin``):
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.models.app_setting import AppSetting
+from app.utils import ensure_aware
 
 logger = logging.getLogger(__name__)
 
 MACHINE_KEY = "usage_count_machine"
+ENDED_KEY = "usage_ended_sources"
 
 #: Keys this module owns in app_settings (channel_config skips them quietly).
-USAGE_SCOPE_SETTING_FIELDS = frozenset({MACHINE_KEY})
+USAGE_SCOPE_SETTING_FIELDS = frozenset({MACHINE_KEY, ENDED_KEY})
+
+#: Optional source a person may end on the Insights warning. Chats are the
+#: app's own core source and never end; services has no staleness warning;
+#: boxes stay live because one dead box of several must always warn.
+ENDABLE_SOURCES = frozenset({"terminal"})
 
 ORIGIN_CHAT = "chat"
 ORIGIN_TERMINAL = "terminal"
@@ -89,6 +97,54 @@ async def set_machine(session: AsyncSession, enabled: bool) -> bool:
         session.add(row)
     await session.commit()
     return enabled
+
+
+async def ended_sources(session: AsyncSession) -> dict[str, datetime]:
+    """The optional sources a person ended, and when. One setting, one map."""
+    row = (
+        await session.exec(select(AppSetting).where(AppSetting.key == ENDED_KEY))
+    ).one_or_none()
+    if row is None or not row.value:
+        return {}
+    try:
+        raw = json.loads(row.value)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, datetime] = {}
+    for source, at in raw.items():
+        if source not in ENDABLE_SOURCES:
+            continue
+        try:
+            out[source] = ensure_aware(datetime.fromisoformat(str(at)))
+        except ValueError:
+            continue
+    return out
+
+
+async def set_source_ended(session: AsyncSession, source: str, ended: bool,
+                           at: datetime | None = None) -> datetime | None:
+    """End an optional source at ``at``, or clear its end. Returns the stored end."""
+    if source not in ENDABLE_SOURCES:
+        raise ValueError(f"source cannot be ended: {source}")
+    values = {name: stamp.isoformat() for name, stamp in (await ended_sources(session)).items()}
+    stored: datetime | None = None
+    if ended:
+        stored = ensure_aware(at or datetime.now(timezone.utc))
+        values[source] = stored.isoformat()
+    else:
+        values.pop(source, None)
+    row = (
+        await session.exec(select(AppSetting).where(AppSetting.key == ENDED_KEY))
+    ).one_or_none()
+    if row is None:
+        session.add(AppSetting(key=ENDED_KEY, value=json.dumps(values)))
+    else:
+        row.value = json.dumps(values)
+        session.add(row)
+    await session.commit()
+    return stored
 
 
 async def mark_read(session: AsyncSession, reader: str, at: datetime) -> None:

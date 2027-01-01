@@ -17,7 +17,15 @@ import { Unfold } from "@/components/ui/Unfold";
 import { measuredDate, useServiceName } from "./words";
 import { UsageHead, UsageRow, rowLine } from "./UsageRow";
 
-export function UsageSources({ data, metric, past = false }: { data: UsageOverview; metric: HeatMetric; /** Picked days: nothing counted then stays nothing. */ past?: boolean }) {
+export function UsageSources({ data, metric, past = false, onResume, resuming = false, resumeFailed = false }: {
+  data: UsageOverview;
+  metric: HeatMetric;
+  /** Picked days: nothing counted then stays nothing. */
+  past?: boolean;
+  onResume?: () => void;
+  resuming?: boolean;
+  resumeFailed?: boolean;
+}) {
   const t = useTranslations("insights.sources");
   const tp = useTranslations("insights");
   const locale = useLocale();
@@ -41,9 +49,27 @@ export function UsageSources({ data, metric, past = false }: { data: UsageOvervi
                 testId={`source-${id}`}
                 name={t(id)}
                 note={
-                  source.stale ? (
+                  source.ended_at ? (
+                    <span className="block text-xs" style={{ color: C.textSecondary }}>
+                      {t("until", { date: measuredDate(source.ended_at, locale, false) })}
+                      {source.id === "terminal" && onResume && (
+                        <button
+                          type="button"
+                          onClick={onResume}
+                          disabled={resuming}
+                          className="relative ml-2 cursor-pointer underline underline-offset-2 before:absolute before:-inset-x-2 before:-inset-y-3.5 before:content-[''] disabled:cursor-default disabled:opacity-50"
+                          style={{ color: C.textSecondary }}
+                        >
+                          {t("countAgain")}
+                        </button>
+                      )}
+                      {source.id === "terminal" && resumeFailed && (
+                        <span role="alert" className="ml-2" style={{ color: STATUS_TEXT.error }}>{tp("saveFailed")}</span>
+                      )}
+                    </span>
+                  ) : source.stale ? (
                     <span className="block text-xs" style={{ color: STATUS_TEXT.warning }}>
-                      {source.measured_at ? t("lastData", { date: measuredDate(source.measured_at, locale) }) : t("noData")}
+                      {source.measured_at ? t("lastRead", { date: measuredDate(source.measured_at, locale) }) : t("noRead")}
                     </span>
                   ) : null
                 }

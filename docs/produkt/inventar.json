@@ -715,6 +715,7 @@
     "PUT /api/v1/hosts/{host_id}/autostart",
     "PUT /api/v1/intelligence/config",
     "PUT /api/v1/intelligence/usage-scope",
+    "PUT /api/v1/intelligence/usage-sources/{source}/ended",
     "PUT /api/v1/night-shift/config",
     "PUT /api/v1/night-shift/tasks/{task_id}",
     "PUT /api/v1/nodes/{host_id}/device-state",

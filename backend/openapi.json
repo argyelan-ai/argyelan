@@ -4199,6 +4199,12 @@
         "summary": "Put Usage Scope"
       }
     },
+    "/api/v1/intelligence/usage-sources/{source}/ended": {
+      "put": {
+        "operationId": "put_source_ended_api_v1_intelligence_usage_sources__source__ended_put",
+        "summary": "Put Source Ended"
+      }
+    },
     "/api/v1/internal/bootstrap": {
       "get": {
         "operationId": "agent_bootstrap_api_v1_internal_bootstrap_get",

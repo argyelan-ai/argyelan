@@ -1483,3 +1483,92 @@ async def test_money_and_the_services_set_up_only_for_an_admin(client, role, mon
         assert ov["paid_week_usd"] is None
         assert not ids & {"voice", "dictation", "ollama_cloud"}
         assert "12.34" not in json.dumps(ov)
+
+
+# ── an optional source that a person ended ────────────────────────────────
+
+
+async def test_an_ended_source_keeps_its_numbers_and_stops_warning(session):
+    ended = NOW - timedelta(minutes=1)
+    session.add(_read("chats", NOW, PASS, PASS, PASS))
+    session.add(_read("terminal", NOW - timedelta(days=3), PASS, PASS, PASS))
+    session.add(_row(NOW - timedelta(days=1), origin="terminal"))
+    await session.commit()
+    await usage_scope.set_source_ended(session, "terminal", True, at=ended)
+
+    terminal = _source(await _overview(session, "machine"), "terminal")
+    assert terminal["stale"] is False
+    assert terminal["ended_at"] == ended.isoformat()
+    assert terminal["cloud"]["tokens"] == 10
+
+
+async def _ended_terminal(session) -> datetime:
+    ended = NOW - timedelta(days=2)
+    session.add(_read("chats", NOW, PASS, PASS, PASS))
+    await session.commit()
+    await usage_scope.set_source_ended(session, "terminal", True, at=ended)
+    return ended
+
+
+async def test_an_ended_terminal_counts_again_only_on_new_data_after_the_end(session):
+    ended = await _ended_terminal(session)
+
+    # A pass that finds nothing moves measured_at, but is not new data.
+    await usage_scope.mark_read(session, "terminal", NOW)
+    assert _source(await _overview(session, "machine"), "terminal")["ended_at"] == ended.isoformat()
+
+    # An old row read late is still not after the end.
+    session.add(_row(ended - timedelta(hours=1), origin="terminal"))
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "terminal")["ended_at"] == ended.isoformat()
+
+    # A new row after the end opens the source again; a later quiet pass warns.
+    session.add(_row(ended + timedelta(hours=1), origin="terminal"))
+    await session.commit()
+    terminal = _source(await _overview(session, "machine"), "terminal")
+    assert "ended_at" not in terminal
+    row = await session.get(UsageRead, "terminal")
+    row.measured_at = NOW - timedelta(seconds=3 * PASS + 60)
+    row.gap_s, row.prev_gap_s, row.prev2_gap_s = PASS, PASS, PASS
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "terminal")["stale"] is True
+
+
+async def test_ended_terminal_ignores_a_chat_answer_after_the_end(session):
+    ended = await _ended_terminal(session)
+    session.add(_row(ended + timedelta(hours=1), origin="chat"))
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "terminal")["ended_at"] == ended.isoformat()
+
+
+async def test_ended_terminal_ignores_a_future_event(session):
+    ended = await _ended_terminal(session)
+    session.add(_row(NOW + timedelta(hours=1), origin="terminal"))
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "terminal")["ended_at"] == ended.isoformat()
+
+
+async def test_ended_terminal_ignores_an_event_at_the_end_exactly(session):
+    ended = await _ended_terminal(session)
+    session.add(_row(ended, origin="terminal"))
+    await session.commit()
+    assert _source(await _overview(session, "machine"), "terminal")["ended_at"] == ended.isoformat()
+
+
+async def test_resuming_clears_the_end_for_the_overview(session):
+    await _ended_terminal(session)
+    assert _source(await _overview(session, "machine"), "terminal")["ended_at"] is not None
+    await usage_scope.set_source_ended(session, "terminal", False)
+    assert "ended_at" not in _source(await _overview(session, "machine"), "terminal")
+
+
+async def test_only_terminal_can_be_ended(auth_client):
+    resp = await auth_client.put("/api/v1/intelligence/usage-sources/terminal/ended", json={"ended": True})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ended"] is True
+    resp = await auth_client.put("/api/v1/intelligence/usage-sources/terminal/ended", json={"ended": False})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["ended"] is False
+    for source in ("chats", "boxes", "services", "nope"):
+        resp = await auth_client.put(f"/api/v1/intelligence/usage-sources/{source}/ended", json={"ended": True})
+        assert resp.status_code == 422, resp.text

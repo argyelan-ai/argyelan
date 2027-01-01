@@ -2309,8 +2309,10 @@
       "title": "Noch nichts gezählt",
       "action": "Neuer Chat"
     },
-    "stale": "{source}: seit {date} keine Daten",
-    "staleNever": "{source}: noch keine Daten",
+    "stale": "{source}: zuletzt gelesen {date}",
+    "staleNever": "{source}: noch nicht gelesen",
+    "notUsed": "Nicht mehr in Gebrauch",
+    "saveFailed": "Nicht gespeichert. Bitte nochmal versuchen.",
     "noPrice": "kein Preis",
     "notMeasured": "nicht gemessen",
     "hero": {
@@ -2374,8 +2376,10 @@
       "terminal": "Terminal",
       "boxes": "Boxen direkt",
       "services": "Weitere Dienste",
-      "lastData": "zuletzt {date}",
-      "noData": "noch keine Daten",
+      "lastRead": "zuletzt gelesen {date}",
+      "noRead": "noch nicht gelesen",
+      "until": "bis {date}",
+      "countAgain": "Wieder zählen",
       "paid": "{usd} bezahlt",
       "short": {
         "chats": "Chats",
