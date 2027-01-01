@@ -14,7 +14,7 @@ from pytest import raises
 from tests.test_fresh_install_seed import _admin_url
 from tests.test_fs_index_postgres import pytestmark  # noqa: F401  only on the Postgres lane
 from tests.test_migration_0255_chat_devices import BEFORE, TABLES, THIS
-from tests.test_places_migration_0246 import _alembic
+from tests.test_places_migration_0246 import _alembic, _run_alembic
 from tests.test_places_postgres import _url_for
 
 KEPT = ("hosts", "credentials", "chats", "chat_sent_messages")
@@ -69,7 +69,7 @@ async def _now(db, minutes: int = 0):
 
 async def _access(db, host, **more: Any):
     return await _put(db, "device_access", **{
-        "host_id": host, "address": "192.0.2.20", "account": "someone", "credential_id": await _credential(db), **more})
+        "host_id": host, "address": f"{uuid.uuid4().hex}.example", "account": "someone", "credential_id": await _credential(db), **more})
 
 
 async def _open(db, host, chat, **more: Any) -> dict[str, Any]:
@@ -118,7 +118,7 @@ async def _shape(db) -> dict[str, list[str]]:
 
 async def test_up_down_and_up_again_changes_nothing_that_was_there():
     import asyncpg
-    from sqlalchemy.dialects import postgresql
+    from sqlalchemy.dialects.postgresql import asyncpg as driver
     from sqlalchemy.schema import CreateIndex, CreateTable
 
     from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit
@@ -155,13 +155,13 @@ async def test_up_down_and_up_again_changes_nothing_that_was_there():
                 await db.fetchval(f"SELECT {gone}")
         assert {t: r["rows"] for t, r in (await kept()).items()} == {t: r["rows"] for t, r in before.items()}
 
-        # Made from the model, they are the same tables.
+        # Made from the model, in the words of the driver MC uses, they are the same tables.
         deal = db.transaction()
         await deal.start()
         for model in (DeviceAccess, DeviceVisit, DeviceRun):
-            await db.execute(str(CreateTable(model.__table__).compile(dialect=postgresql.dialect())))
+            await db.execute(str(CreateTable(model.__table__).compile(dialect=driver.dialect())))
             for index in model.__table__.indexes:
-                await db.execute(str(CreateIndex(index).compile(dialect=postgresql.dialect())))
+                await db.execute(str(CreateIndex(index).compile(dialect=driver.dialect())))
         modelled = await _shape(db)
         await deal.rollback()
         for what, lines in modelled.items():
@@ -190,7 +190,7 @@ async def test_two_at_once():
                                     chat, one["state"]) == 1
         visit = await a.fetchval("SELECT id FROM device_visits WHERE chat_id = $1 AND state = 'open'", chat)
         # A window that is over stands in nobody's way.
-        await a.execute("UPDATE device_visits SET state = 'lapsed' WHERE id = $1", visit)
+        await a.execute("UPDATE device_visits SET state = 'lapsed', ended_at = now() WHERE id = $1", visit)
         visit = await _put(b, "device_visits", **await _open(b, host, chat))
 
         # One command at a time on a device, whichever chat it is from.
@@ -272,7 +272,15 @@ async def test_every_check_refuses_a_wrong_value():
             ("device_access", "ck_device_access_setup", {"setup_hash": "a" * 64}),
             ("device_access", "ck_device_access_setup", {"setup_until": soon}),
             ("device_access", "ck_device_access_removing", {"state": "removing"}),
-            ("device_visits", "ck_device_visits_state", {"state": "dreaming"}),
+            ("device_access", "ck_device_access_removing_no_word",
+             {"state": "removing", "removing_since": soon, "setup_hash": "a" * 64, "setup_until": soon}),
+            ("device_access", "ck_device_access_host_key", {"host_key": "ssh-rsa AAAA"}),
+            ("device_access", "ck_device_access_host_key", {"host_key": "ssh-ed25519 AAAA windows-pc"}),
+            ("device_access", "ck_device_access_address", {"address": "Windows-PC.example"}),
+            ("device_visits", "ck_device_visits_state", {"state": "dreaming", "ended_at": soon}),
+            ("device_visits", "ck_device_visits_ended_at", {"state": "declined"}),
+            ("device_visits", "ck_device_visits_ended_at", {"ended_at": soon}),
+            ("device_visits", "ck_device_visits_ended", {"state": "ended", "ended_at": soon}),
             ("device_visits", "ck_device_visits_wants", {"wants": "all"}),
             ("device_visits", "ck_device_visits_span", {"span": "forever"}),
             ("device_visits", "ck_device_visits_ended_why", {"ended_why": "bored"}),
@@ -281,7 +289,8 @@ async def test_every_check_refuses_a_wrong_value():
             ("device_visits", "ck_device_visits_open", {"span": None}),
             ("device_visits", "ck_device_visits_asked", {"state": "asked", "ask_until": soon}),
             ("device_visits", "ck_device_visits_asked", {"state": "asked", "asked_at": soon}),
-            ("device_runs", "ck_device_runs_state", {"state": "dreaming"}),
+            ("device_runs", "ck_device_runs_state", {"state": "dreaming", "holds": False}),
+            *(("device_runs", "ck_device_runs_done_lets_go", {"state": state}) for state in ("ok", "failed", "stopped")),
             ("device_runs", "ck_device_runs_running_holds", {"holds": False}),
             ("device_runs", "ck_device_runs_limit", {"limit_s": 601}),
             ("device_runs", "ck_device_runs_limit", {"limit_s": 0}),
@@ -300,5 +309,52 @@ async def test_every_check_refuses_a_wrong_value():
                                list(TABLES))
         assert {r["conname"] for r in there} == {check for _, check, _ in wrong}
         # The right ones go in, also an exit code of Windows.
-        await _access(db, host, state="ready", host_key="ssh-ed25519 AAAA", setup_hash="a" * 64, setup_until=soon)
-        await _put(db, "device_runs", **await _run(db, host, visit, state="failed", holds=False, exit_code=2**32 - 1))
+        await _access(db, host, state="ready", host_key="ssh-ed25519 AAAA", address="windows-pc.example",
+                      setup_hash="a" * 64, setup_until=soon)
+        await _access(db, await _host(db), state="removing", removing_since=soon)
+        for more in ({"state": "ended", "ended_at": soon, "ended_why": "person"}, {"state": "declined", "ended_at": soon},
+                     {"state": "lapsed", "ended_at": soon}):
+            await _put(db, "device_visits", **await _open(db, host, chat, **more))
+        await _put(db, "device_visits", **await _asked(db, host, chat))
+        for more in ({"state": "failed", "exit_code": 2**32 - 1}, {"state": "ok", "exit_code": 0}, {"state": "stopped"},
+                     {"state": "unknown"}):
+            await _put(db, "device_runs", **await _run(db, host, visit, holds=False, **more))
+        await _put(db, "device_runs", **await _run(db, host, visit, state="unknown"))
+
+
+async def test_one_machine_is_one_device():
+    import asyncpg
+
+    key = "ssh-ed25519 AAAA"
+    async with _database(THIS) as (_, connect):
+        a, b = await connect(), await connect()
+        for what, value, name in (("host_key", key, "uq_device_access_host_key"),
+                                  ("address", "192.0.2.20", "uq_device_access_address")):
+            one, two = await _host(a), await _host(a)
+            said = await _second_waits_for_first(
+                a, lambda: _access(a, one, **{what: value}), lambda: _access(b, two, **{what: value}))
+            assert isinstance(said, asyncpg.UniqueViolationError) and said.constraint_name == name, said
+            assert await b.fetchval(f"SELECT count(*) FROM device_access WHERE {what} = $1", value) == 1
+        # Another machine may have got the address of one that is being removed.
+        await a.execute("UPDATE device_access SET state = 'removing', removing_since = now() WHERE address = '192.0.2.20'")
+        assert await _access(b, two, address="192.0.2.20") == two
+        # Two without a key do not stand in each other's way.
+        assert await a.fetchval("SELECT count(*) FROM device_access WHERE host_key IS NULL") == 2
+
+
+async def test_going_back_is_refused_while_a_device_has_access():
+    async with _database(THIS) as (url, connect):
+        db = await connect()
+        host = await _host(db)
+        await _access(db, host)
+        await _put(db, "device_visits", **await _open(db, host, await _chat(db)))
+        shape = await _shape(db)
+        done = _run_alembic(url, "downgrade", BEFORE)
+        assert done.returncode != 0 and "1 devices have access" in done.stdout + done.stderr
+        assert await _shape(db) == shape
+        assert await db.fetchval("SELECT host_id FROM device_access") == host
+        assert await db.fetchval("SELECT version_num FROM alembic_version") == THIS
+        # The record of visits alone does not stop it.
+        await db.execute("DELETE FROM device_access")
+        _alembic(url, "downgrade", BEFORE)
+        assert (await _shape(db))["columns"] == []

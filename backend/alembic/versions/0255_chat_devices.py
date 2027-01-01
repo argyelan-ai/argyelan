@@ -6,9 +6,9 @@ per host. ``hosts`` and ``credentials`` cannot be deleted under it (RESTRICT).
 not on the access, so the record stays when the access goes. ``device_runs``:
 one command in a visit.
 
-Three partial unique indexes carry the rules two requests at once could break:
-one open ask and one open window per chat and device, and one command at a
-time per device (``holds``).
+Unique indexes carry the rules two requests at once could break: one open ask
+and one open window per chat and device, one command at a time per device
+(``holds``), and one device per machine (host key, address).
 
 ``chat_sent_messages.by_mc``: MC wrote the message in the person's name. Old
 rows are false; a constant default, so Postgres does not rewrite the table. It
@@ -17,7 +17,9 @@ has no copy in the shadow schema (0236).
 ``hosts.devices_hidden``: the person took this host off the list of devices for
 chats; it stays in the registry of the models. Existing hosts are false.
 
-Nothing writes any of this yet. Way back: the tables and both columns go.
+Way back: the tables and both columns go, and with them the record of visits
+and runs. It is refused while a device has access: MC would forget on which
+machines its keys are.
 
 Revision ID: 0255_chat_devices
 Revises: 0254_cost_by_kind
@@ -25,7 +27,7 @@ Revises: 0254_cost_by_kind
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 revision = "0255_chat_devices"
 down_revision = "0254_cost_by_kind"
@@ -44,6 +46,10 @@ _ACCESS_CHECKS = {
     "ck_device_access_ready": "state <> 'ready' OR host_key IS NOT NULL",
     "ck_device_access_setup": "(setup_hash IS NULL) = (setup_until IS NULL)",
     "ck_device_access_removing": "state <> 'removing' OR removing_since IS NOT NULL",
+    "ck_device_access_removing_no_word": "state <> 'removing' OR setup_hash IS NULL",
+    "ck_device_access_host_key":
+        "host_key IS NULL OR (host_key LIKE 'ssh-ed25519 %' AND host_key NOT LIKE 'ssh-ed25519 % %')",
+    "ck_device_access_address": "address = lower(address)",
 }
 _VISIT_CHECKS = {
     "ck_device_visits_state": "state IN ('asked', 'open', 'declined', 'ended', 'lapsed')",
@@ -55,10 +61,13 @@ _VISIT_CHECKS = {
     "ck_device_visits_asked": "state <> 'asked' OR (asked_at IS NOT NULL AND ask_until IS NOT NULL)",
     "ck_device_visits_open":
         "state <> 'open' OR (span IS NOT NULL AND opened_at IS NOT NULL AND until IS NOT NULL)",
+    "ck_device_visits_ended_at": "(state IN ('asked', 'open')) = (ended_at IS NULL)",
+    "ck_device_visits_ended": "state <> 'ended' OR ended_why IS NOT NULL",
 }
 _RUN_CHECKS = {
     "ck_device_runs_state": "state IN ('running', 'ok', 'failed', 'stopped', 'unknown')",
     "ck_device_runs_running_holds": "state <> 'running' OR holds",
+    "ck_device_runs_done_lets_go": "state IN ('running', 'unknown') OR NOT holds",
     "ck_device_runs_limit": "limit_s BETWEEN 1 AND 600",
 }
 
@@ -92,7 +101,9 @@ def upgrade() -> None:
         sa.Column("created_at", _TIME, nullable=False, server_default=_NOW),
         sa.Column("updated_at", _TIME, nullable=False, server_default=_NOW),
         *_checks(_ACCESS_CHECKS),
+        sa.UniqueConstraint("host_key", name="uq_device_access_host_key"),
     )
+    _one_row_where("uq_device_access_address", "device_access", ["address"], "state <> 'removing'")
     op.create_table(
         "device_visits",
         sa.Column("id", sa.Uuid(), primary_key=True),
@@ -152,6 +163,13 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if not context.is_offline_mode():
+        kept = op.get_bind().execute(sa.text("SELECT count(*) FROM device_access")).scalar_one()
+        if kept:
+            raise RuntimeError(
+                f"{kept} devices have access: going back would forget on which machines MC's keys are. "
+                "Remove the access of each device first (Settings, Devices), or restore the backup from before the update."
+            )
     with op.batch_alter_table("chat_sent_messages") as batch:
         batch.drop_column("by_mc")
     op.drop_table("device_runs")

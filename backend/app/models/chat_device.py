@@ -7,7 +7,7 @@ a key of its own and those fields stay empty for such a device.
 
 What may be there once only is a matter of the database, not of the code: one
 open window and one open ask per chat and device, one command at a time per
-device.
+device, and one device per machine (its host key, its address).
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     false,
     text,
@@ -65,6 +66,11 @@ ACCESS_CHECKS = {
     "ck_device_access_ready": "state <> 'ready' OR host_key IS NOT NULL",
     "ck_device_access_setup": "(setup_hash IS NULL) = (setup_until IS NULL)",
     "ck_device_access_removing": "state <> 'removing' OR removing_since IS NOT NULL",
+    "ck_device_access_removing_no_word": "state <> 'removing' OR setup_hash IS NULL",
+    # Two words, no comment: with one, the same key could stand there twice.
+    "ck_device_access_host_key":
+        "host_key IS NULL OR (host_key LIKE 'ssh-ed25519 %' AND host_key NOT LIKE 'ssh-ed25519 % %')",
+    "ck_device_access_address": "address = lower(address)",
 }
 VISIT_CHECKS = {
     "ck_device_visits_state": _one_of("state", VISIT_STATES),
@@ -73,10 +79,14 @@ VISIT_CHECKS = {
     "ck_device_visits_ended_why": _one_of("ended_why", VISIT_ENDS, empty=True),
     "ck_device_visits_asked": "state <> 'asked' OR (asked_at IS NOT NULL AND ask_until IS NOT NULL)",
     "ck_device_visits_open": "state <> 'open' OR (span IS NOT NULL AND opened_at IS NOT NULL AND until IS NOT NULL)",
+    # Also a "No" has its time: whether the person wrote since is asked by it.
+    "ck_device_visits_ended_at": "(state IN ('asked', 'open')) = (ended_at IS NULL)",
+    "ck_device_visits_ended": "state <> 'ended' OR ended_why IS NOT NULL",
 }
 RUN_CHECKS = {
     "ck_device_runs_state": _one_of("state", RUN_STATES),
     "ck_device_runs_running_holds": "state <> 'running' OR holds",
+    "ck_device_runs_done_lets_go": "state IN ('running', 'unknown') OR NOT holds",
     "ck_device_runs_limit": f"limit_s BETWEEN 1 AND {RUN_LIMIT_S}",
 }
 
@@ -101,7 +111,12 @@ class DeviceAccess(SQLModel, table=True):
     """What MC needs to reach a device for chats; at most one per host."""
 
     __tablename__ = "device_access"
-    __table_args__ = _checks(ACCESS_CHECKS)
+    __table_args__ = (
+        *_checks(ACCESS_CHECKS),
+        UniqueConstraint("host_key", name="uq_device_access_host_key"),
+        # Not while it is being removed: another machine may have got the address.
+        _one_row_where("uq_device_access_address", "state <> 'removing'", "address"),
+    )
 
     #: RESTRICT, as for the key: a device that still has MC's key on it must
     #: not be forgotten by deleting its row.
@@ -115,8 +130,8 @@ class DeviceAccess(SQLModel, table=True):
     state: str = Field(default="waiting", sa_column=Column(String(20), nullable=False, server_default="waiting"))
     #: No chat gets in, and none may ask.
     locked: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
-    #: The whole public key line, as the device reported it or the person
-    #: pasted it. Never learned from a connection, never taken over from
+    #: The public key line without its comment, as the device reported it or
+    #: the person pasted it. Never learned from a connection, never taken over from
     #: ``hosts.ssh_host_key``.
     host_key: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     host_key_at: datetime | None = Field(default=None, sa_column=_time())
@@ -146,6 +161,7 @@ class DeviceVisit(SQLModel, table=True):
         Index("ix_device_visits_state_until", "state", "until"),
     )
 
+    #: Also the id of the ask. A window without an ask gets it from the client.
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     host_id: uuid.UUID | None = Field(default=None, foreign_key="hosts.id", nullable=True, ondelete="SET NULL")
     #: As it was called then.

@@ -6,7 +6,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from tests.test_places_migration_0246 import _alembic
+from tests.test_places_migration_0246 import _alembic, _run_alembic
 
 BEFORE, THIS = "0254_cost_by_kind", "0255_chat_devices"
 TABLES = ("device_access", "device_visits", "device_runs")
@@ -32,14 +32,8 @@ def _said(engine: Any) -> dict[str, Any]:
     return said
 
 
-def test_up_down_and_model_matches(tmp_path):
-    import sqlalchemy as sa
-
-    from app.models import ChatSentMessage, Host
-    from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit
-
-    path = tmp_path / "devices.db"
-    url = f"sqlite+aiosqlite:///{path}"
+def _before(path) -> str:
+    """A database at the revision before, with one host and one message."""
     con = sqlite3.connect(path)
     con.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
     con.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (BEFORE,))
@@ -50,7 +44,17 @@ def test_up_down_and_model_matches(tmp_path):
     con.execute("INSERT INTO chat_sent_messages (id, text) VALUES (?, 'hello')", ("a" * 32,))
     con.commit()
     con.close()
+    return f"sqlite+aiosqlite:///{path}"
 
+
+def test_up_down_and_model_matches(tmp_path):
+    import sqlalchemy as sa
+
+    from app.models import ChatSentMessage, Host
+    from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit
+
+    path = tmp_path / "devices.db"
+    url = _before(path)
     _alembic(url, "upgrade", THIS)
     engine = sa.create_engine(f"sqlite:///{path}")
     migrated = _said(engine)
@@ -86,6 +90,44 @@ def test_up_down_and_model_matches(tmp_path):
     for name in TABLES:
         for what, value in modelled[name].items():
             assert migrated[name][what] == value, f"{name}: {what}"
+
+
+def test_going_back_is_refused_while_a_device_has_access(tmp_path):
+    path = tmp_path / "devices.db"
+    url = _before(path)
+    _alembic(url, "upgrade", THIS)
+    con = sqlite3.connect(path)
+    con.execute("INSERT INTO device_access (host_id, address, account, credential_id) VALUES (?, 'a.example', 'x', ?)",
+                ("b" * 32, "c" * 32))
+    con.execute("INSERT INTO device_visits (id, host_id, host_name, state, ended_at) "
+                "VALUES (?, ?, 'windows-pc', 'declined', '2027-01-01')", ("d" * 32, "b" * 32))
+    con.commit()
+    done = _run_alembic(url, "downgrade", BEFORE)
+    assert done.returncode != 0 and "1 devices have access" in done.stdout + done.stderr
+    assert {r[0] for r in con.execute("SELECT name FROM sqlite_master")} >= {*TABLES}
+    assert con.execute("SELECT count(*) FROM device_access").fetchone() == (1,)
+    assert con.execute("SELECT version_num FROM alembic_version").fetchone() == (THIS,)
+    assert con.execute("SELECT devices_hidden FROM hosts").fetchone() == (0,)
+    # The record of visits alone does not stop it.
+    con.execute("DELETE FROM device_access")
+    con.commit()
+    con.close()
+    _alembic(url, "downgrade", BEFORE)
+    con = sqlite3.connect(path)
+    assert not {r[0] for r in con.execute("SELECT name FROM sqlite_master")} & {*TABLES}
+    con.close()
+
+
+def test_what_a_new_row_says_by_itself():
+    """A wrong default would hide every new host, or call every message MC's."""
+    from app.models import ChatSentMessage, Host
+    from app.models.chat_device import DeviceAccess, DeviceRun
+
+    for model, name, value in ((ChatSentMessage, "by_mc", False), (Host, "devices_hidden", False),
+                               (DeviceAccess, "locked", False), (DeviceRun, "output_cut", False), (DeviceRun, "holds", True)):
+        column = model.__table__.columns[name]
+        assert getattr(model(), name) is value, name
+        assert str(getattr(column.server_default.arg, "text", column.server_default.arg)).lower() == str(value).lower(), name
 
 
 def test_a_run_has_no_id_of_its_own():

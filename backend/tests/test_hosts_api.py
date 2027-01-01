@@ -207,6 +207,18 @@ async def test_list_hosts_never_leaks_agent_token_hash(client, auth_client, asyn
 
 
 @pytest.mark.asyncio
+async def test_hosts_do_not_tell_who_is_off_the_list_of_devices(client, auth_client, async_session):
+    """``devices_hidden`` belongs to the devices for chats, not to this list."""
+    async_session.add(Host(slug="node-h", display_name="Node H", kind="local", devices_hidden=True))
+    await async_session.commit()
+    viewer = await client.get("/api/v1/hosts", headers={"Authorization": f"Bearer {await _viewer_token()}"})
+    for answer in (await auth_client.get("/api/v1/hosts"), viewer):
+        assert answer.status_code == 200, answer.text
+        assert [h["slug"] for h in answer.json()] == ["node-h"]
+        assert "devices_hidden" not in answer.json()[0]
+
+
+@pytest.mark.asyncio
 async def test_list_hosts_hides_telemetry_and_inventory_from_viewer_only(
     client, auth_client, async_session
 ):

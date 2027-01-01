@@ -207,6 +207,7 @@ def _serialize_host(host: Host, current_user) -> dict:
     """
     data = host.model_dump(mode="json")
     data.pop("agent_token_hash", None)
+    data.pop("devices_hidden", None)  # of the devices for chats, not of this registry
     # SSH host key (TOFU): public keys, not secrets — the fingerprints are
     # what an operator compares with `ssh-keygen -lf` on the box.
     data["ssh_host_key_fingerprint"] = ssh_host_keys.fingerprint(host.ssh_host_key)
