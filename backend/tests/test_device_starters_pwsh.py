@@ -109,6 +109,12 @@ def test_without_a_job_the_script_never_runs(broken):
     assert lines[1:] == [f"{N} end 70 no_job"]
 
 
+def test_any_error_before_the_script_is_enough():
+    """Also one PowerShell would only print and step over, with a job that works."""
+    source = starter().replace("Add-Type -TypeDefinition", "Write-Error 'something'\nAdd-Type -TypeDefinition")
+    assert run(deaf(source))[1:] == [f"{N} end 70 no_job"]
+
+
 @pytest.mark.parametrize("broken", [
     {"Terminate": "return false;"},  # the one process stays
     {"Query": "b[40]=(byte)n; return ++asked==1;", "Terminate": "return true;} static int asked; static bool x(){return true;"},
@@ -124,7 +130,7 @@ def test_an_error_behind_the_script_says_no_end():
 
 
 @pytest.mark.parametrize("before, ran", [
-    ("", True), ("\ufeff", True), ("\u00b4\u2557\u2510", True),  # a byte order mark, also read in an old code page
+    ("", True), ("\ufeff", True), ("\u00b4\u2557\u2510", True),  # a BOM, also read in an old code page
     ("!", True), ("%%%", True), ("A", False), ("AAAA*", False),
 ])
 def test_an_unreadable_script_is_an_error_and_never_done_0(before, ran):
