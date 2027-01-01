@@ -320,7 +320,7 @@ def test_a_round_error_does_not_end_the_thread(tmp_path):
 
 
 def test_a_no_is_asked_again_and_ending_reads_afresh(monkeypatch):
-    """Between fork and exec a process does not show its mark yet."""
+    """Between fork and exec a process does not show its tag yet."""
     import builtins
     import io
 
@@ -332,7 +332,7 @@ def test_a_no_is_asked_again_and_ending_reads_afresh(monkeypatch):
     def fake(path, *a, **k):
         return io.BytesIO(said[0]) if str(path) == "/proc/4242/environ" else real(path, *a, **k)
 
-    now = [100.0]
+    now = [50.0]
     monkeypatch.setattr(builtins, "open", fake)
     monkeypatch.setattr(acp_client.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(acp_client, "_processes", lambda: {4242: (1, "77")})
