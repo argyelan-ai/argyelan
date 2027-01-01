@@ -14,7 +14,10 @@ time per device (``holds``).
 rows are false; a constant default, so Postgres does not rewrite the table. It
 has no copy in the shadow schema (0236).
 
-Nothing writes any of this yet. Way back: the tables and the column go.
+``hosts.devices_hidden``: the person took this host off the list of devices for
+chats; it stays in the registry of the models. Existing hosts are false.
+
+Nothing writes any of this yet. Way back: the tables and both columns go.
 
 Revision ID: 0255_chat_devices
 Revises: 0254_cost_by_kind
@@ -144,6 +147,8 @@ def upgrade() -> None:
     op.create_index("ix_device_runs_visit_started", "device_runs", ["visit_id", "started_at"])
     with op.batch_alter_table("chat_sent_messages") as batch:
         batch.add_column(sa.Column("by_mc", sa.Boolean(), nullable=False, server_default=sa.false()))
+    with op.batch_alter_table("hosts") as batch:
+        batch.add_column(sa.Column("devices_hidden", sa.Boolean(), nullable=False, server_default=sa.false()))
 
 
 def downgrade() -> None:
@@ -152,3 +157,5 @@ def downgrade() -> None:
     op.drop_table("device_runs")
     op.drop_table("device_visits")
     op.drop_table("device_access")
+    with op.batch_alter_table("hosts") as batch:
+        batch.drop_column("devices_hidden")

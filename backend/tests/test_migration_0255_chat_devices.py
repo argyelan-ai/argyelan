@@ -35,7 +35,7 @@ def _said(engine: Any) -> dict[str, Any]:
 def test_up_down_and_model_matches(tmp_path):
     import sqlalchemy as sa
 
-    from app.models import ChatSentMessage
+    from app.models import ChatSentMessage, Host
     from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit
 
     path = tmp_path / "devices.db"
@@ -45,6 +45,7 @@ def test_up_down_and_model_matches(tmp_path):
     con.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (BEFORE,))
     for table in ("hosts", "credentials", "chats", "users"):
         con.execute(f"CREATE TABLE {table} (id CHAR(32) PRIMARY KEY)")
+    con.execute("INSERT INTO hosts (id) VALUES (?)", ("b" * 32,))
     con.execute("CREATE TABLE chat_sent_messages (id CHAR(32) PRIMARY KEY, text TEXT NOT NULL)")
     con.execute("INSERT INTO chat_sent_messages (id, text) VALUES (?, 'hello')", ("a" * 32,))
     con.commit()
@@ -55,11 +56,13 @@ def test_up_down_and_model_matches(tmp_path):
     migrated = _said(engine)
     assert [name for name, *_ in migrated["device_runs"]["indexes"]] == [
         "ix_device_runs_visit_started", "uq_device_runs_holds"]
-    by_mc = {c["name"]: c for c in sa.inspect(engine).get_columns("chat_sent_messages")}["by_mc"]
-    col = ChatSentMessage.__table__.columns["by_mc"]
-    assert by_mc["nullable"] is col.nullable is False
-    assert by_mc["type"].compile(dialect=engine.dialect) == col.type.compile(dialect=engine.dialect)
+    for model, name in ((ChatSentMessage, "by_mc"), (Host, "devices_hidden")):
+        got = {c["name"]: c for c in sa.inspect(engine).get_columns(model.__tablename__)}[name]
+        col = model.__table__.columns[name]
+        assert got["nullable"] is col.nullable is False, name
+        assert got["type"].compile(dialect=engine.dialect) == col.type.compile(dialect=engine.dialect), name
     with engine.connect() as c:
+        assert c.execute(sa.text("SELECT devices_hidden FROM hosts")).scalar_one() == 0
         assert c.execute(sa.text("SELECT text, by_mc FROM chat_sent_messages")).one() == ("hello", 0)
     engine.dispose()
 
@@ -67,6 +70,8 @@ def test_up_down_and_model_matches(tmp_path):
     con = sqlite3.connect(path)
     assert not {r[0] for r in con.execute("SELECT name FROM sqlite_master")} & {*TABLES}
     assert {r[1] for r in con.execute("PRAGMA table_info(chat_sent_messages)")} == {"id", "text"}
+    assert [r[1] for r in con.execute("PRAGMA table_info(hosts)")] == ["id"]
+    assert con.execute("SELECT id FROM hosts").fetchone() == ("b" * 32,)
     assert con.execute("SELECT text FROM chat_sent_messages").fetchone() == ("hello",)
     con.close()
 

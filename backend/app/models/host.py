@@ -108,6 +108,10 @@ class Host(SQLModel, table=True):
 
     enabled: bool = Field(default=True, sa_column=Column(Boolean, server_default=text("true"), nullable=False))
     ui_order: int = Field(default=0)
+    # The person took this host off the list of devices for chats. It stays in
+    # the registry, and the model lifecycle does not look at this. Here and
+    # not on device_access, because that row is gone by then.
+    devices_hidden: bool = Field(default=False, sa_column=Column(Boolean, server_default=text("false"), nullable=False))
 
     # ── Recipe switcher P2 (contract 02.09.2026) ─────────────────────────────
     #

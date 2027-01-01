@@ -131,7 +131,7 @@ async def test_up_down_and_up_again_changes_nothing_that_was_there():
                          "VALUES ($1, $2, 'm', 'x', '[]', now(), now())", uuid.uuid4(), chat)
 
         async def kept() -> dict[str, Any]:
-            return {t: await db.fetchrow(f"SELECT jsonb_agg(to_jsonb(t) - 'by_mc' ORDER BY t.id) AS rows, "
+            return {t: await db.fetchrow(f"SELECT jsonb_agg(to_jsonb(t) - 'by_mc' - 'devices_hidden' ORDER BY t.id) AS rows, "
                                          f"pg_relation_filenode('{t}') AS file FROM {t} t") for t in KEPT}
 
         before = await kept()
@@ -140,6 +140,7 @@ async def test_up_down_and_up_again_changes_nothing_that_was_there():
         await db.reload_schema_state()
         assert await kept() == before, "a row changed, or a table was rewritten"
         assert await db.fetchval("SELECT by_mc FROM chat_sent_messages") is False
+        assert await db.fetchval("SELECT bool_or(devices_hidden) FROM hosts") is False
         migrated = await _shape(db)
         assert any("WHERE holds" in line for line in migrated["indexes"])
         # The shadow copies chats, sessions and events: nothing of this is there.
@@ -149,8 +150,9 @@ async def test_up_down_and_up_again_changes_nothing_that_was_there():
         _alembic(url, "downgrade", BEFORE)
         await db.reload_schema_state()
         assert await _shape(db) == {"columns": [], "constraints": [], "indexes": []}
-        with raises(asyncpg.UndefinedColumnError):
-            await db.fetchval("SELECT by_mc FROM chat_sent_messages")
+        for gone in ("by_mc FROM chat_sent_messages", "devices_hidden FROM hosts"):
+            with raises(asyncpg.UndefinedColumnError):
+                await db.fetchval(f"SELECT {gone}")
         assert {t: r["rows"] for t, r in (await kept()).items()} == {t: r["rows"] for t, r in before.items()}
 
         # Made from the model, they are the same tables.
