@@ -8,6 +8,7 @@ import io
 import logging
 import os
 import re
+import shutil
 import stat
 import tarfile
 from pathlib import Path
@@ -312,6 +313,104 @@ async def test_a_fast_stream_that_is_broken_off_ends(fake_cli):
         assert got.cut == "too_slow"
 
 
+class _FakeStream:
+    def __init__(self, chunks: list[bytes]):
+        self.chunks = list(chunks)
+
+    async def read(self, _n: int = -1) -> bytes:
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+class _FakeProcess:
+    def __init__(self, chunks: list[bytes], returncode: int | None):
+        self.stdout = _FakeStream(chunks)
+        self.stderr = _FakeStream([])
+        self.returncode = returncode
+        self.killed = False
+        self.communicated = False
+
+    async def wait(self) -> int:
+        return self.returncode if self.returncode is not None else 0
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+    async def communicate(self) -> tuple[bytes, bytes]:
+        self.communicated = True
+        return b"", b""
+
+
+async def test_the_size_limit_counts_all_chunks_together(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    proc = _FakeProcess([b"a" * 6, b"b" * 6], 0)
+
+    async def subprocess(args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(docker_gateway, "create_subprocess", subprocess)
+    got = await place_pictures.docker_archive("c:/p", out, 10, 30)
+    assert got.cut == "too_large"
+    assert out.stat().st_size == 10
+
+
+async def test_docker_archive_runs_docker_cp_to_stdout(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    proc = _FakeProcess([], 0)
+    seen = []
+
+    async def subprocess(args, **kwargs):
+        seen.append((args, kwargs))
+        return proc
+
+    monkeypatch.setattr(docker_gateway, "create_subprocess", subprocess)
+    got = await place_pictures.docker_archive("c:/p", out, 10, 30)
+    assert got.cut is None
+    assert [call[0] for call in seen] == [["cp", "c:/p", "-"]]
+    assert seen[0][1]["stdout"] == asyncio.subprocess.PIPE
+    assert seen[0][1]["stderr"] == asyncio.subprocess.PIPE
+
+
+async def test_a_stopped_copy_ends_the_program_still_running(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    proc = _FakeProcess([b"a" * 20], None)
+
+    async def subprocess(args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(docker_gateway, "create_subprocess", subprocess)
+    got = await place_pictures.docker_archive("c:/p", out, 10, 30)
+    assert got.cut == "too_large"
+    assert proc.killed and proc.communicated
+
+
+async def test_both_copies_get_the_time_limit(tmp_path, monkeypatch):
+    folder = tmp_path / "folder"
+    calls = []
+
+    def tar_with_link(path: Path) -> None:
+        with tarfile.open(path, "w") as tar:
+            info = tarfile.TarInfo("blobs")
+            info.type, info.linkname = tarfile.SYMTYPE, "elsewhere"
+            tar.addfile(info)
+
+    def empty_tar(path: Path) -> None:
+        with tarfile.open(path, "w"):
+            pass
+
+    async def copy(source, dest, limit, seconds):
+        calls.append((source, limit, seconds))
+        (tar_with_link if len(calls) == 1 else empty_tar)(dest)
+        return place_pictures.Archive(0)
+
+    monkeypatch.setattr(place_pictures, "MAX_BYTES", 9876)
+    monkeypatch.setattr(place_pictures, "MAX_SECONDS", 12.5)
+    assert await place_pictures.keep(copy, "c", folder, places.PLACE_UID,
+                                     lambda path: shutil.rmtree(path, ignore_errors=True))
+    assert len(calls) == 2
+    assert [call[1:] for call in calls] == [(9876, 12.5), (9876, 12.5)]
+
+
 # ── only real files are read ────────────────────────────────────────────────
 
 
@@ -362,6 +461,14 @@ def test_what_is_written_and_read_is_limited(tmp_path, monkeypatch, limit, value
     assert place_pictures._take(tar, tmp_path / "omp", tmp_path / "tmp", places.PLACE_UID) == why
     found = {p.name for p in (tmp_path / "omp" / ".blobs").iterdir()}
     assert found == ({ONE} if why == "too_large" else {ONE, TWO})
+
+
+def test_the_take_limit_counts_the_sum_of_all_pictures(tmp_path, monkeypatch):
+    tar = _tar_of(tmp_path, {ONE: b"1" * 600, TWO: b"2" * 600})
+    (tmp_path / "omp").mkdir()
+    monkeypatch.setattr(place_pictures, "MAX_BYTES", 1000)
+    assert place_pictures._take(tar, tmp_path / "omp", tmp_path / "tmp", places.PLACE_UID) == "too_large"
+    assert {p.name for p in (tmp_path / "omp" / ".blobs").iterdir()} == {ONE}
 
 
 async def test_a_limit_met_while_taking_is_said(rig, caplog, monkeypatch):

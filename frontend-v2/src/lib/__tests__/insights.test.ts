@@ -32,6 +32,19 @@ describe("the page's own functions send exactly what the routes were asked", () 
       body: recorded[name].body,
     });
   });
+
+  it.each([true, false])("setSourceEnded(%s) uses the ended route", async (ended) => {
+    const answer = { source: "terminal", ended, ended_at: ended ? "2026-12-20T12:00:00+00:00" : null };
+    const fetched = vi.fn(async (_url: string, _init?: RequestInit) => new Response(JSON.stringify(answer), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetched);
+    await expect(api.intelligence.setSourceEnded("terminal", ended)).resolves.toEqual(answer);
+    const [url, init] = fetched.mock.calls[0];
+    expect({ method: init?.method, path: url, body: JSON.parse(String(init?.body)) }).toEqual({
+      method: "PUT",
+      path: "/api/v1/intelligence/usage-sources/terminal/ended",
+      body: { ended },
+    });
+  });
 });
 
 /** Sum of the rows; null when none has a price. */

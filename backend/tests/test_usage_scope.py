@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel import select
 
+from app.models.app_setting import AppSetting
 from app.models.model_usage import ModelUsageEvent, ModelUsageHarvestState
 from app.models.runtime_token import RuntimeTokenCounter, RuntimeTokenHour
 from app.services import usage_scope
@@ -118,6 +119,27 @@ async def test_switch_is_off_by_default_and_follows_the_saved_value(session):
     assert await usage_scope.machine_enabled(session) is True
     await usage_scope.set_machine(session, False)
     assert await usage_scope.machine_enabled(session) is False
+
+
+async def test_ending_clearing_and_ending_again_updates_the_setting_in_utc(session, monkeypatch):
+    first = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+    seen_now = []
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            seen_now.append(tz)
+            return cls(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+
+    monkeypatch.setattr(usage_scope, "datetime", FixedDateTime)
+    assert await usage_scope.set_source_ended(session, "terminal", True, at=first) == first
+    assert await usage_scope.set_source_ended(session, "terminal", False) is None
+    again = await usage_scope.set_source_ended(session, "terminal", True)
+    assert again == datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+    assert seen_now == [timezone.utc]
+    rows = (await session.exec(select(AppSetting).where(AppSetting.key == usage_scope.ENDED_KEY))).all()
+    assert len(rows) == 1
+    assert json.loads(rows[0].value) == {"terminal": "2026-12-20T12:00:00+00:00"}
 
 
 # ── off: nothing outside Argyelan is read ─────────────────────────────────
