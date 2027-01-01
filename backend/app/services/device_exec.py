@@ -19,6 +19,9 @@ What must stay true here:
   general key, file, agent, password or ssh configuration. No key = :class:`NoKey`.
 * The device must present exactly the pinned host key. This module never learns
   one and never writes to ``hosts``.
+* No way leads to a running script without a group around it: any error of the
+  starter before that ends it with ``no_job``, any later one ends it at once, and
+  the system empties the group with it.
 * Nothing is sent before ``started`` has said yes, and a run is never started twice.
 * Nothing of script, output, ``N`` or key reaches a log or an exception text.
 
@@ -216,6 +219,8 @@ async def _connect(target: Target) -> asyncssh.SSHClientConnection:
         )
     except (OSError, asyncssh.Error) as exc:  # TimeoutError is an OSError
         why = _why(exc, answered)
+    except (ValueError, OverflowError):  # an address, port or account nobody can use
+        why = "off"
     raise Unreachable(why)  # outside of the except block: the cause names the address
 
 
@@ -278,8 +283,8 @@ async def run(
     """
     shell = _shell(target.system)
     code = script.encode("utf-8")
-    if len(code) > MAX_SCRIPT:
-        raise ValueError(f"script over {MAX_SCRIPT} bytes")
+    if not 1 <= len(code) <= MAX_SCRIPT:
+        raise ValueError(f"script must be 1 to {MAX_SCRIPT} bytes")
     if type(limit_s) is not int or not 1 <= limit_s <= MAX_LIMIT_S:
         raise ValueError(f"limit_s must be 1 to {MAX_LIMIT_S}")
     if stop.is_set():

@@ -28,6 +28,7 @@ from app.services import device_exec
 from app.services.device_exec import Ended, NoKey, Shell, Target, Unreachable
 from app.services.encryption import encrypt
 from tests.conftest import test_engine
+from tests.device_linux.relay import Relay
 
 KEY, OTHER_KEY = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
 PID, PID_STARTED = 4711, 639029318301234567
@@ -49,6 +50,7 @@ class Device:
         self.fits = [public(KEY)]
         self.connections = 0
         self.offered: list[str] = []
+        self.accounts: list[str] = []
         self.passwords: list[str] = []
         self.commands: list[str] = []
         self.n = ""
@@ -89,6 +91,7 @@ class Device:
                 device.open.append(conn)
 
             def begin_auth(self, username):
+                device.accounts.append(username)
                 return True
 
             def password_auth_supported(self):
@@ -259,11 +262,11 @@ async def test_a_made_up_end_line_is_output(device):
     assert await go(device) == Ended("done", 3, lines.decode(), False, 0)
 
 
-@pytest.mark.parametrize("script, limit", [("x" * 5601, 60), ("ü" * 2801, 60), ("x", 0), ("x", 601), ("x", True)])  # lang-de-ok
+@pytest.mark.parametrize("script, limit", [("x" * 5601, 60), ("ü" * 2801, 60), ("", 60), ("x", 0), ("x", 601), ("x", True)])  # lang-de-ok
 async def test_outside_of_the_limits_nothing_is_opened(device, script, limit):
     with pytest.raises(ValueError) as caught:
         await go(device, script, limit)
-    assert script not in str(caught.value) or script == "x"
+    assert len(script) < 2 or script not in str(caught.value)
     assert device.connections == 0
 
 
@@ -485,6 +488,52 @@ async def test_a_key_that_is_refused_is_the_only_one_offered(device, other_ways_
     assert caught.value.why == "refused"
     assert set(device.offered) == {public(OTHER_KEY)}
     assert device.passwords == [] and other_ways_in == [] and device.commands == []
+
+
+async def test_account_and_address_are_the_targets_whatever_the_ssh_config_says(device, other_ways_in, tmp_path):
+    made = tmp_path / "proxy-ran"
+    (tmp_path / ".ssh" / "config").write_text(
+        f"Host *\n  User somebody\n  HostName 192.0.2.1\n  Port 1\n  ProxyCommand touch {made}\n")
+    assert (await go(device, account="the-weak-one")).word == "done"
+    assert set(device.accounts) == {"the-weak-one"}
+    assert not made.exists()
+
+
+async def test_end_believes_no_other_device(device):
+    """Whoever answers there with another key: its words are not even asked for."""
+    target = await target_of(device, host_key=public(OTHER_KEY))
+    assert await device_exec.end(target, PID, PID_STARTED) is False
+    assert device.offered == [] and device.commands == []
+
+
+async def test_a_network_that_falls_silent_is_noticed(device, monkeypatch):
+    monkeypatch.setattr(device_exec, "KEEPALIVE_S", 0.1)
+
+    async def talk(device, process, n):
+        while await device.hears(process):
+            pass
+
+    device.talk = talk
+    async with Relay(device.port) as relay:
+
+        async def started(_pid, _pid_started):
+            asyncio.get_running_loop().call_later(0.2, relay.silence)
+            return True
+
+        ended = await asyncio.wait_for(go(device, limit=600, started=started, port=relay.port), 60)
+    assert ended.word == "connection_lost"
+
+
+@pytest.mark.parametrize("bad", [
+    {"address": "x" * 300}, {"address": "a..b"}, {"address": "a\0b"}, {"port": 70_000}, {"port": -1},
+    {"account": "a\u0007b"},
+])
+async def test_an_address_nobody_can_use_is_an_error_of_ours(device, bad):
+    target = await target_of(device, **bad)
+    with pytest.raises(Unreachable) as caught:
+        await device_exec.check(target)
+    assert caught.value.why == "off"
+    assert await device_exec.end(target, PID, PID_STARTED) is False
 
 
 @pytest.mark.parametrize("line", ["", "   ", "ssh-ed25519 nonsense"])

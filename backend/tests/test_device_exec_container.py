@@ -20,7 +20,6 @@ import shutil
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 import asyncssh
@@ -34,6 +33,7 @@ from app.services import device_exec
 from app.services.encryption import encrypt
 from tests.conftest import test_engine
 from tests.device_linux import HERE, shell
+from tests.device_linux.relay import Relay
 
 DOCKER = shutil.which("docker")
 LABEL = "argyelan-test"
@@ -100,8 +100,8 @@ class Box:
         return time.monotonic() - began
 
 
-@contextmanager
-def a_device():
+@pytest.fixture(scope="module")
+def box():
     name = f"argt-sshd-{secrets.token_hex(4)}"
     try:
         docker("build", "-q", "-t", name, "--label", LABEL, str(HERE))
@@ -130,21 +130,8 @@ def a_device():
         docker("rmi", "-f", name, check=False)
 
 
-@pytest.fixture(scope="module")
-def box():
-    with a_device() as box:
-        yield box
-
-
 @pytest.fixture
-async def target(box, target_on):
-    target = await target_on(box)
-    await box.until(lambda living: not living)
-    return target
-
-
-@pytest.fixture
-async def target_on(monkeypatch):
+async def target(box, monkeypatch):
     monkeypatch.setattr("app.database.engine", test_engine)
     monkeypatch.setattr(device_exec, "_shells", dict(device_exec._shells))
     device_exec.register("linux", shell())
@@ -153,11 +140,8 @@ async def target_on(monkeypatch):
                          encrypted_data=encrypt(json.dumps({"private_key_pem": KEY.export_private_key().decode()})))
         s.add(row)
         await s.commit()
-
-    async def on(box: Box) -> device_exec.Target:
-        return device_exec.Target("linux", "127.0.0.1", "device", box.host_key, row.id, box.port)
-
-    yield on
+    await box.until(lambda living: not living)
+    yield device_exec.Target("linux", "127.0.0.1", "device", box.host_key, row.id, box.port)
     async with AsyncSession(test_engine) as s:
         assert (await s.exec(select(Host))).all() == []
 
@@ -326,15 +310,15 @@ async def test_end_ends_a_running_one_and_only_that(box, target):
 # ── the network falls silent ─────────────────────────────────────────────────
 
 
-async def test_a_silent_network(target_on):
-    """Neither side hears that the connection is over. A device of its own: its network is taken away."""
-    with a_device() as box:
-        target = await target_on(box)
+async def test_a_silent_network(box, target):
+    """Neither side hears that the connection is over: a relay in between stops passing anything on."""
+    async with Relay(target.port) as relay:
+        target = dataclasses.replace(target, port=relay.port)
         short, long = [], []
         runs = [running(target, "sleep 7005", limit=90, numbers=short),
                 running(target, "sleep 7006", limit=600, numbers=long)]
         await box.until(lambda living: {"sleep 7005", "sleep 7006"} <= set(living))
-        await asyncio.to_thread(docker, "network", "disconnect", box.name, box.name)
+        relay.silence()
         began = time.monotonic()
 
         assert await device_exec.end(target, *long) is False
@@ -348,12 +332,9 @@ async def test_a_silent_network(target_on):
         assert "sleep 7006" in await asyncio.to_thread(box.scripts)
         assert await device_exec.end(target, *long) is False
 
-        await asyncio.to_thread(docker, "network", "connect", box.name, box.name)
-        target = dataclasses.replace(target, port=await asyncio.to_thread(lambda: box.port))  # may be another one
-        until = time.monotonic() + 30
-        while not await device_exec.end(target, *long):
-            assert time.monotonic() < until, "the device did not come back"
-            await asyncio.sleep(0.5)
+        relay.speak()
+        assert "sleep 7006" in await asyncio.to_thread(box.scripts)
+        assert await device_exec.end(target, *long) is True
         await box.until(lambda living: not living)
 
 
