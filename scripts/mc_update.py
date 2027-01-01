@@ -1473,7 +1473,8 @@ class Engine:
 
     def backup_env(self) -> Dict[str, str]:
         """backup.sh talks to this install's stack under its real project name."""
-        return {"COMPOSE_PROJECT_NAME": self.project(), "MC_INSTALL_DIR": str(self.repo)}
+        return {"COMPOSE_PROJECT_NAME": self.project(), "MC_INSTALL_DIR": str(self.repo),
+                "MC_RESTORE_FROM_UPDATE": "1"}
 
     # ── hand-over to the target's engine ───────────────────────────────────
 
@@ -1803,8 +1804,12 @@ class Engine:
         cp = self.sh(["bash", str(script), "restore", str(f), "--yes", "--no-safety-copy", "--keep-env"],
                      check=False, env=self.backup_env(), timeout=3600)
         if cp.returncode != 0:
-            tail = " | ".join((cp.stderr or cp.stdout or "").strip().splitlines()[-3:])
-            raise UpdateError(f"the database restore failed ({tail})")
+            lines = [ln for ln in (cp.stderr or cp.stdout or "").strip().splitlines() if ln.strip()]
+            reason = lines[-1] if lines else "backup.sh exited without a reason"
+            raise UpdateError(f"the database restore failed ({reason})")
+        for line in (cp.stdout or "").splitlines():
+            if line.startswith("The previous database is kept as "):
+                self.say(line)
         _fault("rolling_back.restored")
         got = self.schema_now()
         if got != rb.get("schema_before"):

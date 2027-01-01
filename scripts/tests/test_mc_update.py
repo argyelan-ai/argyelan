@@ -435,6 +435,8 @@ def _assert_r2(world: World, r, inode: int) -> dict:
     j = world.journal()
     assert j["phase"] == "rolled_back", (j["phase"], j.get("error"), r.stdout + r.stderr)
     assert j["rollback"]["path"] == "R2"
+    assert "The previous database is kept as mission_control_old_" in r.stdout
+    assert "up -d" not in r.stdout + r.stderr
     st = world.get_state()
     assert st["schema"] == "0001" == j["rollback"]["schema_before"]
     assert st["db_history"] == ["dropped", "restored"]
@@ -563,6 +565,8 @@ def test_failed_restore_ends_rollback_failed_on_the_new_code(world: World):
     j = world.journal()
     assert j["phase"] == "rollback_failed"
     assert "restore" in j["error"]
+    assert "RESTORE FAILED" in j["error"]
+    assert "up -d" not in r.stdout + r.stderr
     assert world.head_tag() == "v0.2.0"
     assert world.get_state()["drain"] is not None
 

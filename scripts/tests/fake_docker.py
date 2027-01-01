@@ -191,10 +191,81 @@ def main(argv):
         cmd = [a for a in args[1:] if a != "-T"][1:]   # drop "-T" and the service
         if cmd[:1] == ["pg_dump"]:
             return pg_dump(s)
+        if cmd[:1] == ["df"]:
+            print("Filesystem 1024-blocks Used Available Capacity Mounted on")
+            print("/dev/fake 999999999 1 999999999 1% /var/lib/postgresql/data")
+            return 0
         if cmd[:1] == ["psql"] and "-c" in cmd:
-            # backup.sh restore: DROP DATABASE … / CREATE DATABASE …
+            sqls = [cmd[i + 1] for i, a in enumerate(cmd) if a == "-c" and i + 1 < len(cmd)]
+            sql = "\n".join(sqls)
+            if "current_setting('data_directory')" in sql:
+                if s.get("database_exists", True):
+                    print("1|4096|/var/lib/postgresql/data|/var/lib/postgresql/data/pg_wal")
+                else:
+                    print("0|0|/var/lib/postgresql/data|/var/lib/postgresql/data/pg_wal")
+                return 0
+            if "datname ~" in sql:
+                for name in s.get("leftovers", []):
+                    print(f"{name}|4096")
+                return 0
+            if "datname IN (" in sql:
+                names = []
+                if s.get("database_exists", True):
+                    names.append("mission_control")
+                if s.get("staging_db"):
+                    names.append(s["staging_db"])
+                if s.get("old_db"):
+                    names.append(s["old_db"])
+                for name in names:
+                    print(f"{name}|4096")
+                return 0
+            if "pg_database_size" in sql:
+                if s.get("database_exists", True):
+                    print("1|4096|/var/lib/postgresql/data|/var/lib/postgresql/data/pg_wal")
+                else:
+                    print("0|0|/var/lib/postgresql/data|/var/lib/postgresql/data/pg_wal")
+                return 0
+            if "CREATE DATABASE" in sql:
+                name = sql.split("CREATE DATABASE", 1)[1].strip().split()[0].strip('"')
+                s["staging_db"] = name
+                s["staging_schema"] = None
+                s.setdefault("db_history", [])
+                save(s)
+                return 0
+            if "ALTER DATABASE" in sql:
+                for q in sqls:
+                    if "RENAME TO" not in q:
+                        continue
+                    before = q.split("ALTER DATABASE", 1)[1].split("RENAME TO")[0].strip().strip('"')
+                    after = q.split("RENAME TO", 1)[1].split(";")[0].strip().strip('"')
+                    if "_old_" in after:
+                        s["old_db"] = after
+                        s["old_schema"] = s.get("schema")
+                        s.setdefault("db_history", []).append("dropped")
+                    elif "_old_" in before and after == "mission_control":
+                        s["schema"] = s.get("old_schema")
+                        s["old_db"] = None
+                        s["old_schema"] = None
+                        s.setdefault("db_history", []).append("restored")
+                    elif after == "mission_control":
+                        s["schema"] = s.get("staging_schema")
+                        s["staging_db"] = None
+                        s["staging_schema"] = None
+                        s.setdefault("db_history", []).append("restored")
+                    elif "_restore_" in after:
+                        s["staging_db"] = after
+                        s["staging_schema"] = s.get("schema")
+                save(s)
+                return 0
+            if "DROP DATABASE" in sql:
+                name = sql.split("DROP DATABASE", 1)[1]
+                name = name.split("IF EXISTS", 1)[1] if "IF EXISTS" in name else name
+                name = name.split("WITH", 1)[0].strip().strip(';').strip().strip('"')
+                if name in s.get("leftovers", []):
+                    s["leftovers"] = [x for x in s["leftovers"] if x != name]
+                save(s)
+                return 0
             s["schema"] = None
-            s.setdefault("db_history", []).append("dropped")
             save(s)
             return 0
         if cmd[:1] == ["psql"] and "--single-transaction" in cmd:
@@ -206,8 +277,10 @@ def main(argv):
             for line in dump.splitlines():
                 if line.startswith("-- schema: "):
                     schema = line.split(": ", 1)[1].strip() or None
-            s["schema"] = schema
-            s.setdefault("db_history", []).append("restored")
+            if s.get("staging_db"):
+                s["staging_schema"] = schema
+            else:
+                s["schema"] = schema
             save(s)
             return 0
         sql = args[-1]
@@ -225,6 +298,8 @@ def main(argv):
             if len(seq) > 1:
                 s["in_progress"] = seq[1:]
                 save(s)
+        elif "pg_stat_activity" in sql and "count(*)" in sql:
+            print("0")
         elif sql.startswith("insert into system_state"):
             start = sql.index("'{") + 1
             end = sql.index("}'") + 1

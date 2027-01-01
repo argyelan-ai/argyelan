@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import gzip
 import os
+import shlex
+import signal
 import shutil
 import stat
 import subprocess
@@ -69,10 +71,49 @@ if [[ "${1:-}" == "compose" ]]; then
             shift
             [[ "${1:-}" == "-T" ]] && shift
             shift   # service name (db)
+            if [[ "${1:-}" == "df" && -n "${FAKE_PG_FREE_KB:-}" ]]; then
+                printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'
+                printf '/dev/fake 999999999 1 %s 1%% /var/lib/postgresql/data\n' "$FAKE_PG_FREE_KB"
+                exit 0
+            fi
+            if [[ "${1:-}" == "psql" ]]; then
+                if [[ -n "${FAKE_DB_DOWN_MARKER:-}" && -f "$FAKE_DB_DOWN_MARKER" ]]; then
+                    echo "connection to server failed" >&2
+                    exit 1
+                fi
+                if [[ -n "${FAKE_FAIL_ALTER_ROLE:-}" && "$*" != *" -c "* && "$*" != *"--single-transaction"* && "$*" != *"-tAc"* ]]; then
+                    echo "alter role failed" >&2
+                    exit 1
+                fi
+                if [[ -n "${FAKE_FAIL_ROLLBACK:-}" && "$*" == *"ALLOW_CONNECTIONS true"* && "$*" != *"ALLOW_CONNECTIONS false"* ]]; then
+                    echo "rollback failed" >&2
+                    exit 1
+                fi
+                if [[ -n "${FAKE_DB_DOWN_AFTER_SWAP:-}" && "$*" == *"ALTER DATABASE"* && "$*" == *"RENAME TO"* && "$*" == *"ALLOW_CONNECTIONS false"* ]]; then
+                    "$REAL_DOCKER" exec -i "$PG_CONTAINER" "$@"
+                    rc=$?
+                    : > "$FAKE_DB_DOWN_MARKER"
+                    exit $rc
+                fi
+            fi
             exec "$REAL_DOCKER" exec -i "$PG_CONTAINER" "$@"
             ;;
+        start)
+            if [[ -n "${FAKE_FAIL_START:-}" ]]; then
+                echo "start failed" >&2
+                exit 1
+            fi
+            exit 0
+            ;;
         ps)
-            printf 'db\nbackend\nmc-worker\n'
+            if [[ "$*" == *"--services"* ]]; then
+                printf 'db\nbackend\nmc-worker\n'
+                exit 0
+            fi
+            if [[ "$*" == *" -q "* || "$*" == *"--quiet"* ]]; then
+                printf 'cid-backend\n'
+                exit 0
+            fi
             exit 0
             ;;
         config)
@@ -83,6 +124,10 @@ if [[ "${1:-}" == "compose" ]]; then
             exit 0
             ;;
     esac
+fi
+if [[ "${1:-}" == "inspect" ]]; then
+    printf '%s\n' "${FAKE_BACKEND_HEALTH:-healthy}"
+    exit 0
 fi
 if [[ "${1:-}" == "ps" ]]; then
     shift
@@ -169,7 +214,11 @@ def env(tmp_path: Path, pg_container: str):
     log = tmp_path / "compose.log"
     log.write_text("")
 
-    # fresh database with known content
+    # fresh database with known content, and no leftovers from an earlier test
+    left = _psql(pg_container, "select datname from pg_database where datname like 'mission_control\\_restore\\_%' "
+                               "or datname like 'mission_control\\_old\\_%'", db="postgres")
+    for db in left.stdout.split():
+        _psql(pg_container, f'DROP DATABASE IF EXISTS "{db}" WITH (FORCE)', db="postgres")
     _psql(pg_container, "DROP DATABASE IF EXISTS mission_control WITH (FORCE)", db="postgres")
     _psql(pg_container, "CREATE DATABASE mission_control OWNER mc", db="postgres")
     r = _psql(pg_container, "create table notes(id int primary key, body text);"
@@ -189,6 +238,11 @@ def env(tmp_path: Path, pg_container: str):
     run_env.pop("MC_BACKUP_PASSPHRASE", None)
     run_env.pop("COMPOSE_PROJECT_NAME", None)
     run_env.pop("FAKE_CONTAINERS", None)
+    for key in ("FAKE_FAIL_START", "FAKE_FAIL_ROLLBACK", "FAKE_FAIL_ALTER_ROLE",
+                "FAKE_DB_DOWN_AFTER_SWAP", "FAKE_DB_DOWN_MARKER", "FAKE_BACKEND_HEALTH",
+                "FAKE_PG_FREE_KB", "MC_RESTORE_FROM_UPDATE", "MC_RESTORE_DB_WAIT",
+                "MC_RESTORE_HEALTH_TIMEOUT"):
+        run_env.pop(key, None)
 
     class E:
         pass
@@ -279,9 +333,10 @@ def test_restore_makes_safety_copy_then_stops_backend_and_worker(env):
     idx_stop_worker = next(i for i, ln in enumerate(lines) if " stop " in ln and "mc-worker" in ln)
     idx_drop = next(i for i, ln in enumerate(lines) if "DROP DATABASE" in ln)
     idx_dump = next(i for i, ln in enumerate(lines) if "pg_dump" in ln)
+    idx_start = next(i for i, ln in enumerate(lines) if " start " in ln and "mc-worker" in ln)
     assert idx_dump < idx_stop_backend < idx_drop
     assert idx_stop_worker < idx_drop
-    assert any(" start " in ln and "mc-worker" in ln for ln in lines[idx_drop:])
+    assert idx_start < idx_drop, "the old database is dropped only after the services are back up"
 
 
 def test_newest_damaged_archive_is_never_picked(env):
@@ -566,6 +621,7 @@ def test_a_dump_that_fails_while_loading_leaves_no_half_database(env):
 
     assert r.returncode != 0
     assert "RESTORE FAILED" in r.stderr
+    assert _rows(env.pg) == 5, "the live database must still be the old one"
     exists = _psql(env.pg, "select count(*) from pg_tables where tablename = 'early'")
     assert exists.returncode == 0, exists.stderr
     assert exists.stdout.strip() == "0", "the part before the error must be rolled back"
@@ -581,6 +637,417 @@ def test_backup_dir_equal_to_old_folder_lists_each_backup_once(env):
 
     assert r.returncode == 0, r.stderr
     assert r.stdout.count(dump.name) == 1, r.stdout
+# ── restore: new database beside the old one, swap, keep old until up ──────
+
+def _mission_control_dbs(env) -> list[str]:
+    r = _psql(env.pg, "select datname from pg_database "
+                       "where datname like 'mission_control%' order by datname", db="postgres")
+    assert r.returncode == 0, r.stderr
+    return [ln for ln in r.stdout.splitlines() if ln]
+
+
+def _command_after(text: str, marker: str) -> str:
+    for line in text.splitlines():
+        idx = line.find(marker)
+        if idx >= 0:
+            return line[idx + len(marker):].strip()
+    raise AssertionError(f"no command after {marker!r} in:\n{text}")
+
+
+def _run_printed(env, cmd: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["bash", "-c", cmd], cwd=env.repo, env=env.env,
+                          capture_output=True, text=True, timeout=180)
+
+
+def _last_line(text: str) -> str:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    assert lines, text
+    return lines[-1]
+
+
+def test_restore_loads_staging_swaps_then_drops_old_after_start(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes select g, 'live' from generate_series(6,9) g")
+    env.log.write_text("")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _rows(env.pg) == 5
+    lines = env.log.read_text().splitlines()
+    idx_create = next(i for i, ln in enumerate(lines) if "CREATE DATABASE" in ln)
+    idx_load = next(i for i, ln in enumerate(lines)
+                    if "--single-transaction" in ln and "ALTER DATABASE" not in ln)
+    idx_start = next(i for i, ln in enumerate(lines) if " start " in ln and "mc-worker" in ln)
+    swap_lines = [ln for ln in lines[:idx_start]
+                  if "ALTER DATABASE" in ln and "RENAME TO" in ln]
+    assert len(swap_lines) == 1, "both renames must be in one swap call"
+    swap_line = swap_lines[0]
+    idx_swap = lines.index(swap_line)
+    idx_drop = next(i for i, ln in enumerate(lines) if "DROP DATABASE" in ln and "_old_" in ln)
+    assert idx_create < idx_load < idx_swap < idx_start < idx_drop
+    assert "--single-transaction" in swap_line, "the swap must be one transaction"
+    assert "_old_" in swap_line and "_restore_" in swap_line
+    assert _mission_control_dbs(env) == ["mission_control"]
+
+
+def test_broken_gzip_stream_during_load_keeps_old_data_and_names_leftover(env, tmp_path):
+    """The measured bug: gunzip dies while loading; psql commits a partial
+    copy at EOF. That copy must be a side database, never the live one."""
+    _psql(env.pg, "insert into notes select g, 'n'||g from generate_series(6,1000) g")
+    dump = _make_backup(env)  # 1000 rows
+    _psql(env.pg, "insert into notes values (2000, 'live')")
+    gzbin = tmp_path / "gzbin"
+    gzbin.mkdir()
+    gz = gzbin / "gzip"
+    real_gzip = shlex.quote(shutil.which("gzip") or "/bin/gzip")
+    gz.write_text(
+        "#!/bin/bash\n"
+        "count_file=\"${GZIP_COUNT_FILE:?}\"\n"
+        "if [[ \"${1:-}\" == \"-dc\" ]]; then\n"
+        "  n=0; [[ -f \"$count_file\" ]] && read -r n < \"$count_file\"\n"
+        "  n=$((n+1)); echo \"$n\" > \"$count_file\"\n"
+        "  if (( n >= 4 )); then\n"
+        f"    {real_gzip} -dc \"$2\" | head -c \"${{GZIP_CUT_BYTES:-2000}}\"\n"
+        "    exit 1\n"
+        "  fi\n"
+        "fi\n"
+        f"exec {real_gzip} \"$@\"\n"
+    )
+    gz.chmod(0o755)
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"PATH": f"{gzbin}:{env.env['PATH']}",
+                       "GZIP_COUNT_FILE": str(tmp_path / "gzip.count"),
+                       "GZIP_CUT_BYTES": "4000"})
+
+    assert r.returncode != 0
+    assert _rows(env.pg) == 1001, "live database is exactly as before"
+    assert "RESTORE FAILED" in r.stderr
+    assert "swap did not happen" in r.stderr
+    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    dbs = _mission_control_dbs(env)
+    leftovers = [d for d in dbs if d != "mission_control"]
+    assert len(leftovers) == 1, dbs
+    leftover = leftovers[0]
+    assert "_restore_" in leftover
+    assert leftover in r.stderr
+    drop_cmd = _command_after(r.stderr, "remove it later with: ")
+    assert f'DROP DATABASE IF EXISTS "{leftover}"' in drop_cmd
+    # Every printed command must work exactly as printed.
+    drop = _run_printed(env, drop_cmd)
+    assert drop.returncode == 0, drop.stderr
+    assert _mission_control_dbs(env) == ["mission_control"]
+
+
+def test_start_failure_rolls_the_swap_back_and_keeps_the_leftover(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes select g, 'live' from generate_series(6,9) g")
+    env.log.write_text("")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"FAKE_FAIL_START": "1"})
+
+    assert r.returncode != 0
+    assert _rows(env.pg) == 9, "old database must be live again"
+    assert "RESTORE FAILED" in r.stderr
+    assert "swap was put back" in r.stderr
+    assert "exactly as it was before" not in r.stderr
+    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    assert "no safety copy" in r.stderr
+    dbs = _mission_control_dbs(env)
+    assert "mission_control" in dbs
+    assert not any("_old_" in d for d in dbs), dbs
+    leftovers = [d for d in dbs if "_restore_" in d]
+    assert len(leftovers) == 1, dbs
+    assert "DROP DATABASE" not in env.log.read_text(), "old database must not be dropped"
+    assert leftovers[0] in r.stderr and "DROP DATABASE" in r.stderr
+    lines = env.log.read_text().splitlines()
+    idx_start = next(i for i, ln in enumerate(lines) if " start " in ln and "mc-worker" in ln)
+    idx_stop = next(i for i, ln in enumerate(lines) if i > idx_start and " stop " in ln)
+    idx_back = next(i for i, ln in enumerate(lines)
+                    if i > idx_stop and "ALTER DATABASE" in ln and "ALLOW_CONNECTIONS true" in ln)
+    assert idx_start < idx_stop < idx_back, "services must be stopped before the swap back"
+    start_cmd = _command_after(r.stderr, "start them again with: ")
+    started = _run_printed(env, start_cmd)
+    assert started.returncode == 0, started.stderr
+
+
+def test_printed_swap_back_command_runs_and_restores_old(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes select g, 'live' from generate_series(6,9) g")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"FAKE_FAIL_START": "1", "FAKE_FAIL_ROLLBACK": "1"})
+
+    assert r.returncode != 0
+    assert "Put the old database back with: " in r.stderr
+    cmd = _command_after(r.stderr, "Put the old database back with: ")
+    run = _run_printed(env, cmd)
+    assert run.returncode == 0, run.stderr
+    assert "column" not in run.stderr.lower()
+    assert _rows(env.pg) == 9, "running the printed command puts the old database back"
+
+
+def test_database_gone_after_swap_reports_unknown_and_prints_working_inspect(env, tmp_path):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes select g, 'live' from generate_series(6,9) g")
+    marker = tmp_path / "dbdown"
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"FAKE_FAIL_START": "1", "FAKE_DB_DOWN_AFTER_SWAP": "1",
+                       "FAKE_DB_DOWN_MARKER": str(marker), "MC_RESTORE_DB_WAIT": "0"})
+
+    assert r.returncode != 0
+    assert "unknown whether the swap happened" in r.stderr
+    assert "as it was before" not in r.stderr
+    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    dbs = _mission_control_dbs(env)
+    old = next(d for d in dbs if "_old_" in d)
+    assert old in r.stderr and "mission_control" in r.stderr
+    cmd = _command_after(r.stderr, "See which is which with: ")
+    run = _run_printed(env, cmd)
+    assert run.returncode == 0, run.stderr
+    assert "mission_control" in run.stdout and old in run.stdout
+
+
+def test_unhealthy_backend_keeps_old_database_and_does_not_swap_back(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes select g, 'live' from generate_series(6,9) g")
+    env.log.write_text("")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"FAKE_BACKEND_HEALTH": "unhealthy"})
+
+    assert r.returncode != 0
+    assert "backend did not become healthy" in r.stderr
+    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    assert _rows(env.pg) == 5
+    dbs = _mission_control_dbs(env)
+    old = [d for d in dbs if "_old_" in d]
+    assert len(old) == 1, dbs
+    assert int(_psql(env.pg, "select count(*) from notes", db=old[0]).stdout.strip()) == 9
+    assert old[0] in r.stderr and "DROP DATABASE" in r.stderr
+    log = env.log.read_text()
+    assert 'RENAME TO "mission_control_restore_' not in log, "no swap back while the backend may be migrating"
+    assert "DROP DATABASE" not in log, "old database must be kept"
+
+
+def test_low_free_space_aborts_before_creating_a_copy(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+    env.log.write_text("")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"FAKE_PG_FREE_KB": "1"})
+
+    assert r.returncode != 0
+    assert "not enough free space" in r.stderr.lower()
+    assert _rows(env.pg) == 6
+    assert "CREATE DATABASE" not in env.log.read_text()
+    assert " stop " not in env.log.read_text(), "checked before any service is stopped"
+    assert _mission_control_dbs(env) == ["mission_control"]
+
+
+def test_free_space_needs_twice_the_larger_plus_one_gb(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+    live = int(_psql(env.pg, "select pg_database_size('mission_control')", db="postgres").stdout.strip())
+    dump_bytes = len(gzip.decompress(dump.read_bytes()))
+    need = 2 * max(live, dump_bytes) + 1073741824
+    env.log.write_text("")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"FAKE_PG_FREE_KB": str((need * 3 // 4) // 1024)})
+
+    assert r.returncode != 0
+    assert "not enough free space" in r.stderr.lower()
+    assert _rows(env.pg) == 6
+    assert " stop " not in env.log.read_text() and "CREATE DATABASE" not in env.log.read_text()
+
+
+def test_next_successful_restore_names_failed_copy_and_keeps_it(env):
+    dump = _make_backup(env)
+    bad = env.repo / "fails_noisily.sql.gz"
+    with gzip.open(bad, "wt") as fh:
+        fh.write("--\n-- PostgreSQL database dump\n--\n\n"
+                 "CREATE TABLE early (id int);\n"
+                 "SELECT * FROM table_that_does_not_exist;\n"
+                 "\n--\n-- PostgreSQL database dump complete\n--\n")
+    _psql(env.pg, "insert into notes values (42, 'later')")
+    r = env.run("restore", str(bad), "--yes", "--no-safety-copy", stdin="")
+    assert r.returncode != 0
+    dbs = _mission_control_dbs(env)
+    leftovers = [d for d in dbs if "_restore_" in d]
+    assert len(leftovers) == 1, dbs
+    leftover = leftovers[0]
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _rows(env.pg) == 5
+    assert leftover in r.stdout and "NOT removed" in r.stdout
+    assert f'DROP DATABASE IF EXISTS "{leftover}"' in r.stdout
+    assert leftover in _mission_control_dbs(env), "an earlier failed copy is only named, not deleted"
+
+
+def test_foreign_and_exact_leftovers_stay_and_only_exact_are_named(env):
+    dump = _make_backup(env)
+    exact_old = "mission_control_old_20200101_000000_12345"
+    exact_restore = "mission_control_restore_20200101_000000_12345"
+    _psql(env.pg, "CREATE DATABASE mission_control_old_mine", db="postgres")
+    _psql(env.pg, f"CREATE DATABASE {exact_old}", db="postgres")
+    _psql(env.pg, f"CREATE DATABASE {exact_restore}", db="postgres")
+    _psql(env.pg, "insert into notes values (42, 'later')")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    dbs = _mission_control_dbs(env)
+    assert "mission_control_old_mine" in dbs, "foreign names are never deleted"
+    assert exact_old in dbs and exact_restore in dbs, "earlier leftovers are kept"
+    assert exact_old in r.stdout and exact_restore in r.stdout
+    assert "may hold the only copy" in r.stdout
+    assert "NOT removed" in r.stdout
+    assert "mission_control_old_mine" not in r.stdout
+    assert f'DROP DATABASE IF EXISTS "{exact_old}"' in r.stdout
+
+
+def test_restore_without_old_database_creates_it(env):
+    dump = _make_backup(env)
+    assert _psql(env.pg, "DROP DATABASE mission_control WITH (FORCE)", db="postgres").returncode == 0
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _rows(env.pg) == 5
+    assert _mission_control_dbs(env) == ["mission_control"]
+
+
+def test_hup_during_load_reports_and_keeps_old_data(env, tmp_path):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+    gzbin = tmp_path / "gzbin"
+    gzbin.mkdir()
+    real_gzip = shlex.quote(shutil.which("gzip") or "/bin/gzip")
+    marker = tmp_path / "loading"
+    gz = gzbin / "gzip"
+    gz.write_text(
+        "#!/bin/bash\n"
+        "count_file=\"${GZIP_COUNT_FILE:?}\"\n"
+        "if [[ \"${1:-}\" == \"-dc\" ]]; then\n"
+        "  n=0; [[ -f \"$count_file\" ]] && read -r n < \"$count_file\"\n"
+        "  n=$((n+1)); echo \"$n\" > \"$count_file\"\n"
+        "  if (( n >= 4 )); then\n"
+        f"    {real_gzip} -dc \"$2\" | head -c 200\n"
+        f"    : > \"${{GZIP_MARKER:?}}\"\n"
+        "    sleep 30\n"
+        "    exit 1\n"
+        "  fi\n"
+        "fi\n"
+        f"exec {real_gzip} \"$@\"\n"
+    )
+    gz.chmod(0o755)
+    run_env = {**env.env, "PATH": f"{gzbin}:{env.env['PATH']}",
+               "GZIP_COUNT_FILE": str(tmp_path / "gzip.count"),
+               "GZIP_MARKER": str(marker)}
+    proc = subprocess.Popen(
+        ["bash", str(env.repo / "backup.sh"), "restore", str(dump), "--yes", "--no-safety-copy"],
+        cwd=env.repo, env=run_env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        deadline = time.time() + 15
+        while not marker.exists() and time.time() < deadline and proc.poll() is None:
+            time.sleep(0.05)
+        assert marker.exists(), "load did not start"
+        os.killpg(proc.pid, signal.SIGHUP)
+        out, err = proc.communicate(timeout=60)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+    assert proc.returncode == 129, f"exit={proc.returncode} for a trapped HUP"
+    assert _rows(env.pg) == 6
+    assert "RESTORE FAILED" in err
+    assert "swap did not happen" in err
+    assert _last_line(err).startswith("RESTORE FAILED:")
+    assert any("_restore_" in d for d in _mission_control_dbs(env))
+
+
+def test_tar_extract_error_rolls_back_and_prints_mc_safety_command(env, tmp_path):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes select g, 'live' from generate_series(6,9) g")
+    tarbin = tmp_path / "tarbin"
+    tarbin.mkdir()
+    real_tar = shlex.quote(shutil.which("tar") or "/usr/bin/tar")
+    tar = tarbin / "tar"
+    tar.write_text(
+        "#!/bin/bash\n"
+        "case \"$*\" in\n"
+        "  *-xpzf*) echo 'tar failed' >&2; exit 1 ;;\n"
+        "esac\n"
+        f"exec {real_tar} \"$@\"\n"
+    )
+    tar.chmod(0o755)
+    env.log.write_text("")
+
+    r = env.run("restore", str(dump), "--yes", stdin="",
+                extra={"PATH": f"{tarbin}:{env.env['PATH']}"})
+
+    assert r.returncode != 0
+    assert _rows(env.pg) == 9, "old database is live again"
+    assert "~/.mc was already overwritten" in r.stderr
+    assert "restore it from the safety copy with: " in r.stderr
+    assert "no safety copy" not in r.stderr
+    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    cmd = _command_after(r.stderr, "restore it from the safety copy with: ")
+    run = _run_printed(env, cmd)
+    assert run.returncode == 0, run.stderr
+
+
+def test_env_write_failure_rolls_back_without_losing_old_database(env):
+    envfile = env.repo / ".env"
+    envfile.write_text(ENV_BODY)
+    r = env.run(extra={"MC_BACKUP_PASSPHRASE": "pw"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    dump = sorted(env.backups.glob("mc_backup_2*.sql.gz"))[-1]
+    envfile.unlink()
+    envfile.mkdir()
+    _psql(env.pg, "insert into notes values (42, 'later')")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"MC_BACKUP_PASSPHRASE": "pw"})
+
+    assert r.returncode != 0
+    assert _rows(env.pg) == 6
+    assert "RESTORE FAILED" in r.stderr
+    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    assert not any("_old_" in d for d in _mission_control_dbs(env))
+
+
+def test_env_failure_after_rewrite_puts_the_kept_env_back(env):
+    envfile = env.repo / ".env"
+    envfile.write_text(ENV_BODY)
+    r = env.run(extra={"MC_BACKUP_PASSPHRASE": "pw"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    dump = sorted(env.backups.glob("mc_backup_2*.sql.gz"))[-1]
+    changed = "SECRETS_ENCRYPTION_KEY=k3y-original-value\nDB_PASSWORD=db-other\nJWT_SECRET_KEY=jwt\n"
+    envfile.write_text(changed)
+    inode = envfile.stat().st_ino
+    _psql(env.pg, "ALTER ROLE mc PASSWORD 'db-other'")
+    _psql(env.pg, "insert into notes values (42, 'later')")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="",
+                extra={"MC_BACKUP_PASSPHRASE": "pw", "FAKE_FAIL_ALTER_ROLE": "1"})
+
+    assert r.returncode != 0
+    assert _rows(env.pg) == 6
+    assert envfile.read_text() == changed, "the kept .env is put back before the swap back"
+    assert envfile.stat().st_ino == inode
+    assert "RESTORE FAILED" in r.stderr
+    assert _last_line(r.stderr).startswith("RESTORE FAILED:")
+    assert not any("_old_" in d for d in _mission_control_dbs(env))
+
+
 # ── .env: only encrypted, only with the user's passphrase ───────────────────
 
 ENV_BODY = "SECRETS_ENCRYPTION_KEY=k3y-original-value\nDB_PASSWORD=db-original\nJWT_SECRET_KEY=jwt\n"
