@@ -11,8 +11,20 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   10 minutes came back as empty text (loudness was read at the 95th percentile
   of the whole recording). It now judges loudness in windows of a few seconds
   and needs a short run of loud frames: speech anywhere counts, while silence, a
-  steady fan and a single click still answer empty. Other noises, such as real
-  typing, can still reach the recogniser, as before.
+  steady fan and a single click still answer empty.
+- Local speech service (`scripts/stt-server`): after the loudness pre-check, a
+  Silero VAD ONNX model (MIT, pinned revision and SHA-256, fetched once by
+  `setup.sh` into `~/.mc/models/`) decides whether the recording contains
+  speech; no speech gives empty text, so Whisper no longer invents a phrase
+  for typing, a door or steady noise. A single-frame knock does not count as
+  speech, while a short word of about 0.2 s does (the detector needs about
+  128 ms of speech; Silero's 250 ms default would drop 0.2 s words). With the
+  detector present, quiet at the start and end is left out, keeping 0.5 s
+  around speech, and pauses longer than 3 s in the middle are shortened to
+  1 s, so Whisper does not invent text for a long quiet tail; it never cuts
+  inside or right at speech. Without the model file, or when it cannot be
+  loaded or run, nothing is cut, the service works as before and logs that
+  once.
 - Insights: when the terminal has not been read for a while, its warning now
   has "Not used any more". One tap ends the terminal as a source: the warning
   goes, all numbers stay, and "Count again" brings it back. A terminal event

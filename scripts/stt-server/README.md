@@ -12,6 +12,20 @@ chain. By default that chain uses the OpenAI cloud; with this server it runs
 - **Other engine**: `STT_ENGINE=parakeet` (Parakeet TDT 0.6B v3, faster). It
   guesses among 25 languages and cannot be told: with an accent, German came
   out in Cyrillic letters.
+- **Voice detection**: a recording that passes the loudness pre-check is
+  checked with [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) as
+  ONNX through `onnxruntime`; no speech means empty text. A short word of
+  about 0.2 s counts, while a single-frame knock does not (the detector needs
+  about 128 ms of speech; Silero's 250 ms default would drop 0.2 s words).
+  With the detector present, quiet at the start and end is left out, keeping
+  0.5 s around the speech, and pauses longer than 3 s in the middle are
+  shortened to 1 s; it never cuts inside or right at speech. The model file
+  (`silero_vad.onnx`, about 2 MB) is not in the repository: `setup.sh` fetches
+  it once into `~/.mc/models/`, pinned by revision and SHA-256, and the server
+  never downloads while a request is served. `STT_VAD_PATH` overrides the
+  path. Without the file, or when it cannot be loaded or run, nothing is cut,
+  the service works as before and logs that once. `onnxruntime`'s telemetry is
+  turned off before the session is created.
 - **Silence** gives an empty text: Whisper would invent a phrase.
 - **Protocol**: OpenAI-compatible `POST /v1/audio/transcriptions` on port
   `8585`, bound to `127.0.0.1` (not exposed on LAN/Tailscale). The backend
@@ -24,6 +38,7 @@ chain. By default that chain uses the OpenAI cloud; with this server it runs
 
 - Apple Silicon Mac, Python 3.12
 - `brew install ffmpeg` (converts m4a/ogg/mp4 → wav for the model)
+- Internet for `setup.sh` (the voice activity model and Python packages)
 
 ## Setup
 

@@ -28,7 +28,29 @@ command -v $PY >/dev/null || PY=python3
 echo "==> venv + dependencies ($PY)"
 [ -d "$VENV" ] || $PY -m venv "$VENV"
 "$VENV/bin/pip" -q install --upgrade pip
-"$VENV/bin/pip" -q install mlx-whisper parakeet-mlx fastapi 'uvicorn[standard]' python-multipart
+"$VENV/bin/pip" -q install mlx-whisper parakeet-mlx onnxruntime fastapi 'uvicorn[standard]' python-multipart
+
+# ── Voice activity model ──────────────────────────────────────────────────
+# Silero VAD (MIT), as ONNX, fetched HERE once. The server never downloads
+# while it answers. Pinned by revision and checksum; a broken copy is fetched
+# again.
+VAD_DIR="$HOME/.mc/models"
+VAD_NAME="silero_vad.onnx"
+VAD_PATH="$VAD_DIR/$VAD_NAME"
+VAD_REV="446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4"
+VAD_SHA256="f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+VAD_URL="https://raw.githubusercontent.com/snakers4/silero-vad/$VAD_REV/src/silero_vad/data/$VAD_NAME"
+if [ ! -s "$VAD_PATH" ] || ! printf '%s  %s\n' "$VAD_SHA256" "$VAD_PATH" | shasum -a 256 -c - >/dev/null 2>&1; then
+    echo "==> voice activity model ($VAD_NAME, about 2 MB)"
+    mkdir -p "$VAD_DIR"
+    curl -fL --retry 3 -o "$VAD_PATH.part" "$VAD_URL"
+    printf '%s  %s\n' "$VAD_SHA256" "$VAD_PATH.part" | shasum -a 256 -c - >/dev/null || {
+        rm -f "$VAD_PATH.part"
+        echo "ERROR: $VAD_NAME checksum mismatch" >&2
+        exit 1
+    }
+    mv "$VAD_PATH.part" "$VAD_PATH"
+fi
 
 # ── launchd ───────────────────────────────────────────────────────────────
 echo "==> launchd service"

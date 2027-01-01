@@ -13,6 +13,15 @@ Engines (`STT_ENGINE`), one loaded at a time:
 * `parakeet`: Parakeet TDT 0.6B v3. Faster, but it only guesses the language
   among 25 and cannot be told: with an accent, German came out in Cyrillic.
 
+Before the transcription model is asked, the loudness pre-check drops true
+silence and steady noise, then Silero VAD (ONNX via onnxruntime, MIT) decides
+where speech is. No speech means an empty text. With the detector present,
+quiet at the start and end is left out (0.5 s around speech kept) and middle
+pauses longer than 3 s are shortened to 1 s; it never cuts inside or right at
+speech. The model file is fetched once by setup.sh into ~/.mc/models; without
+it, or when it cannot be loaded or run, nothing is cut and the service runs as
+before, logging that once.
+
 Runs on the HOST (launchd, see com.mc.stt.plist), not in Docker: MLX needs
 Metal, and the Docker VM's RAM budget must not carry models. The backend
 container reaches it via host.docker.internal.
@@ -61,9 +70,24 @@ WINDOW_STEP = 50  # 1.5 s
 MIN_RUN_FRAMES = 5  # 150 ms: a short word such as "Stop" must count; a dull thump may too
 MIN_CONTRAST_DB = 5.0
 MIN_LEVEL_DB = -60.0
+# Silero VAD (MIT), loaded from an ONNX file fetched once by setup.sh; never
+# downloaded while a request is served. Missing or failing: transcribe as
+# before, with no cut, and log that once.
+VAD_PATH = Path(os.environ.get("STT_VAD_PATH", str(Path.home() / ".mc" / "models" / "silero_vad.onnx")))
+VAD_THRESHOLD = 0.5
+VAD_FRAME_SAMPLES = 512  # 32 ms at 16 kHz
+# Silero's own default min_speech_duration_ms is 250 ms; that would drop a
+# 0.2 s word. Four frames (128 ms) still rejects a single knock frame and
+# leaves room for a 0.2 s word where the model wavers below 0.5 for a frame.
+VAD_MIN_SPEECH_FRAMES = 4
+VAD_KEEP_SAMPLES = 8000  # 0.5 s around speech
+VAD_MAX_PAUSE_SAMPLES = 48000  # pauses longer than 3 s become 1 s (twice 0.5 s)
 
 app = FastAPI(title="MC local STT", docs_url=None, redoc_url=None)
 _model = None
+_vad_session = None
+_vad_loaded = False
+_vad_logged = False
 
 
 def _load_model():
@@ -84,6 +108,144 @@ def _load_model():
             raise SystemExit(f"STT_ENGINE={ENGINE!r} is unknown, use one of {sorted(MODELS)}")
         logger.info("model ready in %.1fs", time.monotonic() - t0)
     return _model
+
+
+def _vad_off(message, *args):
+    """Stop using the detector; log one line per process and return None."""
+    global _vad_session, _vad_logged
+    _vad_session = None
+    if not _vad_logged:
+        _vad_logged = True
+        logger.warning(message, *args)
+    return None
+
+
+def _load_vad():
+    """Silero VAD session, loaded once. ``None`` when the file is missing or
+    loading fails: the service works as before and logs that once."""
+    global _vad_session, _vad_loaded
+    if _vad_loaded:
+        return _vad_session
+    _vad_loaded = True
+    try:
+        if not VAD_PATH.is_file():
+            return _vad_off(
+                "VAD model missing at %s — run setup.sh; continuing without voice detection", VAD_PATH
+            )
+        # Off before the runtime initializes, and through the API as well.
+        os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+        import onnxruntime as ort
+
+        try:
+            ort.disable_telemetry_events()
+        except AttributeError:  # older onnxruntime without the switch
+            pass
+        opts = ort.SessionOptions()
+        opts.inter_op_num_threads = 1
+        opts.intra_op_num_threads = 1
+        _vad_session = ort.InferenceSession(
+            str(VAD_PATH), providers=["CPUExecutionProvider"], sess_options=opts
+        )
+    except Exception as e:  # noqa: BLE001 — any broken model must not break speech
+        return _vad_off(
+            "VAD model unavailable (%s: %s) — continuing without voice detection",
+            type(e).__name__,
+            e,
+        )
+    return _vad_session
+
+
+def _vad_probabilities(samples, session):
+    """Speech probability of every 32 ms frame through Silero VAD."""
+    import numpy as np
+
+    x = np.asarray(samples, dtype=np.float32).reshape(-1)
+    state = np.zeros((2, 1, 128), dtype=np.float32)
+    context = np.zeros(64, dtype=np.float32)
+    sr = np.array(16000, dtype=np.int64)
+    probs = []
+    for i in range(0, len(x), VAD_FRAME_SAMPLES):
+        chunk = x[i : i + VAD_FRAME_SAMPLES]
+        if len(chunk) < VAD_FRAME_SAMPLES:
+            chunk = np.pad(chunk, (0, VAD_FRAME_SAMPLES - len(chunk)))
+        inp = np.concatenate([context, chunk])[None, :]
+        out, state = session.run(None, {"input": inp, "state": state, "sr": sr})
+        probs.append(float(out[0, 0]))
+        context = inp[0, -64:]
+    return probs
+
+
+def speech_flags(samples, session=None):
+    """Per-frame speech flags, or ``None`` when the detector is unavailable.
+    A speech run needs VAD_MIN_SPEECH_FRAMES frames, so a single-frame knock
+    is not speech while a short word (~0.2 s) is."""
+    if session is None:
+        session = _load_vad()
+        if session is None:
+            return None
+    try:
+        probs = _vad_probabilities(samples, session)
+    except Exception as e:  # noqa: BLE001 — a broken detector must not break speech
+        return _vad_off(
+            "VAD failed (%s: %s) — continuing without voice detection", type(e).__name__, e
+        )
+    flags = [False] * len(probs)
+    i = 0
+    while i < len(probs):
+        if probs[i] >= VAD_THRESHOLD:
+            j = i + 1
+            while j < len(probs) and probs[j] >= VAD_THRESHOLD:
+                j += 1
+            if j - i >= VAD_MIN_SPEECH_FRAMES:
+                flags[i:j] = [True] * (j - i)
+            i = j
+        else:
+            i += 1
+    return flags
+
+
+def has_speech(samples, session=None) -> bool:
+    """True when the detector finds speech. Without a working detector it
+    returns True, so the caller works as before."""
+    flags = speech_flags(samples, session)
+    return True if flags is None else any(flags)
+
+
+def trim_quiet(samples, flags):
+    """Cut quiet at the start and end to 0.5 s around speech, and shorten
+    middle pauses longer than 3 s to 1 s. Never cuts inside or right at speech."""
+    import numpy as np
+
+    arr = np.asarray(samples)
+    total = len(arr)
+    segments = []
+    i = 0
+    while i < len(flags):
+        if flags[i]:
+            j = i + 1
+            while j < len(flags) and flags[j]:
+                j += 1
+            start = i * VAD_FRAME_SAMPLES
+            end = min(total, j * VAD_FRAME_SAMPLES)
+            if start < total and start < end:
+                segments.append((start, end))
+            i = j
+        else:
+            i += 1
+    if not segments:
+        return arr
+    keep = []
+    cur_start = max(0, segments[0][0] - VAD_KEEP_SAMPLES)
+    for k in range(1, len(segments)):
+        prev_end = segments[k - 1][1]
+        start = segments[k][0]
+        if start - prev_end > VAD_MAX_PAUSE_SAMPLES:
+            keep.append((cur_start, min(total, prev_end + VAD_KEEP_SAMPLES)))
+            cur_start = max(0, start - VAD_KEEP_SAMPLES)
+    keep.append((cur_start, min(total, segments[-1][1] + VAD_KEEP_SAMPLES)))
+    if len(keep) == 1 and keep[0] == (0, total):
+        return arr
+    return np.concatenate([arr[a:b] for a, b in keep])
 
 
 def nobody_speaks(samples) -> bool:
@@ -117,6 +279,27 @@ def nobody_speaks(samples) -> bool:
     return True
 
 
+def speech_audio(samples, session=None):
+    """Audio to transcribe, or ``None`` when nobody speaks. With a working
+    detector, quiet at the start and end is left out (0.5 s around speech
+    kept) and middle pauses longer than 3 s become 1 s. Without or on failure
+    of the detector nothing is cut."""
+    if nobody_speaks(samples):
+        return None
+    flags = speech_flags(samples, session)
+    if flags is None:
+        return samples
+    if not any(flags):
+        return None
+    return trim_quiet(samples, flags)
+
+
+def speech_present(samples) -> bool:
+    """The loudness pre-check first; only then the voice activity detector.
+    False means empty text — Whisper is never asked."""
+    return not nobody_speaks(samples) and has_speech(samples)
+
+
 def choose_language(probabilities: dict[str, float], languages: list[str]) -> str | None:
     """The language of a recording among those spoken here; the first one
     unless another is clearly ahead. ``None``: let the model guess."""
@@ -135,7 +318,8 @@ def _whisper(wav: Path, language: str | None) -> str:
 
     model = _load_model()
     samples = wa.load_audio(str(wav))
-    if nobody_speaks(samples):
+    samples = speech_audio(samples)
+    if samples is None:
         return ""
     if language not in SPOKEN:
         language = LANGUAGES[0] if len(LANGUAGES) == 1 else None
@@ -223,4 +407,5 @@ if __name__ == "__main__":
     import uvicorn
 
     _load_model()  # fail fast at startup, not on the first voice message
+    _load_vad()  # logs once when the file is missing; service works without it
     uvicorn.run(app, host="127.0.0.1", port=PORT)
