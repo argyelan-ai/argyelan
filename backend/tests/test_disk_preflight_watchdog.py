@@ -483,16 +483,18 @@ _EXPECTED_BUILD_SITES = {
 # The omp agent image is built through scripts/build-agent-images.sh, which the
 # build matcher does not count as a docker-build invocation; its step still
 # carries the same preflight guard (hence 5 guards for 4 builds).
-# The speech image (docker/speech) is the fifth build, guarded as well.
+# The speech image (docker/speech) is built in speech.yml, guarded as well.
 _EXPECTED_WORKFLOW_BUILD_SITES_PENDING = {
-    ".github/workflows/ci.yml": (5, 0),
+    ".github/workflows/ci.yml": (4, 0),
     ".github/workflows/release.yml": (1, 0),
     ".github/workflows/sealed-egress.yml": (2, 2),  # ADR-114 PR D, guarded from the start
+    ".github/workflows/speech.yml": (1, 1),  # left ci.yml on 2027-01-01, guarded
 }
 _EXPECTED_WORKFLOW_BUILD_SITES_APPLIED = {
-    ".github/workflows/ci.yml": (5, 6),
+    ".github/workflows/ci.yml": (4, 5),
     ".github/workflows/release.yml": (1, 1),
     ".github/workflows/sealed-egress.yml": (2, 2),
+    ".github/workflows/speech.yml": (1, 1),
 }
 
 
