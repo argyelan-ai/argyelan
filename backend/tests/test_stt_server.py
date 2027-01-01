@@ -82,6 +82,12 @@ def test_a_single_click_or_a_few_loud_frames_is_nobody_speaking(server):
     assert server.nobody_speaks(in_noise)
 
 
+def test_one_short_word_is_somebody_speaking(server):
+    sound = _noise(0.001, 20)
+    sound[128000 : 128000 + 2400] += _tone(0.02, 2400)  # 0.15 s, quiet: "Stop."
+    assert not server.nobody_speaks(sound)
+
+
 def test_a_steady_fan_and_low_noise_are_nobody_speaking(server):
     assert server.nobody_speaks(_noise(0.005, 10))
     assert server.nobody_speaks(_noise(0.02, 10))

@@ -58,7 +58,7 @@ MAX_SECONDS = int(os.environ.get("STT_MAX_SECONDS", "600"))
 # frames) or a steady fan does not count.
 WINDOW_FRAMES = 100  # 3 s
 WINDOW_STEP = 50  # 1.5 s
-MIN_RUN_FRAMES = 5  # 150 ms
+MIN_RUN_FRAMES = 5  # 150 ms: a short word such as "Stop" must count; a dull thump may too
 MIN_CONTRAST_DB = 5.0
 MIN_LEVEL_DB = -60.0
 
