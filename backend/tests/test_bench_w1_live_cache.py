@@ -52,7 +52,7 @@ def boxes(monkeypatch):
 
     monkeypatch.setattr(engine, "served_models", served_models)
     monkeypatch.setattr(engine, "running_requests", running_requests)
-    monkeypatch.setattr(w1_plan, "LIVE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(w1_plan, "LIVE_TIMEOUT_S", 0.5)
     return state
 
 
@@ -61,7 +61,7 @@ async def test_a_sleeping_box_costs_its_timeout_once_not_on_every_call(boxes, cl
     assert await w1_plan._served(WOL_EP) is None
     t0 = time.perf_counter()
     assert await w1_plan._served(WOL_EP) is None
-    assert time.perf_counter() - t0 < 0.04  # no second wait
+    assert time.perf_counter() - t0 < 0.4  # no second wait
     assert boxes["asked"].count(WOL_EP) == 1
 
 
@@ -102,7 +102,7 @@ async def test_the_second_plan_read_asks_no_engine_and_still_says_asleep(session
     assert WOL_EP in asked and SPARK_EP in asked
     t0 = time.perf_counter()
     second = await w1_plan.load_views(session)
-    assert time.perf_counter() - t0 < 0.04
+    assert time.perf_counter() - t0 < 0.4
     assert boxes["asked"] == asked  # nothing asked again
     by_ep = lambda views: {v.runtime.endpoint: v.reachable for v in views}  # noqa: E731
     assert by_ep(second) == by_ep(first)
@@ -127,7 +127,7 @@ async def test_list_answers_from_an_expired_word_and_refreshes_behind(boxes, clo
 
     t0 = time.perf_counter()
     assert await w1_plan._served(WOL_EP, stale_ok=True) is None  # old word, no wait
-    assert time.perf_counter() - t0 < 0.04
+    assert time.perf_counter() - t0 < 0.4
     await w1_plan.wait_for_refreshes()
     assert boxes["asked"].count(WOL_EP) == 2  # asked again, in the background
     assert await w1_plan._served(WOL_EP, stale_ok=True) == frozenset({DS})

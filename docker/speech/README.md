@@ -89,6 +89,6 @@ this is a reading of the texts, not legal advice. The arm64 wheel uses OpenBLAS
 and Ruy and is not affected.
 
 The way out: build `ctranslate2` for amd64 with `-DWITH_MKL=OFF -DWITH_DNNL=ON`
-in this image. CI runs the acceptance once more with `CT2_USE_MKL=0`, the same
-oneDNN path, to show what that costs. Running Piper in a process of its own
+in this image. `CT2_USE_MKL=0` takes the same oneDNN path in today's image: on an
+Intel Core Ultra 5 it was 4 to 15 % slower and heard as well. Running Piper in a process of its own
 would separate it from MKL, but leaves this project's own code linked to it.

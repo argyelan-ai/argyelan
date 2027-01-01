@@ -295,12 +295,18 @@ def test_heartbeater_on_control_fires_on_hard_and_soft():
         def fake_send(_status, _resp=resp):
             return _resp
 
+        # The list is bound here: the thread of the round before may still be
+        # in its last beat and must not write into this round's list.
+        def heard(kind, reason, _calls=calls):
+            _calls.append((kind, reason))
+
         stop = bridge.start_heartbeater(
             "http://x", "tok", interval=0.01,
-            _task_active=lambda: True, _send=fake_send,
-            _on_control=lambda k, r: calls.append((k, r)),
+            _task_active=lambda: True, _send=fake_send, _on_control=heard,
         )
-        _t.sleep(0.05)
+        deadline = _t.monotonic() + 10
+        while not calls and _t.monotonic() < deadline:
+            _t.sleep(0.01)
         stop.set()
         assert calls and calls[0][0] == expect, calls
     print("PASS test_heartbeater_on_control_fires_on_hard_and_soft")
