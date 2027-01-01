@@ -655,7 +655,7 @@ describe("one button for each way", () => {
   });
 
   it.each([["no reason", undefined], ["not set up", "not_set_up"]])("is offered before a recording when the one at home says: %s", async (_name, reason) => {
-    rig.platform = { ...offBefore, status: async (signal, provider) => (provider === "elevenlabs" ? base.status(signal, provider) : { available: false, maxSeconds: 600, where: "home", provider: "local", ...(reason ? { reason } : {}) }) };
+    rig.platform = { ...base, status: async (signal, provider) => (provider === "elevenlabs" ? base.status(signal, provider) : { available: false, maxSeconds: 600, where: "home", provider: "local", ...(reason ? { reason } : {}) }) };
     await show();
     await press(d.mic);
     expect(screen.getByRole("button", { name: d.viaCloud })).toBeInTheDocument();

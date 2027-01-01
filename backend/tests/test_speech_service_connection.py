@@ -451,9 +451,9 @@ async def test_a_proxy_of_the_machine_is_not_asked_for_the_built_in_service(auth
     with StandIn() as proxy:
         monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.port}")
         monkeypatch.setenv("http_proxy", f"http://127.0.0.1:{proxy.port}")
-        await _post_dictation(auth_client)
-        await _post_speech(auth_client)
-        await _dictation_status(auth_client)
+        for call in (_post_dictation, _post_speech, _dictation_status, _speech_status):
+            speech_service.forget_not_there()  # a remembered "not there" would ask nobody
+            await call(auth_client)
         assert proxy.requests == []
 
 
@@ -464,3 +464,11 @@ async def test_half_a_proof_is_none(auth_client, health, monkeypatch):
         assert (await _post_dictation(auth_client)).json()["detail"]["reason"] == "not_set_up"
         assert (await _post_speech(auth_client)).json()["detail"]["reason"] == "not_set_up"
         assert s.post_bodies == []
+
+
+async def test_an_operators_service_without_a_model_is_not_set_up(auth_client):
+    with StandIn(health={"ok": True, "stt": "model_missing", "voices": {"de": "model_missing"}}) as s:
+        settings.stt_base_url = settings.tts_base_url = s.url()
+        for call in (_dictation_status, _speech_status):
+            said = (await call(auth_client)).json()
+            assert said["available"] is False and said["reason"] == "not_set_up"
