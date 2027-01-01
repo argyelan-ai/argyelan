@@ -342,3 +342,18 @@ async def test_an_error_while_looking_is_not_an_end(box, target):
     """Process 1 is root's: the account may look at it and not end it."""
     begun = int(box.sh("cat /proc/1/stat").rpartition(")")[2].split()[19])
     assert await device_exec.end(target, 1, begun) is False
+
+
+@pytest.mark.parametrize("cut", [1, 2, 4, 5, 8, 40])
+async def test_a_line_that_was_cut_off_runs_nothing(box, target, cut):
+    """The words of the line are the ones run() sends; the input ends in the middle of them."""
+    made = f"/tmp/made-{secrets.token_hex(4)}"
+    script = f"touch {made};" * 12
+    line = device_exec._script_line(shell().work, script.encode()).decode().rstrip("\n")
+    told = docker("exec", "-i", "-u", "device", box.name, "python3", "-c", (HERE / "start.py").read_text(),
+                  text=f"0123456789abcdef 60\n{line[:-cut]}", check=False)  # code 75
+    assert told.splitlines()[1:] == ["0123456789abcdef end 75 no_script 0"]
+    assert "no" in box.sh(f"test -e {made} && echo yes || echo no")
+    # ... and the whole of it does run.
+    assert (await running(target, script)).word == "done"
+    assert "yes" in box.sh(f"test -e {made} && echo yes || echo no")

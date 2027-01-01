@@ -1,13 +1,15 @@
 import base64, ctypes, os, select, signal, subprocess, sys, time
 buf = b""
 def line(wait):
-    """One line of the input; None: nothing came in time; "": the other side is gone."""
+    """One line of the input; None: nothing came in time; at the end of the input: what came, or ""."""
     global buf
     until = time.monotonic() + wait
     while b"\n" not in buf:
         if not select.select([0], [], [], max(0, until - time.monotonic()))[0]: return None
         got = os.read(0, 65536)
-        if not got: return ""
+        if not got:
+            rest, buf = buf, b""
+            return rest.decode()
         buf += got
     one, buf = buf.split(b"\n", 1)
     return one.decode()
@@ -46,12 +48,13 @@ if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):
 why = code = None
 signal.signal(signal.SIGTERM, leave)
 both = line(30)
-if not both:
+parts, _, size = both.rpartition(" ") if both else ("", "", "")
+if size != "%d." % len(parts):
     say(n + " end 75 no_script 0\n"); sys.exit(75)
-work, script = both.split()
+work, script = parts.split()
 child = subprocess.Popen([sys.executable, "-c", base64.b64decode(work).decode("utf-16-le")],
                          stdin=subprocess.PIPE, start_new_session=True)
-child.stdin.write(script.encode() + b"\n"); child.stdin.close()
+child.stdin.write(("%s %d.\n" % (script, len(script))).encode()); child.stdin.close()
 until = time.monotonic() + int(limit)
 while why is None:
     reap()

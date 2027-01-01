@@ -7,7 +7,8 @@ system and only says ``end`` once that group is empty. The lines between the two
 
 1. to the device:   ``N <limit>`` (``N`` = 16 random hex characters, new per run)
 2. from the device: ``N pid <pid> <start time>``
-3. to the device:   ``<worker Base64 UTF-16LE> <script Base64 UTF-8>``
+3. to the device:   ``<worker Base64 UTF-16LE> <script Base64 UTF-8> <length>.``
+   (characters before the last space; without the right end nothing runs: ``no_script``)
 4. from the device: the output of the script
 5. from the device: ``N end <code> <word> <left>``, on a line of its own; the
    line break before it is not output. The input stays open until then, because
@@ -302,7 +303,7 @@ async def run(
 
 async def _run(conn, shell: Shell, code: bytes, limit_s: int, started, stop: asyncio.Event) -> Ended:
     n = secrets.token_hex(8).encode()
-    line = base64.b64encode(shell.work.encode("utf-16-le")) + b" " + base64.b64encode(code) + b"\n"
+    line = _script_line(shell.work, code)
     hearing = asyncio.create_task(_on(stop, conn.close))  # nothing to end yet: just leave
     try:
         number = await _number(conn, shell.start, n, limit_s)
@@ -322,6 +323,13 @@ async def _run(conn, shell: Shell, code: bytes, limit_s: int, started, stop: asy
         return await _until_end(process, _Output(n), rest, limit_s, stop)
     finally:
         hearing.cancel()
+
+
+def _script_line(work: str, code: bytes) -> bytes:
+    """A cut-off script can still be a valid one, and a worse one. So the line ends with
+    the length of what stands before, and a full stop, which Base64 does not have."""
+    parts = base64.b64encode(work.encode("utf-16-le")) + b" " + base64.b64encode(code)
+    return parts + b" %d.\n" % len(parts)
 
 
 async def _on(stop: asyncio.Event, act: Callable[[], None]) -> None:

@@ -66,7 +66,11 @@ def run(source: str, script: str = "'the script ran'", worker: str | None = None
     """Sends the lines of a run. The end of the input means "stop", so a script has to outrun nothing."""
     code = base64.b64encode(script.encode()).decode()
     work = base64.b64encode((text("work") if worker is None else worker).encode("utf-16-le")).decode()
-    return pwsh(source, f"{N} 60\n{work} {code}\n{more}").splitlines()
+    return pwsh(source, f"{N} 60\n{line_of(work, code)}\n{more}").splitlines()
+
+
+def line_of(work: str, code: str) -> str:
+    return f"{work} {code} {len(work) + 1 + len(code)}."
 
 
 #: The input is at its end at once, which means "stop": this starter does not hear it.
@@ -131,19 +135,51 @@ def test_an_error_behind_the_script_says_no_end():
 
 @pytest.mark.parametrize("before, ran", [
     ("", True), ("\ufeff", True), ("\u00b4\u2557\u2510", True),  # a BOM, also read in an old code page
-    ("!", True), ("%%%", True), ("A", False), ("AAAA*", False),
+    ("!", True), ("%%%", True), ("A", False), ("AAAA", False),
 ])
 def test_an_unreadable_script_is_an_error_and_never_done_0(before, ran):
     code = base64.b64encode(b"'the script ran'").decode()
-    told = pwsh(text("work").replace("[Console]::In.ReadLine()", f"'{before}{code}'"))
+    told = pwsh(text("work").replace("[Console]::In.ReadLine()", f"'{before}{code} {len(code)}.'"))
     assert told.strip() == ("the script ran" if ran else "The script did not arrive; nothing ran.")
 
 
-@pytest.mark.parametrize("line", ["$null", "''", "'A'", "'AAAA*'"])
+@pytest.mark.parametrize("line", ["$null", "''", "'A'", "'AAAA*'", "'AAAA* 5.'"])
 def test_the_worker_without_a_script_has_an_exit_code(line):
     worker = text("work").replace("[Console]::In.ReadLine()", line)
     lines = run(deaf(starter()), worker=worker)
     assert lines[1:] == ["The script did not arrive; nothing ran.", "", f"{N} end 121 done 1"]
+
+
+#: A whole command that would do harm when it is cut: nearly every cut is valid Base64 or valid PowerShell.
+LONG = "'the script ran';" * 12
+
+
+@pytest.mark.parametrize("cut", [1, 2, 3, 4, 5, 6, 8, 12, 40, 100, 200, 277])
+def test_a_line_that_was_cut_off_runs_nothing(cut):
+    """The connection ends in the middle of the line: the starter reads what came, and the end."""
+    code = base64.b64encode(LONG.encode()).decode()
+    whole = line_of(base64.b64encode(text("work").encode("utf-16-le")).decode(), code)
+    lines = pwsh(deaf(starter()), f"{N} 60\n{whole[:-cut]}").splitlines()
+    assert lines[1:] == [f"{N} end 75 no_script"]
+
+
+@pytest.mark.parametrize("change", [
+    lambda w, c: f"{w} {c}", lambda w, c: f"{w} {c} {len(w) + len(c)}.", lambda w, c: f"{w} {c[:-4]} {len(w) + 1 + len(c)}.",
+    lambda w, c: f"{c} {len(c)}.", lambda w, c: "",
+], ids=["no end", "wrong length", "a piece is missing", "one part only", "empty"])
+def test_a_line_without_the_right_end_runs_nothing(change):
+    work = base64.b64encode(text("work").encode("utf-16-le")).decode()
+    lines = pwsh(deaf(starter()), f"{N} 60\n{change(work, base64.b64encode(LONG.encode()).decode())}\n").splitlines()
+    assert lines[1:] == [f"{N} end 75 no_script"]
+
+
+@pytest.mark.parametrize("cut", [1, 2, 4, 5, 8, 40, 200])
+def test_the_worker_checks_its_line_as_well(cut):
+    """The starter can be killed while it hands the script on."""
+    code = base64.b64encode(LONG.encode()).decode()
+    line = f"{code} {len(code)}."[:-cut]
+    told = pwsh(text("work").replace("[Console]::In.ReadLine()", f"'{line}'"))
+    assert told.strip() == "The script did not arrive; nothing ran."
 
 
 @pytest.mark.parametrize("before, number, started, word", [

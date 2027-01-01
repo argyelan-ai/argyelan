@@ -13,14 +13,14 @@ Add-Type -Namespace K -Name J -MemberDefinition ($d+'IntPtr CreateJobObject(IntP
 $j=[K.J]::CreateJobObject(0,0);$b=New-Object byte[] 144;$b[17]=0x20
 if(-not [K.J]::SetInformationJobObject($j,9,$b,144)){throw 'job'}
 function Lebt{$a=New-Object byte[] 48;if([K.J]::QueryInformationJobObject($j,1,$a,48,0)){[BitConverter]::ToInt32($a,40)}else{-1}}
-if(-not $t.Wait(30000) -or -not $t.Result){$o.WriteLine("$n end 75 no_script");[Environment]::Exit(75)}
-$w,$s=$t.Result -split ' '
+if(-not $t.Wait(30000) -or "$($t.Result)" -notmatch '^(\S+) (\S+) (\d+)\.$' -or $matches[1].Length+1+$matches[2].Length -ne $matches[3]){$o.WriteLine("$n end 75 no_script");[Environment]::Exit(75)}
+$w=$matches[1];$s=$matches[2]
 $q=New-Object Diagnostics.ProcessStartInfo 'powershell.exe',"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $w"
 $q.UseShellExecute=$false;$q.RedirectStandardInput=$true
 $p=[Diagnostics.Process]::Start($q)
 if(-not [K.J]::AssignProcessToJobObject($j,$p.Handle) -or (Lebt) -lt 1){throw 'job'}
 }catch{try{$p.Kill()}catch{};$o.WriteLine("$n end 70 no_job");[Environment]::Exit(70)}
-$p.StandardInput.WriteLine($s);$p.StandardInput.Close()
+$p.StandardInput.WriteLine("$s $($s.Length).");$p.StandardInput.Close()
 $e=$i.ReadLineAsync();$c=[Diagnostics.Stopwatch]::StartNew();$y='done'
 while(-not $p.WaitForExit(100)){if($e.IsCompleted){$y='stopped';break};if($c.Elapsed.TotalSeconds -gt [int]$max){$y='time_limit';break}}
 $x=124;if($y -eq 'done'){$x=$p.ExitCode}

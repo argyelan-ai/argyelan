@@ -209,7 +209,8 @@ async def test_a_run_says_its_lines_in_order(device):
     assert told == [(PID, PID_STARTED, [])]
     assert device.commands == ["start"] and device.limit == "42"
     assert len(device.n) == 16 and int(device.n, 16) >= 0
-    work, script = device.received[0].split()
+    work, script, size = device.received[0].split(b" ")
+    assert size == b"%d.\n" % len(work + b" " + script)  # a line that was cut off has no such end
     assert base64.b64decode(work).decode("utf-16-le") == "the worker"
     assert base64.b64decode(script).decode() == 'echo "Grüße"'  # lang-de-ok
 
