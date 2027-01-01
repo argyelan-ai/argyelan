@@ -28,7 +28,7 @@ every window counts as shut, and nothing else changes. Example device below: `wi
 | Visit | `asked` | the person has not answered yet |
 | | `open` | the window is open |
 | | `declined` | the person said no |
-| | `ended` | by a person, a lock, a removal, a changed host key, a deleted chat or a restored backup |
+| | `ended` | by a person, a lock, a removal, a changed host key, a deleted chat, a restored backup or the switch going off; an ask for more time also by the yes that lengthened the window |
 | | `lapsed` | its time was over, or nobody answered the ask for 24 hours |
 | Run | `running` · `ok` · `failed` · `stopped` | |
 | | `unknown` | nobody saw how it ended; never repeated |
@@ -60,11 +60,16 @@ is free again while its device is in `removing`, because another machine may hav
 ### What the person says yes to
 
 - An open ask **never changes**. A chat that calls again while it is open gets `asked` again, whatever it calls with.
-- `visit` names what the person saw. The id of the open ask: this ask becomes the window. The id of the open window: it is
+- `visit` names what the person saw. The id of the open ask: this ask becomes the window, or lengthens
+  the one that is open (next point). The id of the open window: it is
   lengthened. An id MC does not know yet, made by the client: a new window without an ask; an open ask of this chat and
   device ends with it. Everything else is 409 `visit_over`, and nothing opens or gets longer: an ask or a window that is
   over, a visit of another chat or device, a new id while a window is open. So neither an old card nor a request sent twice
   opens a window again.
+- **Yes to an ask for more time** (`wants: "more"`), in one transaction: while the window is open, **it** is lengthened
+  (its `until`, never to an earlier time), and the ask is `ended` because it `lengthened`. Is the time of that window over
+  by then, it is `lapsed` and the ask becomes an ordinary window. There are never two open windows of one chat on one
+  device.
 
 `hour` = 60 minutes from the tap. `today` = until midnight in `tz`, at least 60 minutes. Lengthening never shortens.
 
