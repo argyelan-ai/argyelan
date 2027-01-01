@@ -126,6 +126,43 @@ The TLS example keeps the `:80` block for local access and adds an HTTPS site
 with `Strict-Transport-Security` and `X-Frame-Options: DENY`. Never commit
 certificates.
 
+## HTTPS from an HTTPS door in front (`tailscale serve`)
+
+`tailscale serve` terminates TLS and speaks plain HTTP to Caddy. Caddy replaces
+an incoming `X-Forwarded-Proto` with `http` unless the door's address is listed
+in the `trusted_proxies` option of the backend `reverse_proxy` block. Without
+it the backend sees `http`, sets `mc_sse_token` without `Secure`, and derives
+`ws://` instead of `wss://`.
+
+1. Keep `MC_BIND_ADDRESS=127.0.0.1` when `tailscale serve` runs on the same
+   host (it reaches `127.0.0.1:80`), and set
+   `PUBLIC_HOST=your-machine.tailnet-name.ts.net` for CORS and links.
+2. Use a local Caddyfile override (copy `Caddyfile` to `caddy/Caddyfile.local`
+   and mount it as in the TLS section) and add the door's address or small
+   CIDR to the `/api/*` block:
+   ```caddyfile
+   handle /api/* {
+       reverse_proxy backend:8000 {
+           trusted_proxies 192.0.2.10
+       }
+   }
+   ```
+   For `tailscale serve` on the host, that address is the Docker bridge
+   gateway on MC's Compose network. Do not use `*` or a whole LAN range:
+   anything trusted here may set `X-Forwarded-For`, `X-Forwarded-Host` and
+   `X-Forwarded-Proto`.
+3. `docker compose up -d caddy backend`, then run `tailscale serve --bg 80`
+   (`sudo` on Linux).
+4. After signing in through the HTTPS address, check in the browser devtools
+   that the `mc_sse_token` cookie has `Secure` (next to `HttpOnly` and
+   `SameSite=Lax`), and that `/api/v1/voice/token` returns a `wss://` URL.
+   If they stay `http`/`ws`, Caddy did not trust the door's address/header.
+
+The microphone needs HTTPS because browsers allow `getUserMedia` only in a
+secure context; `tailscale serve` gives the phone a trusted certificate for the
+tailnet name. Its WebSocket also has to be `wss://` — browsers block `ws://` on
+an HTTPS page — and the backend derives that from the same scheme signal.
+
 ## Putting MC behind your own reverse proxy
 
 Forward to **Caddy's published port** (80 by default), not to the frontend or
@@ -166,6 +203,11 @@ proxy_set_header Connection "upgrade";
 proxy_set_header Host $host;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
+
+Caddy only keeps `X-Forwarded-Proto` from nginx when the address nginx reaches
+Caddy from is in `trusted_proxies` on the `/api/*` reverse_proxy block (its
+container address, or the Docker bridge gateway for a host process). Set that
+address or small CIDR, not `*` — see the HTTPS door section above.
 
 Since both SSE and WebSocket endpoints live under `/api/`, one `location /`
 block with buffering off and upgrade headers set covers everything.
