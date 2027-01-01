@@ -848,3 +848,37 @@ def test_a_secret_across_two_arguments_goes_and_the_access_log_keeps_its_fields(
         assert record.getMessage() == 'host - "<hidden> HTTP/1.1" 200'
     else:
         assert len(record.args) == 5
+
+
+@pytest.mark.parametrize("msg, args, gone, stays", [
+    ("env_%s and %s", ("secret=FIRST", "Bearer SECONDVALUE"), ("FIRST", "SECONDVALUE"), "env_secret="),
+    ("x%s key=%s", ("token=FIRST", "SECONDVALUE"), ("FIRST", "SECONDVALUE"), "xtoken="),
+])
+def test_a_value_glued_to_the_text_is_hidden_as_well(msg, args, gone, stays):
+    """Alone the argument is a secret, in the line it no longer looks like one."""
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, msg, args, None)
+    SecretRedactingFilter().filter(record)
+    line = record.getMessage()
+    assert stays in line and not any(word in line for word in gone), line
+
+
+def test_arguments_that_do_not_fit_keep_the_line_and_never_reach_stderr(capsys):
+    lg = logging.getLogger("test.misfit")
+    lg.handlers.clear()
+    lg.propagate = False
+    lines: list[str] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record):
+            try:
+                lines.append(self.format(record))
+            except Exception:  # noqa: BLE001 — what logging does by itself
+                self.handleError(record)
+
+    handler = _Keep()
+    handler.addFilter(SecretRedactingFilter())
+    lg.addHandler(handler)
+    lg.warning("only %s", "token=ARGSECRET", "password=OTHERSECRET")
+    assert lines == ["only %s [arguments do not fit]"]
+    assert "SECRET" not in capsys.readouterr().err
+
