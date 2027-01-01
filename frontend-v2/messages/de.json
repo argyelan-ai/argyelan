@@ -7215,7 +7215,9 @@
       "lostUnconfirmed": "{name} hat die letzten Wörter nicht mehr bestätigt. Was erkannt wurde, steht im Feld, und die Aufnahme ist noch da.",
       "interruptedLive": "Aufnahme unterbrochen. Was erkannt wurde, steht im Feld.",
       "homeOff": "Das lokale Diktieren ist aus. Deine Aufnahme bleibt.",
-      "viaCloud": "Dieses Mal über die Cloud"
+      "viaCloud": "Dieses Mal über die Cloud",
+      "homeOffNow": "Das lokale Diktieren ist aus.",
+      "homeSlow": "Das lokale Diktieren braucht zu lange. Deine Aufnahme bleibt."
     },
     "todo": {
       "progress": "{done} von {total} erledigt",
@@ -7644,7 +7646,8 @@
       "lead": "Kostet. Deine Aufnahme geht ins Internet.",
       "write": "Aufnahme schreiben",
       "back": "Zurück",
-      "notSaved": "Der Schlüssel wurde nicht gespeichert."
+      "notSaved": "Der Schlüssel wurde nicht gespeichert.",
+      "record": "Jetzt aufnehmen"
     }
   }
 }

@@ -18,10 +18,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   goes, all numbers stay, and "Count again" brings it back. A terminal event
   after the end brings it back by itself. New admin route
   `PUT /api/v1/intelligence/usage-sources/terminal/ended`.
-- Dictation: when the recogniser at home is off, the recording is kept and
-  "This time via the cloud" writes this one recording over ElevenLabs. Without
-  a stored key it asks for the key first. The chosen recogniser does not change,
-  and nothing goes to the cloud without that tap.
+- Dictation: when the recogniser at home is off or too slow, "This time via the
+  cloud" takes one recording over ElevenLabs: the one that was kept, or, if the
+  service was off already, the next one. Without a stored key it asks for the
+  key first. The chosen recogniser does not change, and nothing goes to the
+  cloud without that tap.
 - Fix: when the machine does not say whether it can limit swap, a message to a
   chat computer stays waiting and the start is tried again; before, the message
   was marked as lost. A failed backup is also still reported when reading the

@@ -1,9 +1,10 @@
 "use client";
 
 /**
- * "This time via the cloud" for a kept recording. With a key on the server the
- * tap writes it; without one the same tap asks for the key first. The chosen
- * recogniser is not touched, and nothing here goes to the cloud without a tap.
+ * "This time via the cloud", for a kept recording (`ask`) or for the next one
+ * while the recogniser at home is off (`begin`). With a key on the server the
+ * tap goes on; without one it asks for the key first. The chosen recogniser is
+ * not touched, and nothing here goes to the cloud without a tap.
  */
 import { useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
@@ -40,14 +41,14 @@ const storeKey = (value: string) => api.secrets.create({ key: KEY, value, provid
 
 export function useCloudOnce(dict: Dictation, platform: Platform) {
   const t = useTranslations("speechSetup");
-  /** The recording the key is asked for. */
-  const [waiting, setWaiting] = useState<Recording | null>(null);
+  /** What the key is asked for: a kept recording, or the next one. */
+  const [waiting, setWaiting] = useState<Recording | "next" | null>(null);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const looking = useRef(false);
   const kept = dict.state.kind === "kept" ? dict.state.recording : null;
-  const open = waiting !== null && waiting === kept;
+  const open = waiting !== null && (waiting === "next" ? dict.state.kind === "idle" : waiting === kept);
   // The answers come late: they act on the dictation as it is then.
   const now = useRef(dict);
   now.current = dict;
@@ -60,6 +61,8 @@ export function useCloudOnce(dict: Dictation, platform: Platform) {
     setValue("");
     setFailed(false);
   };
+  // Nothing is waited for before this call: the sound is unlocked inside the tap.
+  const begin = () => now.current.tapVia(CLOUD, () => setWaiting("next"));
   const ask = async (recording: Recording) => {
     if (looking.current) return;
     looking.current = true;
@@ -71,17 +74,20 @@ export function useCloudOnce(dict: Dictation, platform: Platform) {
   };
   const write = async (event: FormEvent) => {
     event.preventDefault();
-    const recording = waiting;
-    if (!recording || !value.trim() || saving) return;
+    const wanted = waiting;
+    if (!wanted || !value.trim() || saving) return;
+    // The microphone opens after the key is stored: Safari wants its sound unlocked now, in the tap.
+    if (wanted === "next") platform.prime?.();
     setSaving(true);
     setFailed(false);
     const stored = await storeKey(value.trim()).then(() => true, () => false);
     setSaving(false);
     // Closed while it was stored: that was a "no" for now.
-    if (asked.current !== recording) return;
+    if (asked.current !== wanted) return;
     if (!stored) return setFailed(true);
     close();
-    now.current.retryVia(CLOUD, recording);
+    if (wanted === "next") return begin();
+    now.current.retryVia(CLOUD, wanted);
   };
 
   const sheet = (
@@ -102,12 +108,12 @@ export function useCloudOnce(dict: Dictation, platform: Platform) {
           </p>
         ) : null}
         <div className="flex items-center gap-2">
-          <Button type="submit" variant="primary" className="min-w-0 flex-1" disabled={!value.trim() || saving}>{t("once.write")}</Button>
+          <Button type="submit" variant="primary" className="min-w-0 flex-1" disabled={!value.trim() || saving}>{t(waiting === "next" ? "once.record" : "once.write")}</Button>
           <Button type="button" variant="ghost" onClick={close}>{t("once.back")}</Button>
         </div>
       </form>
     </Dialog>
   );
 
-  return { ask: (recording: Recording) => void ask(recording), info: <CloudInfo />, sheet };
+  return { ask: (recording: Recording) => void ask(recording), begin, info: <CloudInfo />, sheet };
 }

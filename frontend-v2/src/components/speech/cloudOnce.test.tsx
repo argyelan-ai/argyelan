@@ -189,6 +189,117 @@ describe("dictation at home is off with a recording in hand", () => {
   });
 });
 
+describe("dictation at home is off before anything is said", () => {
+  /** The home recogniser answers "not available"; the cloud as `keyStored` says. */
+  const calls: string[] = [];
+  const offBefore: Platform = {
+    ...base,
+    prime: () => void calls.push("prime"),
+    status: async (signal, provider) => {
+      calls.push(`status:${provider}`);
+      return provider === "elevenlabs" ? { ...(await base.status(signal, provider)), live: true } : { available: false, maxSeconds: 600, where: "home", provider: "local" };
+    },
+    open: async () => (calls.push("open"), base.open()),
+    liveToken: async () => {
+      calls.push("token");
+      return { token: "t", url: "wss://example.invalid", modelId: "m" };
+    },
+    connect: () => {
+      throw new Error("no socket for one recording");
+    },
+  };
+  beforeEach(() => {
+    calls.length = 0;
+    rig.platform = offBefore;
+    localStorage.setItem(SPEECH_PREFS_KEY, JSON.stringify({ language: "auto", smooth: true, recogniser: "local" }));
+  });
+
+  it("offers the cloud for one recording, says so while it records, and asks at home again next time", async () => {
+    const chosen = localStorage.getItem(SPEECH_PREFS_KEY);
+    await show();
+    fireEvent.change(field(), { target: { value: "half a thought" } });
+    await press(d.mic);
+    expect(screen.getByText(d.homeOffNow)).toBeInTheDocument();
+    await tick(60_000);
+    expect(calls).toEqual(["prime", "status:local"]);
+    calls.length = 0;
+    await press(d.viaCloud);
+    // The sound is unlocked inside the tap, before anything is waited for.
+    expect(calls).toEqual(["prime", "status:elevenlabs", "open"]);
+    expect(screen.getByTestId("dictation-recogniser")).toHaveTextContent("ElevenLabs");
+    expect(asked).toEqual([]);
+    await press(d.done);
+    expect(asked).toEqual(["elevenlabs"]);
+    expect(field().value).toBe("half a thought hello world");
+    expect(localStorage.getItem(SPEECH_PREFS_KEY)).toBe(chosen);
+    calls.length = 0;
+    await press(d.mic);
+    expect(calls).toEqual(["prime", "status:local"]);
+    expect(asked).toEqual(["elevenlabs"]);
+  });
+
+  it("asks for the key first, and unlocks the sound inside the tap that saves it", async () => {
+    keyStored = false;
+    let saved: () => void = () => {};
+    rig.create = vi.fn(() => new Promise<void>((resolve) => (saved = () => ((keyStored = true), resolve()))));
+    await show();
+    await press(d.mic);
+    await press(d.viaCloud);
+    const sheet = screen.getByRole("dialog", { name: s.once.title });
+    expect(calls).not.toContain("open");
+    fireEvent.change(within(sheet).getByLabelText(s.key), { target: { value: "k-123" } });
+    calls.length = 0;
+    fireEvent.click(within(sheet).getByRole("button", { name: s.once.record }));
+    expect(calls).toEqual(["prime"]);
+    await act(async () => saved());
+    await tick(400);
+    expect(calls).toContain("open");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await press(d.done);
+    expect(asked).toEqual(["elevenlabs"]);
+  });
+
+  it("going back from the key sheet records nothing", async () => {
+    keyStored = false;
+    await show();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await press(s.once.back, screen.getByRole("dialog"));
+    expect(calls).not.toContain("open");
+    expect(asked).toEqual([]);
+  });
+
+  it("keeps a recording the cloud refused; trying again is at home", async () => {
+    rig.platform = { ...offBefore, transcribe: async (_r, { provider }) => { asked.push(provider); throw off(provider === "elevenlabs" ? "quota_used_up" : "service_off"); } };
+    await show();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await press(d.done);
+    expect(screen.getByText(d.quota.replace("{name}", "ElevenLabs"))).toBeInTheDocument();
+    await press(d.retry);
+    expect(asked).toEqual(["elevenlabs", "local"]);
+  });
+
+  it("offers nothing when the chosen recogniser is the cloud", async () => {
+    rig.platform = { ...base, status: async () => ({ available: false, maxSeconds: 600, where: "cloud", provider: "elevenlabs" }) };
+    await show();
+    await press(d.mic);
+    expect(screen.getByText(d.off)).toBeInTheDocument();
+    expect(cloudButton()).toBeNull();
+  });
+});
+
+describe("the service at home is too slow", () => {
+  it("keeps the recording and offers the cloud", async () => {
+    rig.platform = { ...base, transcribe: async (_r, { provider }) => { asked.push(provider); if (provider !== "elevenlabs") throw off("service_slow"); return { text: "hello world" }; } };
+    await show();
+    await record();
+    expect(screen.getByText(d.homeSlow)).toBeInTheDocument();
+    await press(d.viaCloud);
+    expect(asked).toEqual([null, "elevenlabs"]);
+  });
+});
+
 describe("no offer of the cloud", () => {
   it.each([
     ["the service at home could not write it", new Unreachable("", {}, { reason: "transcription_failed" })],

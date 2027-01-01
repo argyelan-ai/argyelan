@@ -18,9 +18,9 @@ import { PAUSE_LIMIT_MS, type Dictation, type Recording, type Line, type Why } f
 
 const STROKE = 1.75;
 /** A line that is a problem is yellow; the others only say what happened. */
-const WARN: ReadonlySet<Line> = new Set(["off", "denied", "insecure", "unsupported", "nomic", "keyMissing", "keyRefused", "quota", "unreachable", "busy"]);
+const WARN: ReadonlySet<Line> = new Set(["off", "homeOff", "denied", "insecure", "unsupported", "nomic", "keyMissing", "keyRefused", "quota", "unreachable", "busy"]);
 /** The microphone stays grey, and a tap asks again. */
-const GREY: ReadonlySet<Line> = new Set(["off", "denied", "insecure", "unsupported", "nomic", "keyMissing", "keyRefused", "quota"]);
+const GREY: ReadonlySet<Line> = new Set(["off", "homeOff", "denied", "insecure", "unsupported", "nomic", "keyMissing", "keyRefused", "quota"]);
 
 export function MicButton({ dict }: { dict: Dictation }) {
   const t = useTranslations("conversation.dictation");
@@ -121,6 +121,7 @@ const WORDS: Record<Line, string> = {
   original: "original",
   slow: "slow",
   off: "off",
+  homeOff: "homeOffNow",
   denied: "denied",
   insecure: "insecure",
   unsupported: "unsupported",
@@ -141,12 +142,12 @@ const LOST: Record<string, string> = { key_refused: "lostKey", quota_used_up: "l
 type Kept = Extract<Dictation["state"], { kind: "kept" }>;
 /** What the cloud, asked this once, said no with. */
 const VIA: Record<string, string> = { key_missing: "keyMissing", key_refused: "keyRefused", quota_used_up: "quota", service_unreachable: "unreachable", service_busy: "busy" };
-/** The recogniser at home is off (or the cloud, asked instead, refused): the
+/** The recogniser at home is off or too slow (or the cloud, asked instead, refused): the
  *  cloud is offered for this one recording. */
-const offersCloud = (s: Kept) => s.why === "failed" && (!!s.via || (!!s.home && s.reason === "service_off"));
+const offersCloud = (s: Kept) => s.why === "failed" && (!!s.via || (!!s.home && (s.reason === "service_off" || s.reason === "service_slow")));
 
 function keptKey(s: Kept): string {
-  if (offersCloud(s)) return s.via ? (VIA[s.reason ?? ""] ?? "failed") : "homeOff";
+  if (offersCloud(s)) return s.via ? (VIA[s.reason ?? ""] ?? "failed") : s.reason === "service_slow" ? "homeSlow" : "homeOff";
   if (s.why === "lost") return LOST[s.reason ?? ""] ?? "lost";
   // Interrupted while live: the words are in the field already.
   if (s.why === "interrupted" && s.piece) return "interruptedLive";
@@ -154,7 +155,7 @@ function keptKey(s: Kept): string {
 }
 
 /** The one line above the field: what happened, and the one tap that goes with it. */
-export function DictationLine({ dict, row, viaCloud }: { dict: Dictation; row: string; /** The way to the cloud for a recording the recogniser at home did not take. */ viaCloud: { ask: (recording: Recording) => void; info: ReactNode } }) {
+export function DictationLine({ dict, row, viaCloud }: { dict: Dictation; row: string; /** The way to the cloud when the recogniser at home does not take it: a kept recording, or the next one. */ viaCloud: { ask: (recording: Recording) => void; begin: () => void; info: ReactNode } }) {
   const t = useTranslations("conversation.dictation");
   const s = dict.state;
   const kept = s.kind === "kept" ? keptKey(s) : null;
@@ -162,6 +163,7 @@ export function DictationLine({ dict, row, viaCloud }: { dict: Dictation; row: s
   const recogniserName = n && t.has(`recogniser.${n}`) ? t(`recogniser.${n}`) : n;
   const key = kept ?? (dict.line ? WORDS[dict.line] : null);
   if (!key) return null;
+  const cloud = s.kind === "kept" ? (offersCloud(s) ? () => viaCloud.ask(s.recording) : null) : s.kind === "idle" && dict.line === "homeOff" ? viaCloud.begin : null;
   const warn = kept !== null || (dict.line !== null && WARN.has(dict.line));
   const button = !kept && dict.canToggle && (dict.line === "smoothed" || dict.line === "original") ? (dict.line === "smoothed" ? "showOriginal" : "useSmoothed") : null;
   return (
@@ -169,9 +171,9 @@ export function DictationLine({ dict, row, viaCloud }: { dict: Dictation; row: s
       <div role="status" className={cn("flex min-h-8 flex-wrap items-center gap-x-2 px-2 pt-0.5 pb-2 text-xs md:px-1", warn ? "text-ui-warn" : "text-ui-muted-foreground")}>
         {warn ? <IconAlertCircle aria-hidden className="size-3.5 shrink-0" stroke={STROKE} /> : null}
         <span className="min-w-0 flex-1 basis-40">{t(key, { minutes: dict.limitMinutes ?? 10, seconds: PAUSE_LIMIT_MS / 1000, name: recogniserName })}</span>
-        {s.kind === "kept" && offersCloud(s) ? (
+        {cloud ? (
           <span className="mt-1 flex basis-full items-center gap-1">
-            <LineButton variant="outline" className="touch:min-h-[44px]" onClick={() => viaCloud.ask(s.recording)}>
+            <LineButton variant="outline" className="touch:min-h-[44px]" onClick={cloud}>
               <IconCloud aria-hidden stroke={STROKE} />
               {t("viaCloud")}
             </LineButton>

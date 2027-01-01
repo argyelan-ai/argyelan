@@ -7215,7 +7215,9 @@
       "lostUnconfirmed": "{name} did not confirm the last words. What was recognised is in the field, and the recording is kept.",
       "interruptedLive": "Recording interrupted. What was recognised is in the field.",
       "homeOff": "Local dictation is off. Your recording is kept.",
-      "viaCloud": "This time via the cloud"
+      "viaCloud": "This time via the cloud",
+      "homeOffNow": "Local dictation is off.",
+      "homeSlow": "Local dictation takes too long. Your recording is kept."
     },
     "todo": {
       "progress": "{done} of {total} done",
@@ -7644,7 +7646,8 @@
       "lead": "Costs money. Your recording goes over the internet.",
       "write": "Write recording",
       "back": "Back",
-      "notSaved": "The key was not saved."
+      "notSaved": "The key was not saved.",
+      "record": "Record now"
     }
   }
 }
