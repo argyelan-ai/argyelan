@@ -430,6 +430,21 @@ jobs:
             sleep 1
           done
           docker exec -i speech python - < docker/speech/smoke.py
+      - name: Nothing said and nothing phoned home in the log
+        run: |
+          docker logs speech > speech.log 2>&1
+          ! grep -iE "telemetry|meeting to Thursday|Treffen auf Donnerstag" speech.log  # lang-de-ok
+      # The amd64 wheel of CTranslate2 links Intel MKL (docker/speech/README.md).
+      # CT2_USE_MKL=0 takes the oneDNN path: what a build without MKL would do.
+      - name: The same without Intel MKL (amd64 only, for comparison)
+        if: matrix.arch == 'amd64'
+        run: |
+          docker rm -f speech
+          docker run -d --name speech --network none --read-only -e CT2_USE_MKL=0 -e CT2_VERBOSE=1 \
+            -v "$HOME/speech-models:/models:ro" mc-speech-test
+          sleep 5
+          docker exec -i speech python - < docker/speech/smoke.py
+          docker logs speech 2>&1 | grep -iE "mkl|dnnl" | head
       - name: Service log
         if: failure()
         run: docker logs speech

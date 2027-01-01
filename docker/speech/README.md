@@ -46,6 +46,12 @@ The service runs as uid 10001, so folders need to be readable for everyone
 Dictations run one after the other. Recordings stay in memory; neither they nor
 any text is written to disk or to the log.
 
+## Limits of what is measured
+
+All acceptance recordings are made by the service's own Piper voices. Numbers
+come back as digits, and technical or mixed-language sentences show where the
+small model ends; `smoke.py` prints both.
+
 ## Updating the packages
 
 `requirements.in` holds the pins; `requirements.lock` is written from it:
@@ -69,3 +75,20 @@ uv pip compile requirements.in --universal --python-version 3.12 --generate-hash
 
 The GPL parts fit this project's AGPL-3.0. Publishing the image means offering
 their source as well; the links above name it.
+
+### Open before any image is published: Intel MKL on amd64
+
+The amd64 wheel of `ctranslate2` links Intel oneAPI Math Kernel Library
+statically ([build script](https://github.com/OpenNMT/CTranslate2/blob/v4.9.5/python/tools/prepare_build_environment_linux.sh),
+`install_mkl.sh`). oneMKL is under the
+[Intel Simplified Software License](https://www.intel.com/content/www/us/en/developer/articles/license/end-user-license-agreement.html):
+binary redistribution only, without modification, no reverse engineering. GPL-3.0
+(section 10) allows no further restrictions, and Piper (GPL) is imported into the
+same process. Read that way, **the amd64 image must not be published as it is**;
+this is a reading of the texts, not legal advice. The arm64 wheel uses OpenBLAS
+and Ruy and is not affected.
+
+The way out: build `ctranslate2` for amd64 with `-DWITH_MKL=OFF -DWITH_DNNL=ON`
+in this image. CI runs the acceptance once more with `CT2_USE_MKL=0`, the same
+oneDNN path, to show what that costs. Running Piper in a process of its own
+would separate it from MKL, but leaves this project's own code linked to it.

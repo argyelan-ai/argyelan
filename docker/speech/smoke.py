@@ -25,19 +25,76 @@ import numpy as np
 
 URL = "http://127.0.0.1:8585"
 
-PARAGRAPHS = {
-    "de": [
-        "Guten Morgen. Bitte erinnere mich heute an die Besprechung mit dem ganzen Team.",  # lang-de-ok
-        "Der Server wurde heute neu gestartet und läuft seit heute Mittag wieder ohne Fehler.",  # lang-de-ok
-        "Ich möchte morgen früh eine kurze Zusammenfassung der letzten Woche lesen.",  # lang-de-ok
-        "Kannst du mir sagen, wie viele Aufgaben noch offen sind und was zuerst kommt?",  # lang-de-ok
-    ],
-    "en": [
-        "Good morning. Please remind me about the meeting with the whole team this afternoon.",
-        "The server was restarted today and has been running since noon without any errors.",
-        "Tomorrow morning I would like to read a short summary of the last week.",
-        "Can you tell me how many tasks are still open and which one comes first?",
-    ],
+#: Fixed before the first run against them, by a second person, and not changed
+#: to suit a result. Only "normal" has a limit; the others are reported, they
+#: show where the small model ends.
+SENTENCES = {
+    "de": {
+        "normal": [
+            "Kannst du bitte nachsehen, ob die Sicherung von gestern Abend durchgelaufen ist?",  # lang-de-ok
+            "Wenn es morgen regnet, verschieben wir das Treffen auf Donnerstag und sagen allen Bescheid.",  # lang-de-ok
+            "Ich habe den Schlüssel in der Küche vergessen, deshalb komme ich etwas später.",  # lang-de-ok
+            "Die Rechnung stimmt nicht, da fehlt noch der Rabatt für die zweite Lieferung.",  # lang-de-ok
+        ],
+        "technical": [
+            "Starte den Docker-Container neu und prüfe danach die Logs vom Backend.",  # lang-de-ok
+            "Der Pull Request ist noch offen, weil der Test für die Datenbankmigration fehlschlägt.",  # lang-de-ok
+            "Leg bitte einen neuen Branch an und mach ein Update von Python und Postgres.",  # lang-de-ok
+            "Power BI zeigt die Kennzahl falsch an, die Abfrage in SQL liefert aber das richtige Ergebnis.",  # lang-de-ok
+        ],
+        "numbers": [
+            "Der Termin ist am dritten Februar um vierzehn Uhr dreißig.",  # lang-de-ok
+            "Wir brauchen fünfundzwanzig Schrauben und zwölf Winkel.",  # lang-de-ok
+            "Das kostet hundertachtzig Franken im Monat.",  # lang-de-ok
+            "Version zwei Punkt vier kam vor drei Wochen heraus.",  # lang-de-ok
+        ],
+        "mixed": [
+            "Schick mir bitte das Meeting-Protokoll, and please keep it short.",  # lang-de-ok
+            "Der Kunde hat geschrieben: we need this by Friday, also bitte heute noch antworten.",  # lang-de-ok
+            "Mach mal ein Backup und dann let's go.",  # lang-de-ok
+        ],
+        "very short": [
+            "Ja.",  # lang-de-ok
+            "Nein, danke.",  # lang-de-ok
+            "Stopp.",  # lang-de-ok
+            "Weiter machen.",  # lang-de-ok
+            "Alles klar.",  # lang-de-ok
+            "Mach ein Update.",  # lang-de-ok
+        ],
+    },
+    "en": {
+        "normal": [
+            "Could you check whether last night's backup finished without problems?",
+            "If it rains tomorrow we will move the meeting to Thursday and let everyone know.",
+            "I left my keys in the kitchen, so I will be a little late.",
+            "The invoice is wrong, the discount for the second delivery is missing.",
+        ],
+        "technical": [
+            "Restart the Docker container and then check the logs of the backend.",
+            "The pull request is still open because the database migration test fails.",
+            "Please create a new branch and update Python and Postgres.",
+            "Power BI shows the wrong figure, but the SQL query returns the right result.",
+        ],
+        "numbers": [
+            "The appointment is on the third of February at half past two.",
+            "We need twenty five screws and twelve brackets.",
+            "That costs one hundred and eighty dollars a month.",
+            "Version two point four came out three weeks ago.",
+        ],
+        "mixed": [
+            "Please send the report to Herr Müller in Zürich before lunch.",  # lang-de-ok
+            "The street is called Bahnhofstrasse, please write that down.",
+            "She said guten Morgen and then started the presentation.",  # lang-de-ok
+        ],
+        "very short": [
+            "Yes.",
+            "No, thanks.",
+            "Stop.",
+            "Carry on.",
+            "All right.",
+            "Run the update.",
+        ],
+    },
 }
 SHORT = {
     "de": [
@@ -138,24 +195,46 @@ def main() -> int:
     check("every part ready", ready == ["ready"] * 4, json.dumps(health))
 
     formats = [("a.wav", None), ("a.m4a", ("mp4", "aac", 44100)), ("a.webm", ("webm", "libopus", 48000))]
-    for language, paragraphs in PARAGRAPHS.items():
-        recordings = [speak(text, language) for text in paragraphs]
-        for name, target in formats:
-            wrong = total = 0
-            started = time.monotonic()
-            for text, recording in zip(paragraphs, recordings, strict=True):
-                if target:
-                    recording = recode(recording, *target)
-                status, answer = hear(recording, name)
-                got = words(answer.get("text", ""))
-                errors = wrong_words(words(text), got) if status == 200 else len(words(text))
-                if errors:
-                    print(f"      heard: {answer}", flush=True)
-                wrong += errors
-                total += len(words(text))
-            rate = 100 * wrong / total
-            check(f"{language} {name}: at most 5 % wrong words", rate <= 5,
-                  f"{rate:.1f} % ({wrong}/{total}), {(time.monotonic() - started) / len(paragraphs):.1f}s each")
+
+    def written(sentences, recordings, name="a.wav", target=None):
+        wrong = total = 0
+        for text, recording in zip(sentences, recordings, strict=True):
+            if target:
+                recording = recode(recording, *target)
+            status, answer = hear(recording, name)
+            errors = wrong_words(words(text), words(answer.get("text", ""))) if status == 200 else len(words(text))
+            if errors:
+                print(f"      said: {text}\n      heard: {answer}", flush=True)
+            wrong += errors
+            total += len(words(text))
+        return 100 * wrong / total, f"({wrong}/{total})"
+
+    for language, categories in SENTENCES.items():
+        for category, sentences in categories.items():
+            recordings = [speak(text, language) for text in sentences]
+            if category != "normal":
+                rate, count = written(sentences, recordings)
+                print(f"info  {language} {category}: {rate:.1f} % wrong words {count}", flush=True)
+                continue
+            for name, target in formats:
+                started = time.monotonic()
+                rate, count = written(sentences, recordings, name, target)
+                check(f"{language} {name}: at most 5 % wrong words", rate <= 5,
+                      f"{rate:.1f} % {count}, {(time.monotonic() - started) / len(sentences):.1f}s each")
+
+    # One short sentence in a long quiet room, in front of it and behind it.
+    for language, sentence in (("de", SENTENCES["de"]["normal"][0]), ("en", SENTENCES["en"]["normal"][0])):
+        spoken = speak(sentence, language)
+        with av.open(io.BytesIO(spoken)) as source:
+            to16k = av.AudioResampler(format="s16", layout="mono", rate=16000)
+            samples = np.concatenate([out.to_ndarray().reshape(-1) for frame in [*source.decode(audio=0), None]
+                                      for out in to16k.resample(frame)])
+        quiet = np.random.default_rng(1).normal(0, 30, 16000 * 60)
+        for where, parts in (("before", (quiet, samples)), ("after", (samples, quiet))):
+            status, answer = hear(pcm_wav(np.concatenate(parts)))
+            rate = 100 * wrong_words(words(sentence), words(answer.get("text", ""))) / len(words(sentence))
+            check(f"{language}: sentence with 60 s of quiet {where} it", answer.get("language") == language and rate <= 20,
+                  f"{rate:.0f} % wrong, {answer}" if rate else "")
 
     right = 0
     for language, sentences in SHORT.items():
