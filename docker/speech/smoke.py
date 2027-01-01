@@ -207,22 +207,25 @@ def main() -> int:
                 print(f"      said: {text}\n      heard: {answer}", flush=True)
             wrong += errors
             total += len(words(text))
-        return 100 * wrong / total, f"({wrong}/{total})"
+        return wrong, total
 
+    # Judged over the three containers of a language together, each spoken anew:
+    # 156 words. With 52 one misheard sentence made a run red by chance; over 45
+    # runs the three together had at most 7 wrong, the tiny model has 11 or more
+    # in German.
     for language, categories in SENTENCES.items():
         for category, sentences in categories.items():
-            recordings = [speak(text, language) for text in sentences]
-            if category != "normal":
-                rate, count = written(sentences, recordings)
-                print(f"info  {language} {category}: {rate:.1f} % wrong words {count}", flush=True)
-                continue
-            for name, target in formats:
+            wrong = total = 0
+            for name, target in formats if category == "normal" else formats[:1]:
+                recordings = [speak(text, language) for text in sentences]
                 started = time.monotonic()
-                rate, count = written(sentences, recordings, name, target)
-                # 52 words: one word is 2 %. The same image heard 1 to 4 of them
-                # differently from machine to machine; a broken one misses far more.
-                check(f"{language} {name}: at most 10 % wrong words", rate <= 10,
-                      f"{rate:.1f} % {count}, {(time.monotonic() - started) / len(sentences):.1f}s each")
+                errors, count = written(sentences, recordings, name, target)
+                wrong, total = wrong + errors, total + count
+                print(f"info  {language} {category} {name}: {errors}/{count} wrong words, "
+                      f"{(time.monotonic() - started) / len(sentences):.1f}s each", flush=True)
+            if category == "normal":
+                rate = 100 * wrong / total
+                check(f"{language}: at most 5 % wrong words", rate <= 5, f"{rate:.1f} % ({wrong}/{total})")
 
     # One short sentence in a long quiet room, in front of it and behind it.
     for language, sentence in (("de", SENTENCES["de"]["normal"][0]), ("en", SENTENCES["en"]["normal"][0])):

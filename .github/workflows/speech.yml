@@ -10,12 +10,14 @@ on:
     paths:
       - "docker/speech/**"
       - "docker/shared/disk-preflight.sh"
+      - "scripts/stt-server/server.py"  # test_server.py holds the choice of language to it
       - ".github/workflows/speech.yml"
   pull_request:
     branches: [main]
     paths:
       - "docker/speech/**"
       - "docker/shared/disk-preflight.sh"
+      - "scripts/stt-server/server.py"  # test_server.py holds the choice of language to it
       - ".github/workflows/speech.yml"
 
 permissions:
