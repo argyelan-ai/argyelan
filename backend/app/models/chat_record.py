@@ -248,6 +248,8 @@ class ChatSentMessage(SQLModel, table=True):
     attachments: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSONType, nullable=False))
     origin: str | None = Field(default=None, max_length=20)
     user_id: uuid.UUID | None = Field(default=None, foreign_key="users.id", nullable=True, ondelete="SET NULL")
+    #: MC wrote it in the person's name; no answer of a person.
+    by_mc: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     #: What became of it; ``None`` = stored, nobody has said anything yet. The
     #: last word of the chat's program, so ``starting`` stays when its turn has
     #: begun: that is told by the entry ``msg:<id>`` (``chat_messages.has_entry``).

@@ -1,0 +1,91 @@
+"""Migration 0255: the tables of "devices a chat may use", up and down through
+real alembic on SQLite; the model and the migration say the same. On Postgres:
+``test_chat_devices_postgres.py``."""
+from __future__ import annotations
+
+import sqlite3
+from typing import Any
+
+from tests.test_places_migration_0246 import _alembic
+
+BEFORE, THIS = "0254_cost_by_kind", "0255_chat_devices"
+TABLES = ("device_access", "device_visits", "device_runs")
+
+
+def _said(engine: Any) -> dict[str, Any]:
+    """What the database itself says about the three tables."""
+    import sqlalchemy as sa
+
+    insp, said = sa.inspect(engine), {}
+    for name in TABLES:
+        said[name] = {
+            "columns": [(c["name"], c["type"].compile(dialect=engine.dialect), c["nullable"], c["default"])
+                        for c in insp.get_columns(name)],
+            "key": insp.get_pk_constraint(name)["constrained_columns"],
+            "checks": sorted((c["name"], c["sqltext"]) for c in insp.get_check_constraints(name)),
+            "unique": sorted(tuple(u["column_names"]) for u in insp.get_unique_constraints(name)),
+            "links": sorted((tuple(f["constrained_columns"]), f["referred_table"], f["options"].get("ondelete"))
+                            for f in insp.get_foreign_keys(name)),
+            "indexes": sorted((i["name"], tuple(i["column_names"]), bool(i["unique"]),
+                               str(i["dialect_options"].get("sqlite_where"))) for i in insp.get_indexes(name)),
+        }
+    return said
+
+
+def test_up_down_and_model_matches(tmp_path):
+    import sqlalchemy as sa
+
+    from app.models import ChatSentMessage
+    from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit
+
+    path = tmp_path / "devices.db"
+    url = f"sqlite+aiosqlite:///{path}"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+    con.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (BEFORE,))
+    for table in ("hosts", "credentials", "chats", "users"):
+        con.execute(f"CREATE TABLE {table} (id CHAR(32) PRIMARY KEY)")
+    con.execute("CREATE TABLE chat_sent_messages (id CHAR(32) PRIMARY KEY, text TEXT NOT NULL)")
+    con.execute("INSERT INTO chat_sent_messages (id, text) VALUES (?, 'hello')", ("a" * 32,))
+    con.commit()
+    con.close()
+
+    _alembic(url, "upgrade", THIS)
+    engine = sa.create_engine(f"sqlite:///{path}")
+    migrated = _said(engine)
+    assert [name for name, *_ in migrated["device_runs"]["indexes"]] == [
+        "ix_device_runs_visit_started", "uq_device_runs_holds"]
+    by_mc = {c["name"]: c for c in sa.inspect(engine).get_columns("chat_sent_messages")}["by_mc"]
+    col = ChatSentMessage.__table__.columns["by_mc"]
+    assert by_mc["nullable"] is col.nullable is False
+    assert by_mc["type"].compile(dialect=engine.dialect) == col.type.compile(dialect=engine.dialect)
+    with engine.connect() as c:
+        assert c.execute(sa.text("SELECT text, by_mc FROM chat_sent_messages")).one() == ("hello", 0)
+    engine.dispose()
+
+    _alembic(url, "downgrade", BEFORE)
+    con = sqlite3.connect(path)
+    assert not {r[0] for r in con.execute("SELECT name FROM sqlite_master")} & {*TABLES}
+    assert {r[1] for r in con.execute("PRAGMA table_info(chat_sent_messages)")} == {"id", "text"}
+    assert con.execute("SELECT text FROM chat_sent_messages").fetchone() == ("hello",)
+    con.close()
+
+    # The same three tables, made from the model this time.
+    with engine.begin() as c:
+        for model in (DeviceAccess, DeviceVisit, DeviceRun):
+            c.execute(sa.schema.CreateTable(model.__table__))
+            for index in model.__table__.indexes:
+                c.execute(sa.schema.CreateIndex(index))
+    modelled = _said(engine)
+    engine.dispose()
+    for name in TABLES:
+        for what, value in modelled[name].items():
+            assert migrated[name][what] == value, f"{name}: {what}"
+
+
+def test_a_run_has_no_id_of_its_own():
+    """The caller names it: one id runs once."""
+    from app.models.chat_device import DeviceRun
+
+    column = DeviceRun.__table__.columns["id"]
+    assert column.default is None and column.server_default is None
