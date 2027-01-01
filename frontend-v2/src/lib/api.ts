@@ -1,5 +1,6 @@
 import { forgetUnsent } from "./chatCore/outbox";
 import type { Directory as CommsDirectory, Conversation as CommsConversation, CommsMessage } from "./comms";
+import type { UsageOverview, UsageScopeSetting } from "./insights";
 import type {
   ActivityEvent,
   ClaudeAccountStatus,
@@ -686,16 +687,21 @@ export const api = {
     // tz: the browser's IANA zone, so days and weeks end at the operator's midnight.
     // from, to: the days the lists are about; without them the running week.
     overview: (days: number, weeks: number, tz?: string, period?: { from: string; to: string }, signal?: AbortSignal) =>
-      request<import("./insights").UsageOverview>(
+      request<UsageOverview>(
         `/api/v1/intelligence/overview?days=${days}&weeks=${weeks}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}${period ? `&from=${period.from}&to=${period.to}` : ""}`,
         signal && { signal },
       ),
-    usageScope: () => request<import("./insights").UsageScopeSetting>("/api/v1/intelligence/usage-scope"),
+    usageScope: () => request<UsageScopeSetting>("/api/v1/intelligence/usage-scope"),
     setUsageScope: (machine: boolean) =>
-      request<import("./insights").UsageScopeSetting>("/api/v1/intelligence/usage-scope", {
+      request<UsageScopeSetting>("/api/v1/intelligence/usage-scope", {
         method: "PUT",
         body: JSON.stringify({ machine }),
       }),
+    setSourceEnded: (source: "terminal", ended: boolean) =>
+      request<{ source: "terminal"; ended: boolean; ended_at: string | null }>(
+        `/api/v1/intelligence/usage-sources/${source}/ended`,
+        { method: "PUT", body: JSON.stringify({ ended }) },
+      ),
   },
 
   // ── Files (global filesystem browser, /api/v1/files/*) ──────────────────────

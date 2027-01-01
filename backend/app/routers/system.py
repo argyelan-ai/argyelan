@@ -413,6 +413,29 @@ async def put_usage_scope(
     return await _usage_scope_view(session)
 
 
+class SourceEndUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    ended: StrictBool
+
+
+@router.put("/api/v1/intelligence/usage-sources/{source}/ended")
+async def put_source_ended(
+    source: str,
+    payload: SourceEndUpdate,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(require_role(Role.ADMIN)),
+):
+    """End an optional source on its warning, or clear that end."""
+    from app.services import usage_scope
+
+    try:
+        at = await usage_scope.set_source_ended(session, source, payload.ended)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"source": source, "ended": payload.ended, "ended_at": at.isoformat() if at else None}
+
+
 @router.post("/api/v1/intelligence/trigger")
 async def trigger_intelligence(
     current_user=Depends(require_role(Role.ADMIN)),

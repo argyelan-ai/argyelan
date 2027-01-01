@@ -10,22 +10,30 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { IconInfoCircle } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { Dialog } from "@/components/foundation/Overlay";
 import { sectionHref } from "@/components/settings/sections";
+import { api } from "@/lib/api";
 import { UNKNOWN_MODEL, modelRows, type Period, type UsageOverview } from "@/lib/insights";
 import { timeAgo } from "@/lib/utils";
-import { useModelName, useServiceName } from "./words";
+import { measuredDate, useModelName, useServiceName } from "./words";
 
 const LINK = "inline-block -my-3 py-3 text-ui-foreground underline underline-offset-2";
 
 export function UsageInfo({ data, isAdmin, period = null }: { data: UsageOverview; isAdmin: boolean; period?: Period | null }) {
   const t = useTranslations("insights.info");
   const ts = useTranslations("insights.sources");
+  const ti = useTranslations("insights");
   const locale = useLocale();
   const serviceName = useServiceName();
   const modelName = useModelName();
+  const client = useQueryClient();
+  const resume = useMutation({
+    mutationFn: (source: "terminal") => api.intelligence.setSourceEnded(source, false),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["intelligence", "overview"] }),
+  });
   const missing = data.services.filter((s) => !s.measured).map(serviceName).join(", ");
   const boxes = data.sources.find((s) => s.id === "boxes")?.estimate;
   // A box model that only read has no written tokens, but its price is missing all the same.
@@ -76,7 +84,28 @@ export function UsageInfo({ data, isAdmin, period = null }: { data: UsageOvervie
           {sources.length > 0 && (
             <Item term={t("last")}>
               {sources.map((s) => (
-                <span key={s.id} className="block">{`${ts(`short.${s.id as "chats"}`)}: ${s.measured_at ? timeAgo(s.measured_at, locale) : t("never")}`}</span>
+                <span key={s.id} className="flex flex-wrap items-baseline gap-x-2">
+                  {s.ended_at ? (
+                    <>
+                      {`${ts(`short.${s.id as "chats"}`)}: ${ts("until", { date: measuredDate(s.ended_at, locale, false) })}`}
+                      {s.id === "terminal" && (
+                        <button
+                          type="button"
+                          onClick={() => resume.mutate("terminal")}
+                          disabled={resume.isPending}
+                          className="relative cursor-pointer underline underline-offset-2 before:absolute before:-inset-x-2 before:-inset-y-3.5 before:content-[''] disabled:cursor-default disabled:opacity-50"
+                        >
+                          {ts("countAgain")}
+                        </button>
+                      )}
+                      {s.id === "terminal" && resume.isError && (
+                        <span role="alert" className="text-ui-destructive">{ti("saveFailed")}</span>
+                      )}
+                    </>
+                  ) : (
+                    `${ts(`short.${s.id as "chats"}`)}: ${s.measured_at ? timeAgo(s.measured_at, locale) : t("never")}`
+                  )}
+                </span>
               ))}
             </Item>
           )}

@@ -137,7 +137,7 @@ from app.services.usage_baseline import (
     week_starts,
     zone,
 )
-from app.services.usage_scope import ORIGIN_BOX, ORIGIN_CHAT, ORIGIN_SERVICE, ORIGIN_TERMINAL, model_key
+from app.services.usage_scope import ORIGIN_BOX, ORIGIN_CHAT, ORIGIN_SERVICE, ORIGIN_TERMINAL, ended_sources, model_key
 from app.utils import ensure_aware, utcnow
 
 SCOPES = ("argyelan", "machine")
@@ -600,6 +600,21 @@ async def _readings(session: AsyncSession, now: datetime, machine: bool) -> dict
     return out
 
 
+async def _still_ended(session: AsyncSession, now: datetime) -> dict[str, datetime]:
+    """Ended sources that have not brought new data after their end yet."""
+    ended = await ended_sources(session)
+    if "terminal" in ended:
+        hit = (await session.exec(
+            select(ModelUsageEvent.id)
+            .where(ModelUsageEvent.origin == ORIGIN_TERMINAL,
+                   ModelUsageEvent.ts > ended["terminal"], ModelUsageEvent.ts <= now)
+            .limit(1)
+        )).first()
+        if hit is not None:
+            ended.pop("terminal")
+    return ended
+
+
 # ── services ──────────────────────────────────────────────────────────────
 
 
@@ -782,6 +797,11 @@ async def compute_overview(
 
     services, paid = await _services(session, services_start, services_end_midnight, now, bench, admin)
     readings = await _readings(session, now, machine)
+    ended = await _still_ended(session, now) if machine else {}
+    for sid in ended:
+        if sid in readings:
+            at, _ = readings[sid]
+            readings[sid] = (at, False)
 
     complete_since = None
     if machine:
@@ -843,6 +863,7 @@ async def compute_overview(
         "sources": [{"id": sid, **_rounded(pair), "measured_at":
                      readings[sid][0].isoformat() if readings[sid][0] else None,
                      "stale": readings[sid][1],
+                     **({"ended_at": ended[sid].isoformat()} if sid in ended else {}),
                      **({"estimate": {k: round(v, 6) if isinstance(v, float) else v for k, v in estimate.items()}
                          if any(estimate.values()) else None} if sid == "boxes" else {})}
                     for sid, pair in sources.items()],

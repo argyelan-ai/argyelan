@@ -41,6 +41,8 @@ export interface OverviewSource extends UsagePair {
   measured_at: string | null;
   /** The source should have answered by now and did not. */
   stale: boolean;
+  /** The person ended the terminal source; absent while it counts. */
+  ended_at?: string;
   /**
    * Only on `boxes`, for this week: the list price that is an estimate (the
    * model taken from chats nearby, the cache share guessed; the two overlap,

@@ -473,6 +473,7 @@ features:
       - "PUT /api/v1/intelligence/usage-scope"
       # The page's one answer (ADR-126); from/to pick a day or week (ADR-128).
       - "GET /api/v1/intelligence/overview"
+      - "PUT /api/v1/intelligence/usage-sources/{source}/ended"
     status: active
     source: "ADR-085 section 2 (metrics stay); ROADMAP UI wave 4; ROADMAP E0 (baseline table); ADR-125 (usage scope); ADR-126 (overview); ADR-127 (cost by kind of token); ADR-128 (asked period)"
     tables:

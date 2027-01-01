@@ -6,6 +6,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Insights: when the terminal has not been read for a while, its warning now
+  has "Not used any more". One tap ends the terminal as a source: the warning
+  goes, all numbers stay, and "Count again" brings it back. A terminal event
+  after the end brings it back by itself. New admin route
+  `PUT /api/v1/intelligence/usage-sources/terminal/ended`.
 - Fix: when the machine does not say whether it can limit swap, a message to a
   chat computer stays waiting and the start is tried again; before, the message
   was marked as lost. A failed backup is also still reported when reading the

@@ -17,7 +17,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import AppShell from "@/components/layout/AppShell";
 import { PAGE_WIDE } from "@/components/layout/AppShellWidth";
@@ -53,6 +53,16 @@ const overviewKey = () => ["intelligence", "overview", getStoredUser()?.id ?? nu
 
 /** The server is older than the page: it answered, but about this week. Asking again changes nothing. */
 class PeriodNotKnown extends Error {}
+
+/** End the terminal source, or count it again; every overview query asks the server afterwards. */
+function useEndSource() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, ended }: { id: "terminal"; ended: boolean }) =>
+      api.intelligence.setSourceEnded(id, ended),
+    onSuccess: () => client.invalidateQueries({ queryKey: ["intelligence", "overview"] }),
+  });
+}
 
 export default function InsightsPage() {
   const t = useTranslations("insights");
@@ -186,6 +196,7 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
   }, period !== null);
 
   const end = period && periodEnd(period);
+  const endSource = useEndSource();
   const missing = period && end ? [
     ...(data.complete_since && period.date < data.complete_since
       ? [t("hero.incompleteBefore", { date: new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${data.complete_since}T00:00:00Z`)) })]
@@ -231,7 +242,14 @@ function Numbers({ data, metric, tz, isAdmin }: { data: UsageOverview; metric: H
         {lists ? (
           <div className={`grid grid-cols-1 lg:grid-cols-2 gap-x-16 gap-y-12 ${fade(busy)}`} aria-busy={busy} data-testid="insights-lists">
             {/* Whether a source is quiet is about now, not about the picked days. */}
-            <UsageSources data={lists} metric={metric} past={period !== null} />
+            <UsageSources
+              data={lists}
+              metric={metric}
+              past={period !== null}
+              onResume={() => endSource.mutate({ id: "terminal", ended: false })}
+              resuming={endSource.isPending && endSource.variables?.id === "terminal"}
+              resumeFailed={endSource.isError && endSource.variables?.id === "terminal"}
+            />
             <UsageModels models={lists.models} metric={metric} />
           </div>
         ) : (
@@ -293,16 +311,31 @@ function OldNumbers({ at, again, busy }: { at: string; again: () => void; busy: 
 function StaleNote({ data }: { data: UsageOverview }) {
   const t = useTranslations("insights");
   const locale = useLocale();
+  const end = useEndSource();
   const stale = data.sources.filter((s) => s.stale);
   if (stale.length === 0) return null;
   return (
     <div className="mb-2 flex flex-col gap-2 md:mt-3" role="status" data-testid="insights-stale">
       {stale.map((s) => (
-        <p key={s.id} className="flex max-w-prose items-center gap-2 text-sm" style={{ color: C.textPrimary }}>
+        <p key={s.id} className="flex max-w-prose flex-wrap items-center gap-x-2 gap-y-1 text-sm" style={{ color: C.textPrimary }}>
           <AlertTriangle size={16} aria-hidden className="shrink-0" style={{ color: STATUS_TEXT.warning }} />
           <span>{s.measured_at
               ? t("stale", { source: t(`sources.short.${s.id as "chats"}`), date: measuredDate(s.measured_at, locale, false) })
               : t("staleNever", { source: t(`sources.short.${s.id as "chats"}`) })}</span>
+          {s.id === "terminal" && (
+            <button
+              type="button"
+              onClick={() => end.mutate({ id: "terminal", ended: true })}
+              disabled={end.isPending && end.variables?.id === "terminal"}
+              className="min-h-11 cursor-pointer text-sm underline underline-offset-2 disabled:cursor-default disabled:opacity-50"
+              style={{ color: C.textSecondary }}
+            >
+              {t("notUsed")}
+            </button>
+          )}
+          {end.isError && end.variables?.id === "terminal" && (
+            <span role="alert" className="text-sm" style={{ color: STATUS_TEXT.error }}>{t("saveFailed")}</span>
+          )}
         </p>
       ))}
     </div>
