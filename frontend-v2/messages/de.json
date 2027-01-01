@@ -7213,7 +7213,12 @@
       "lostBusy": "{name} ist gerade ausgelastet. Was erkannt wurde, steht im Feld.",
       "lostLimit": "Die längste Diktierzeit ist erreicht. Was erkannt wurde, steht im Feld.",
       "lostUnconfirmed": "{name} hat die letzten Wörter nicht mehr bestätigt. Was erkannt wurde, steht im Feld, und die Aufnahme ist noch da.",
-      "interruptedLive": "Aufnahme unterbrochen. Was erkannt wurde, steht im Feld."
+      "interruptedLive": "Aufnahme unterbrochen. Was erkannt wurde, steht im Feld.",
+      "homeOff": "Das lokale Diktieren ist aus. Deine Aufnahme bleibt.",
+      "viaCloud": "Dieses Mal über die Cloud",
+      "homeOffNow": "Das lokale Diktieren ist aus.",
+      "homeSlow": "Das lokale Diktieren braucht zu lange. Deine Aufnahme bleibt.",
+      "viaHome": "Lokal versuchen"
     },
     "todo": {
       "progress": "{done} von {total} erledigt",
@@ -7629,5 +7634,21 @@
     "loadFailed": "Nicht geladen",
     "retry": "Nochmals versuchen",
     "open": "Zur Auswertung"
+  },
+  "speechSetup": {
+    "key": "Schlüssel von ElevenLabs",
+    "info": {
+      "open": "Mehr zum Diktieren",
+      "title": "Über die Cloud",
+      "text": "Deine Aufnahme geht an ElevenLabs. Du brauchst dort ein Konto und bezahlst nach Zeit. Argyelan wechselt nie von allein in die Cloud."
+    },
+    "once": {
+      "title": "Dieses Mal über die Cloud",
+      "lead": "Kostet. Deine Aufnahme geht ins Internet.",
+      "write": "Aufnahme schreiben",
+      "back": "Zurück",
+      "notSaved": "Der Schlüssel wurde nicht gespeichert.",
+      "record": "Jetzt aufnehmen"
+    }
   }
 }

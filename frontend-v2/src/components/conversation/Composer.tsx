@@ -28,6 +28,7 @@ import { DictationActions, DictationAnnounce, DictationLine, DictationRow, LiveM
 import { browserPlatform } from "./dictationPlatform";
 import { useDictation } from "./useDictation";
 import { useSpeechPrefs } from "@/lib/speechPrefs";
+import { useCloudOnce } from "@/components/speech/useCloudOnce";
 import { usePhone } from "@/components/foundation/Overlay";
 import { ComposerMenu, PlanPill, WaitPill, type Wait } from "./ComposerMenu";
 import { Model } from "./ModelRow";
@@ -345,6 +346,10 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
     provider: speech.recogniser,
   });
   const liveOn = useLiveOn(dict);
+  const cloudOnce = useCloudOnce(dict, browserPlatform);
+  /** Writing a recording over the cloud again goes the same way as the first time: a key that is gone is asked for. */
+  const via = dict.state.kind === "kept" && dict.state.via ? dict.state.recording : null;
+  const actions = via ? { ...dict, retry: () => cloudOnce.ask(via) } : dict;
   const dictating = dict.state.kind === "recording" || dict.state.kind === "writing" || dict.state.kind === "kept";
   const {
     files: mentionFiles,
@@ -666,7 +671,8 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
         <PlanHint session={session} chat={chat} />
       </div>
       <Status quiet={quiet} onOpen={session.openNow} chat={chat} text={textFor} gone={gone} canAnswer={!!free} asks={!!ask} elsewhere={ask || !open.length ? null : open.every((w) => isDecidable(w.request)) ? (something ? "waitsAllow" : null) : "waitsPermission"} onAnswer={() => void answer()} onSkip={ready ? () => void skip() : null} skipStops={!!ask?.request.plan_approval} stopHere={canStop && !showStop} escAgain={escAsked && canStop} onStop={() => void stop()} />
-      <DictationLine dict={dict} row={ROW} />
+      <DictationLine dict={dict} row={ROW} viaCloud={cloudOnce} />
+      {cloudOnce.sheet}
       <div data-bottom-dock className={cn(ROW, "shrink-0 pb-safe md:mb-3")}>
       <div data-composer className="@container relative z-20 ui-focus-within rounded-xl max-md:rounded-3xl hairline bg-ui-card">
         <Files draft={draft} chat={chat} />
@@ -726,7 +732,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
           {dictating ? (
             <>
               <span className="flex-1" />
-              <DictationActions dict={dict} />
+              <DictationActions dict={actions} />
             </>
           ) : (
             <>

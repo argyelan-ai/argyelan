@@ -17,7 +17,8 @@
  * - starting to record stops an answer that is being read aloud;
  * - the recogniser is the one chosen in Settings (`provider`), for the live
  *   text, the whole recording and a retry alike: nothing switches to another
- *   one by itself;
+ *   one by itself; only the person can, for one recording: a kept one
+ *   (`retryVia`) or the next one while the one at home is off (`tapVia`);
  * - a live recogniser (the browser streams to it, billed per second) is
  *   disconnected on every way out, and after `PAUSE_LIMIT_MS` without a new
  *   word; a lost connection keeps the words in the field and the recording.
@@ -44,15 +45,17 @@ export type DictationState =
   | { kind: "idle" }
   | { kind: "checking" }
   | { kind: "recording"; startedAt: number; provider: string | null; where: Where; live: boolean }
-  | { kind: "writing"; recording: Recording }
+  | { kind: "writing"; recording: Recording; /** This once by another recogniser than the chosen one. */ via?: string }
   /** `piece`: the live words already put into the draft; `before`: the draft
    *  before them (Discard brings it back). `reason`: why the connection ended. */
-  | { kind: "kept"; recording: Recording; why: Why; reason?: string; piece?: Piece; before?: string };
+  | { kind: "kept"; recording: Recording; why: Why; reason?: string; piece?: Piece; before?: string; /** The recogniser asked this once is the one that failed. */ via?: string; /** The chosen recogniser runs at home. */ home?: boolean };
 
 /** The single line above the field. */
 export type Line =
   | "off" | "denied" | "insecure" | "unsupported" | "nomic" | "silence" | "limit" | "smoothed" | "original" | "slow"
-  | "keyMissing" | "keyRefused" | "quota" | "unreachable" | "busy" | "pause";
+  | "keyMissing" | "keyRefused" | "quota" | "unreachable" | "busy" | "pause"
+  /** The recogniser at home is off before anything is said. */
+  | "homeOff";
 
 export interface Mic {
   start(): void;
@@ -257,6 +260,11 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
   const liveText = useRef<ScribeSession | null>(null);
   /** The recogniser of the dictation that runs (fixed at its start). */
   const usedProvider = useRef<string | null>(null);
+  const usedHome = useRef(true);
+  /** Counts the chats left. */
+  const visits = useRef(0);
+  /** The running recording goes to this recogniser instead, this once. */
+  const usedVia = useRef<string | undefined>(undefined);
   const [recogniser, setRecogniser] = useState<string | null>(null);
   /** Where the live words will go: the caret when the recording began. */
   const liveCaret = useRef<number | null>(null);
@@ -306,12 +314,24 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
   // Leaving the chat, switching chats: everything stops and a recording is gone.
   // Words the person has seen in the field stay in the draft they were said for.
   useEffect(() => () => {
+    visits.current += 1;
     const said = liveText.current?.text().trim();
     const { text: draft, onLeave: keepFor } = leaving.current;
     if (said) keepFor?.(insertAt(draft, liveCaret.current, said).text);
     reset();
   }, [scope, reset]);
   useEffect(() => void (leaving.current = { text, onLeave }), [text, onLeave]);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
+  /** Taken now, asked after a wait: is this chat still the one on screen? A tap
+   *  made for another one must not open a microphone. */
+  const here = () => {
+    const visit = visits.current;
+    return () => mounted.current && visits.current === visit;
+  };
 
   const guarded = <T,>(mine: number, signalOwner: AbortController, work: Promise<T>) =>
     work.finally(() => aborts.current.delete(signalOwner)).then((v) => (epoch.current === mine ? v : undefined));
@@ -345,13 +365,13 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
    *  trusted, else the whole recording is written by the same recogniser.
    *  `replace`: live words already in the draft that this text takes the place
    *  of (Recognise again). `paused`: it ended by the pause limit. */
-  const write = async (rec: Recording, o: { finishing?: { text: Promise<ScribeEnd>; heard: () => number; caret: number | null }; replace?: Piece; before?: string; paused?: boolean } = {}) => {
-    const { finishing, replace, before, paused } = o;
+  const write = async (rec: Recording, o: { finishing?: { text: Promise<ScribeEnd>; heard: () => number; caret: number | null }; replace?: Piece; before?: string; paused?: boolean; via?: string } = {}) => {
+    const { finishing, replace, before, paused, via } = o;
     const mine = epoch.current;
     const ctrl = new AbortController();
     aborts.current.add(ctrl);
     closing.current = false;
-    set({ kind: "writing", recording: rec });
+    set({ kind: "writing", recording: rec, ...(via ? { via } : {}) });
     setLine(null);
     try {
       let got: { text: string } | undefined;
@@ -378,7 +398,7 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
         liveText.current = null;
         if (!trusted) liveBox.set(null);
       }
-      got ??= await guarded(mine, ctrl, live.current.platform.transcribe(rec, { language: live.current.language, signal: ctrl.signal, provider: usedProvider.current }));
+      got ??= await guarded(mine, ctrl, live.current.platform.transcribe(rec, { language: live.current.language, signal: ctrl.signal, provider: via ?? usedProvider.current }));
       if (!got) return;
       if (caretAt === null) caretAt = live.current.caret();
       const raw = got.text.trim();
@@ -397,7 +417,8 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
       if (live.current.smooth) void smoothText(raw, piece, mine);
     } catch (e) {
       if (epoch.current !== mine) return;
-      set({ kind: "kept", recording: rec, why: whyOf(e), ...(replace ? { piece: replace, before } : {}) });
+      const why = whyOf(e);
+      set({ kind: "kept", recording: rec, why, ...(why === "failed" ? { reason: reasonOf(e) } : {}), home: usedHome.current, ...(via ? { via } : {}), ...(replace ? { piece: replace, before } : {}) });
     }
   };
 
@@ -447,7 +468,7 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
       set({ kind: "idle" });
       return setLine("silence");
     }
-    void write(rec, { finishing, paused });
+    void write(rec, { finishing, paused, via: usedVia.current });
   };
 
   /** The recording ended without Done: a call came in, the app went to the
@@ -482,10 +503,13 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
       set({ kind: "idle" });
       return setLine("silence");
     }
-    set({ kind: "kept", recording: rec, why, ...(reason ? { reason } : {}), ...(placed ?? {}) });
+    const via = usedVia.current;
+    set({ kind: "kept", recording: rec, why, ...(reason ? { reason } : {}), ...(via ? { via } : {}), ...(placed ?? {}) });
   };
 
-  const tap = async () => {
+  /** `via`: this one recording by another recogniser than the chosen one.
+   *  Everything up to `prime` runs inside the tap. */
+  const tap = async (via?: string, onNoKey?: () => void) => {
     const p = live.current.platform;
     // The question for the microphone may never be answered (an installed web
     // app on iOS can swallow it): a later tap asks again.
@@ -508,16 +532,22 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     set({ kind: "checking" });
     const chosen = live.current.provider;
     usedProvider.current = chosen;
+    usedVia.current = via;
+    const asked = via ?? chosen;
     let st: Status;
     try {
-      st = await p.status(ctrl.signal, chosen);
+      st = await p.status(ctrl.signal, asked);
       if (epoch.current !== mine) return;
-      setRecogniser(st.provider ?? chosen);
+      setRecogniser(st.provider ?? asked);
+      // The cloud for one recording is only offered while the chosen one is at home.
+      usedHome.current = !!via || st.where !== "cloud";
       if (!st.available) {
         aborts.current.delete(ctrl);
         p.unprime?.();
         set({ kind: "idle" });
-        return setLine(lineOf(st.reason));
+        if (via && st.reason === "key_missing") return onNoKey?.();
+        const homeIsOff = !via && st.where === "home" && (!st.reason || st.reason === "service_off");
+        return setLine(homeIsOff ? "homeOff" : lineOf(st.reason));
       }
     } catch {
       aborts.current.delete(ctrl);
@@ -527,7 +557,8 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
       return setLine("off");
     }
     const max = st.maxSeconds;
-    const wantsLive = !!st.live && !!p.liveToken && !!p.connect;
+    // One recording by another recogniser is written whole, not streamed.
+    const wantsLive = !via && !!st.live && !!p.liveToken && !!p.connect;
     // The token is asked for while the microphone opens; a "no" ends both.
     const ticket = wantsLive ? p.liveToken!(st.provider ?? chosen ?? "", ctrl.signal).then((t) => ({ t }), (e: unknown) => ({ e })) : null;
     let got: Mic;
@@ -543,6 +574,11 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     }
     if (epoch.current !== mine) return got.release();
     mic.current = got;
+    // In the background nobody sees that it listens.
+    if (p.hidden?.()) {
+      free();
+      return set({ kind: "idle" });
+    }
     // Live text only where the browser gives the sound as numbers; else the
     // recording is written whole by the same recogniser when it is done.
     let session: ScribeSession | null = null;
@@ -605,7 +641,7 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     t.hidden = p.onHidden(() => void interrupted(mine, "interrupted"));
     if (max === null || max * 1000 > HINT_AFTER_MS) t.hint = setTimeout(() => setLine("limit"), HINT_AFTER_MS);
     if (max !== null) t.limit = setTimeout(() => void done(), max * 1000);
-    set({ kind: "recording", startedAt: p.now(), provider: st.provider ?? chosen, where: st.where ?? "home", live: !!session });
+    set({ kind: "recording", startedAt: p.now(), provider: st.provider ?? asked, where: st.where ?? "home", live: !!session });
   };
 
   const discard = () => {
@@ -622,9 +658,20 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
   const keep = () => {
     if (stateRef.current.kind === "kept") reset();
   };
+  /** The same way again that was tried for this recording. */
   const retry = () => {
     const s = stateRef.current;
+    if (s.kind === "kept" && s.why !== "too_long") void write(s.recording, { replace: s.piece, before: s.before, via: s.via });
+  };
+  /** The other way after another recogniser failed: the chosen one. */
+  const retryHome = () => {
+    const s = stateRef.current;
     if (s.kind === "kept" && s.why !== "too_long") void write(s.recording, { replace: s.piece, before: s.before });
+  };
+  /** The person says so, for this one recording: the choice stays as it is. */
+  const retryVia = (name: string, recording: Recording) => {
+    const s = stateRef.current;
+    if (s.kind === "kept" && s.recording === recording) void write(recording, { replace: s.piece, before: s.before, via: name });
   };
   const toggle = () => {
     if (!after?.smoothed || textRef.current !== after.piece.text) return;
@@ -659,10 +706,14 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     /** The words of the live text, while it runs; `null` when it does not. */
     liveText: liveBox.store,
     tap: () => void tap(),
+    tapVia: (name: string, onNoKey: () => void) => void tap(name, onNoKey),
     done: () => void done(),
     discard,
     keep,
     retry,
+    retryVia,
+    retryHome,
+    here,
     toggle,
   };
 }
