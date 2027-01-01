@@ -1023,12 +1023,22 @@ def _fetch_omp_sha256(version: str, have: Optional[dict] = None) -> dict:
             )
             with urllib.request.urlopen(req, timeout=600) as resp, open(tmp_path, "wb") as out:
                 shutil.copyfileobj(resp, out)
+                expected = resp.headers.get("Content-Length")
+            # A connection that breaks off raises nothing here: without these
+            # two checks the sum of half a file, or of an error page, would
+            # count as the sum of the release.
+            size = os.path.getsize(tmp_path)
+            if expected is not None and size != int(expected):
+                raise OSError(f"{asset}: download incomplete ({size} of {expected} bytes)")
             h = hashlib.sha256()
             with open(tmp_path, "rb") as f:
+                if f.read(4) != b"\x7fELF":
+                    raise OSError(f"{asset}: the download is not a Linux program")
+                f.seek(0)
                 for chunk in iter(lambda: f.read(1024 * 1024), b""):
                     h.update(chunk)
             result[key] = h.hexdigest()
-        except (urllib.error.URLError, OSError, TimeoutError) as e:
+        except (urllib.error.URLError, OSError, TimeoutError, ValueError) as e:
             log(f"ERROR omp-sha256 download failed (version={version}, asset={asset}): {e}")
             return {"ok": False, "error": str(e)}
         finally:
@@ -1163,7 +1173,7 @@ class Handler(BaseHTTPRequestHandler):
             binary = self.path[len("/host-cli/"):-len("/version")]
             allowed = {b for b, _ in _HOST_CLI_TOOLS.values()}
             if binary not in allowed:
-                self._json({"error": f"unbekanntes host-cli binary: {binary}"}, status=400)
+                self._json({"error": f"unknown host CLI binary: {binary}"}, status=400)
                 return
             version = _host_cli_version(binary)
             if version is None:
@@ -1363,7 +1373,7 @@ class Handler(BaseHTTPRequestHandler):
             sha256 = body.get("sha256")
             sha256_amd64 = body.get("sha256_amd64")
             if tool not in _HARNESS_ARG:
-                self._json({"error": f"unbekanntes tool: {tool}"}, status=400)
+                self._json({"error": f"unknown tool: {tool}"}, status=400)
                 return
             if not version or not _VERSION_RE.match(version):
                 self._json({"error": "version required (charset [0-9A-Za-z._-], max 64)"}, status=400)
@@ -1389,7 +1399,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             tool = body.get("tool", "")
             if tool not in _HOST_CLI_TOOLS:
-                self._json({"error": f"unbekanntes host-cli tool: {tool}"}, status=400)
+                self._json({"error": f"unknown host CLI tool: {tool}"}, status=400)
                 return
             error = _start_host_cli_update(tool)
             if error:

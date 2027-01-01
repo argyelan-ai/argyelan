@@ -3,6 +3,9 @@
 # Serves plain HTTP on :80 — fine for localhost (secure context for WebRTC).
 # For HTTPS (Tailscale / LAN certs), see caddy/Caddyfile.tls.example and
 # docker-compose.override.example.yml — never commit certs or hostnames here.
+# Behind an HTTPS door (tailscale serve, nginx, Traefik), trust the door's
+# address (`servers { trusted_proxies static … }` in the global block) so
+# X-Forwarded-Proto survives — see docs/handbook/operations/reverse-proxy.md.
 #
 # /livekit-signal is the WebSocket proxy to LiveKit signaling (RTC media
 # ports 7881/7882 are exposed separately on 0.0.0.0).

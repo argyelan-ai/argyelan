@@ -44,6 +44,7 @@ from app.redis_client import RedisKeys, get_redis
 from app.services.activity import emit_event
 from app.services.cli_versions import (
     TOOLS,
+    GitHubAnswerError,
     bump_manifest,
     fetch_latest,
     read_manifest,
@@ -76,7 +77,7 @@ TOOL_HARNESS: dict[str, str] = {
     # grok is a HOST tool — no image/recreate phase, see _run_host_update.
 }
 
-_BRIDGE_UNREACHABLE = "Host-Bridge nicht erreichbar — läuft cli-bridge.py?"
+_BRIDGE_UNREACHABLE = "Host bridge not reachable — is cli-bridge.py running?"
 
 
 class UnknownTool(Exception):
@@ -97,6 +98,62 @@ class BridgeUnreachable(UpdateError):
 
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+_GITHUB_ANSWER_ERRORS = (
+    httpx.HTTPError,
+    GitHubAnswerError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    IndexError,
+)
+
+
+def _describe_github_answer_problem(exc: BaseException) -> str:
+    """Short, body-free reason for an unusable GitHub answer."""
+    if isinstance(exc, GitHubAnswerError):
+        return str(exc)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        body = ""
+        try:
+            body = exc.response.text
+        except Exception:  # noqa: BLE001 — reason stays safe without the body
+            pass
+        headers = {k.lower(): v for k, v in exc.response.headers.items()}
+        limited = (
+            status in (403, 429)
+            and (
+                headers.get("x-ratelimit-remaining") == "0"
+                or "retry-after" in headers
+                or "rate limit" in body.lower()
+            )
+        )
+        if limited:
+            return f"GitHub rate limit page (HTTP {status})"
+        return f"GitHub answered HTTP {status}"
+    if isinstance(exc, httpx.HTTPError):
+        return "GitHub could not be reached"
+    if isinstance(exc, json.JSONDecodeError):
+        return "GitHub answer was not JSON"
+    return "GitHub answer had an unexpected shape"
+
+
+def _blank_or_bad_github_problem(release) -> str | None:
+    """Validate a release payload; return a safe problem text when malformed."""
+    if not isinstance(release, dict):
+        if isinstance(release, list) and not release:
+            return "GitHub answer was an empty list"
+        return "GitHub answer had an unexpected shape"
+    if not isinstance(release.get("version"), str):
+        return "GitHub answer had an unexpected shape (missing release tag)"
+    for key in ("sha256", "sha256_amd64"):
+        value = release.get(key)
+        if value is not None and not isinstance(value, str):
+            return "GitHub answer had an unexpected shape (asset digest)"
+    return None
 
 
 def _client(timeout: float = 30.0) -> httpx.AsyncClient:
@@ -195,7 +252,7 @@ async def _fetch_omp_sha256(
     )
     if resp.status_code != 200:
         detail = _error_detail(resp)
-        raise UpdateError(f"omp SHA256 konnte nicht ermittelt werden: {detail}")
+        raise UpdateError(f"omp SHA256 could not be determined: {detail}")
     data = resp.json()
     arm64 = data.get("sha256") or sha256
     amd64 = data.get("sha256_amd64") or sha256_amd64
@@ -299,18 +356,37 @@ async def _run_update(
         # BEFORE bumping the manifest so a failure leaves it clean and never
         # half-pinned.
         if tool == "omp" and not (sha256 and sha256_amd64):
+            github_problem: str | None = None
             try:
                 release = await fetch_latest("omp")
-            except httpx.HTTPError as e:  # the bridge's download is the way out
-                logger.warning("cli update: omp release digests not available (%s)", type(e).__name__)
+            except _GITHUB_ANSWER_ERRORS as e:  # the bridge's download is the way out
+                github_problem = _describe_github_answer_problem(e)
+                logger.warning(
+                    "cli update: omp release digests not available (%s)",
+                    github_problem,
+                )
                 release = {}
+            if github_problem is None:
+                problem = _blank_or_bad_github_problem(release)
+                if problem:
+                    github_problem = problem
+                    logger.warning(
+                        "cli update: omp release digests not available (%s)",
+                        github_problem,
+                    )
+                    release = {}
             if release.get("version") == to_version:
                 sha256 = sha256 or release.get("sha256")
                 sha256_amd64 = sha256_amd64 or release.get("sha256_amd64")
             if not (sha256 and sha256_amd64):
-                digests = await _fetch_omp_sha256(
-                    to_version, sha256=sha256, sha256_amd64=sha256_amd64
-                )
+                try:
+                    digests = await _fetch_omp_sha256(
+                        to_version, sha256=sha256, sha256_amd64=sha256_amd64
+                    )
+                except UpdateError as exc:
+                    if github_problem:
+                        raise UpdateError(f"{github_problem}; {exc}") from exc
+                    raise
                 sha256 = sha256 or digests["sha256"]
                 sha256_amd64 = sha256_amd64 or digests["sha256_amd64"]
         # kimi ships an official per-platform checksum in its release
@@ -320,7 +396,7 @@ async def _run_update(
             sha256 = (await fetch_latest("kimi")).get("sha256")
             if not sha256:
                 raise UpdateError(
-                    "kimi sha256 konnte nicht aus dem Release-Manifest gelesen werden."
+                    "kimi sha256 could not be read from the release manifest."
                 )
 
         old_entry = bump_manifest(
@@ -339,10 +415,10 @@ async def _run_update(
                 "/host-cli/update", {"tool": tool}, timeout=30.0
             )
             if resp.status_code == 409:
-                raise UpdateError("Ein Host-CLI-Update läuft bereits (Bridge meldet 409).")
+                raise UpdateError("A host CLI update is already running (bridge says 409).")
             if resp.status_code != 200:
                 raise UpdateError(
-                    f"Bridge lehnte das Host-Update ab: {_error_detail(resp)}"
+                    f"The bridge refused the host update: {_error_detail(resp)}"
                 )
             await _poll_host_update(redis, tool, from_version, to_version, token=token)
             rollback_enabled = False  # brew has already swapped the binary
@@ -373,9 +449,9 @@ async def _run_update(
             },
         )
         if resp.status_code == 409:
-            raise UpdateError("Ein Image-Build läuft bereits (Bridge meldet 409).")
+            raise UpdateError("An image build is already running (bridge says 409).")
         if resp.status_code != 200:
-            raise UpdateError(f"Bridge lehnte den Build ab: {_error_detail(resp)}")
+            raise UpdateError(f"The bridge refused the build: {_error_detail(resp)}")
 
         await _poll_build(redis, tool, from_version, to_version, token=token)
 
@@ -412,7 +488,7 @@ async def _run_update(
         elif not rollback_enabled:
             # Build already produced the new image; the manifest stays bumped.
             # Flag that the failure is in the post-build tail, not the update.
-            reason = f"Build ok, Recreate/Abschluss fehlgeschlagen: {reason}"
+            reason = f"Build ok, recreate or finish failed: {reason}"
         if redis is not None:
             await _write_progress(
                 redis, "failed", tool, from_version, to_version, error=reason
@@ -422,7 +498,7 @@ async def _run_update(
             await emit_event(
                 session,
                 "cli.update_failed",
-                f"{tool}: Update fehlgeschlagen — {reason}",
+                f"{tool}: update failed — {reason}",
                 severity="error",
                 detail={
                     "tool": tool,
@@ -470,9 +546,9 @@ async def _poll_build(
             return
         if state == "failed":
             rc = data.get("returncode")
-            raise UpdateError(f"Image-Build fehlgeschlagen (returncode={rc}).")
+            raise UpdateError(f"Image build failed (returncode={rc}).")
         if now >= deadline:
-            raise UpdateError(f"Image-Build Timeout nach {BUILD_TIMEOUT}s.")
+            raise UpdateError(f"Image build timed out after {BUILD_TIMEOUT}s.")
         await asyncio.sleep(POLL_INTERVAL)
 
 
@@ -506,9 +582,9 @@ async def _poll_host_update(
             return
         if state == "failed":
             rc = data.get("returncode")
-            raise UpdateError(f"Host-CLI-Update fehlgeschlagen (returncode={rc}).")
+            raise UpdateError(f"Host CLI update failed (returncode={rc}).")
         if now >= deadline:
-            raise UpdateError(f"Host-CLI-Update Timeout nach {BUILD_TIMEOUT}s.")
+            raise UpdateError(f"Host CLI update timed out after {BUILD_TIMEOUT}s.")
         await asyncio.sleep(POLL_INTERVAL)
 
 

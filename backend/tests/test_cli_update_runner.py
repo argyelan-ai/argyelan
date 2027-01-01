@@ -6,6 +6,7 @@ SHA path, and German bridge-unreachable messaging. httpx is driven with a
 MockTransport (respx is not available); propagation is mocked.
 """
 import json
+import logging
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
@@ -16,6 +17,7 @@ from sqlmodel import select
 from app.models.activity import ActivityEvent
 from app.redis_client import RedisKeys
 from app.services import cli_update_runner as runner
+from app.services import cli_versions
 from app.services import sse as sse_mod
 
 pytestmark = pytest.mark.asyncio
@@ -231,7 +233,7 @@ async def test_build_409_fails_and_rolls_back(async_session, fake_redis):
 
 # ── bridge unreachable → German message ───────────────────────────────────
 
-async def test_bridge_unreachable_german_message(async_session, fake_redis):
+async def test_bridge_unreachable_message(async_session, fake_redis):
     manifest = FakeManifest({"claude": {"version": "2.0.0"}})
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -246,7 +248,7 @@ async def test_bridge_unreachable_german_message(async_session, fake_redis):
 
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "failed"
-    assert prog["error"] == "Host-Bridge nicht erreichbar — läuft cli-bridge.py?"  # lang-de-ok: German production text
+    assert prog["error"] == "Host bridge not reachable — is cli-bridge.py running?"
     # bridge died during build POST → manifest was already bumped → rolled back
     assert manifest.data["claude"]["version"] == "2.0.0"
 
@@ -428,6 +430,176 @@ async def test_omp_update_downloads_when_the_release_cannot_be_asked(async_sessi
     assert manifest.data["omp"] == {"version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64"}
 
 
+def _with_github_response(response: httpx.Response):
+    """Route cli_versions' GitHub HTTP call to one canned response."""
+    transport = httpx.MockTransport(lambda request: response)
+    original = cli_versions.httpx.AsyncClient
+
+    def fake_async_client(*args, **kwargs):
+        if "transport" not in kwargs:
+            kwargs["transport"] = transport
+        return original(*args, **kwargs)
+
+    return patch.object(cli_versions.httpx, "AsyncClient", fake_async_client)
+
+
+async def _run_omp_with_bad_github_answer(
+    async_session, fake_redis, response: httpx.Response, *, bridge_ok: bool = True
+):
+    manifest = FakeManifest({
+        "omp": {"version": "3.0.0", "sha256": "old", "sha256_amd64": "old64"},
+    })
+    await fake_redis.set(
+        RedisKeys.cli_versions_cache(), json.dumps({"omp": {"latest": "3.1.0"}}),
+    )
+    called: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        called.append(request.url.path)
+        if request.url.path == "/agent-images/omp-sha256":
+            if bridge_ok:
+                return httpx.Response(
+                    200, json={"sha256": "arm", "sha256_amd64": "x64"},
+                )
+            return httpx.Response(502, json={"error": "asset not found"})
+        if request.url.path == "/agent-images/build":
+            return httpx.Response(200, json={"status": "started"})
+        if request.url.path == "/agent-images/build/status":
+            return httpx.Response(200, json={
+                "state": "success", "returncode": 0, "log_tail": "ok",
+            })
+        return httpx.Response(404)
+
+    async with _harness(fake_redis, manifest=manifest, latest={}, handler=handler):
+        with patch.object(runner, "fetch_latest", cli_versions.fetch_latest):
+            with _with_github_response(response):
+                await runner.run_update("omp", session=async_session)
+
+    return manifest, called
+
+
+async def test_omp_bad_github_answer_not_json_takes_bridge_path(
+    async_session, fake_redis, caplog,
+):
+    caplog.set_level(logging.WARNING)
+    manifest, called = await _run_omp_with_bad_github_answer(
+        async_session, fake_redis,
+        httpx.Response(200, text="<html>RAW_NOT_JSON_MARKER</html>"),
+    )
+
+    assert "/agent-images/omp-sha256" in called
+    assert manifest.data["omp"] == {
+        "version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64",
+    }
+    assert "not JSON" in caplog.text
+    assert "RAW_NOT_JSON_MARKER" not in caplog.text
+
+
+async def test_omp_bad_github_answer_wrong_shape_takes_bridge_path(
+    async_session, fake_redis, caplog,
+):
+    caplog.set_level(logging.WARNING)
+    manifest, called = await _run_omp_with_bad_github_answer(
+        async_session, fake_redis,
+        httpx.Response(200, json={"message": "RAW_WRONG_SHAPE_MARKER"}),
+    )
+
+    assert "/agent-images/omp-sha256" in called
+    assert manifest.data["omp"] == {
+        "version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64",
+    }
+    assert "unexpected shape" in caplog.text
+    assert "RAW_WRONG_SHAPE_MARKER" not in caplog.text
+
+
+async def test_omp_bad_github_answer_empty_list_takes_bridge_path(
+    async_session, fake_redis, caplog,
+):
+    caplog.set_level(logging.WARNING)
+    manifest, called = await _run_omp_with_bad_github_answer(
+        async_session, fake_redis, httpx.Response(200, json=[]),
+    )
+
+    assert "/agent-images/omp-sha256" in called
+    assert manifest.data["omp"] == {
+        "version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64",
+    }
+    assert "empty list" in caplog.text
+
+
+async def test_omp_bad_github_answer_rate_limit_200_takes_bridge_path(
+    async_session, fake_redis, caplog,
+):
+    caplog.set_level(logging.WARNING)
+    manifest, called = await _run_omp_with_bad_github_answer(
+        async_session, fake_redis,
+        httpx.Response(200, text="API rate limit exceeded RAW_RATE_200_MARKER"),
+    )
+
+    assert "/agent-images/omp-sha256" in called
+    assert manifest.data["omp"] == {
+        "version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64",
+    }
+    assert "rate limit" in caplog.text.lower()
+    assert "RAW_RATE_200_MARKER" not in caplog.text
+
+
+async def test_omp_bad_github_answer_rate_limit_403_takes_bridge_path(
+    async_session, fake_redis, caplog,
+):
+    caplog.set_level(logging.WARNING)
+    manifest, called = await _run_omp_with_bad_github_answer(
+        async_session, fake_redis,
+        httpx.Response(403, text="API rate limit exceeded RAW_RATE_403_MARKER"),
+    )
+
+    assert "/agent-images/omp-sha256" in called
+    assert manifest.data["omp"] == {
+        "version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64",
+    }
+    assert "rate limit" in caplog.text.lower()
+    assert "RAW_RATE_403_MARKER" not in caplog.text
+
+
+@pytest.mark.parametrize("digest", ["sha256:dead", "sha256:<b>x</b>", "sha256:" + "g" * 64, "md5:" + "a" * 64])
+async def test_omp_a_digest_that_is_no_sha256_takes_bridge_path(digest, async_session, fake_redis):
+    manifest, called = await _run_omp_with_bad_github_answer(
+        async_session, fake_redis,
+        httpx.Response(200, json={"tag_name": "v3.1.0", "assets": [
+            {"name": "omp-linux-arm64", "digest": digest}, {"name": "omp-linux-x64", "digest": digest},
+        ]}),
+    )
+    assert "/agent-images/omp-sha256" in called
+    assert manifest.data["omp"] == {"version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64"}
+
+
+async def test_omp_refused_by_github_without_a_limit_hint_hides_the_raw_answer(
+    async_session, fake_redis, caplog,
+):
+    caplog.set_level(logging.WARNING)
+    await _run_omp_with_bad_github_answer(
+        async_session, fake_redis, httpx.Response(403, text="RAW_403_MARKER"), bridge_ok=False,
+    )
+    prog = await _read_progress(fake_redis)
+    assert "HTTP 403" in prog["error"]
+    assert "RAW_403_MARKER" not in prog["error"] + caplog.text
+
+
+async def test_omp_bad_github_answer_bridge_failure_reports_problem_without_raw(
+    async_session, fake_redis,
+):
+    await _run_omp_with_bad_github_answer(
+        async_session, fake_redis,
+        httpx.Response(200, text="<html>RAW_SECRET_RESPONSE_MARKER</html>"),
+        bridge_ok=False,
+    )
+
+    prog = await _read_progress(fake_redis)
+    assert prog["phase"] == "failed"
+    assert "not JSON" in prog["error"]
+    assert "RAW_SECRET_RESPONSE_MARKER" not in prog["error"]
+
+
 async def test_omp_update_ignores_release_digests_of_another_version(
     async_session, fake_redis
 ):
@@ -494,7 +666,7 @@ async def test_omp_sha_download_timeout_says_timeout(async_session, fake_redis):
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "failed"
     assert "timeout" in prog["error"].lower(), prog["error"]
-    assert "nicht erreichbar" not in prog["error"]
+    assert "not reachable" not in prog["error"]
     assert manifest.data["omp"] == {
         "version": "3.0.0", "sha256": "old", "sha256_amd64": "old64",
     }
@@ -563,7 +735,7 @@ async def test_build_timeout_fails_and_rolls_back(async_session, fake_redis):
 
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "failed"
-    assert "Timeout" in prog["error"]
+    assert "timed out" in prog["error"]
     assert manifest.data["claude"]["version"] == "2.0.0"
 
 

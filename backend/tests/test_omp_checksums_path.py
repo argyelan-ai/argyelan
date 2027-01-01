@@ -22,8 +22,9 @@ BUILD = REPO / "scripts" / "build-agent-images.sh"
 
 
 class _Resp:
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, length: int | None = None):
         self._data = data
+        self.headers = {"Content-Length": str(len(data) if length is None else length)}
         self._pos = 0
 
     def __enter__(self):
@@ -63,8 +64,8 @@ def bridge(tmp_path_factory):
 
 def test_bridge_hashes_each_omp_asset_under_its_own_key(bridge, monkeypatch):
     contents = {
-        "omp-linux-arm64": b"arm64-file-content",
-        "omp-linux-x64": b"x64-file-content",
+        "omp-linux-arm64": b"\x7fELF arm64-file-content",
+        "omp-linux-x64": b"\x7fELF x64-file-content",
     }
     seen: list[tuple[str, float | None]] = []
 
@@ -94,15 +95,27 @@ def test_bridge_downloads_only_the_missing_asset(bridge, monkeypatch):
 
     def fake_urlopen(req, timeout=None):
         seen.append(req.full_url)
-        return _Resp(b"x64-only")
+        return _Resp(b"\x7fELF x64-only")
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     result = bridge._fetch_omp_sha256("18.14.2", {"sha256": "known-arm"})
 
     assert result["ok"] is True
     assert result["sha256"] == "known-arm"
-    assert result["sha256_amd64"] == hashlib.sha256(b"x64-only").hexdigest()
+    assert result["sha256_amd64"] == hashlib.sha256(b"\x7fELF x64-only").hexdigest()
     assert len(seen) == 1 and seen[0].endswith("/omp-linux-x64")
+
+
+@pytest.mark.parametrize("answer, why", [
+    (lambda: _Resp(b"\x7fELF half", length=1000), "incomplete"),
+    (lambda: _Resp(b"<html>sign in</html>"), "not a Linux program"),
+    (lambda: _Resp(b""), "not a Linux program"),
+], ids=["broken-off", "error-page", "empty"])
+def test_bridge_gives_no_sum_for_a_download_that_is_not_the_release(answer, why, bridge, monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_k: answer())
+    result = bridge._fetch_omp_sha256("18.14.2")
+    assert result["ok"] is False and why in result["error"], result
+    assert "sha256" not in result and "sign in" not in result["error"]
 
 
 def _manifest(*, omp_amd64: bool = True) -> dict:
