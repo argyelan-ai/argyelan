@@ -191,22 +191,22 @@ async def go(device: Device, script: str = "whoami", limit: int = 60, started=ye
 
 async def test_a_run_says_its_lines_in_order(device):
     device.before_pid = b"a banner of the shell\r\n"
-    device.talk = Device.runs("Grüße 🦊\r\n".encode(), "7 done 1")
+    device.talk = Device.runs("Grüße 🦊\r\n".encode(), "7 done 1")  # lang-de-ok
     told = []
 
     async def started(pid, pid_started):
         told.append((pid, pid_started, list(device.received)))
         return True
 
-    ended = await go(device, 'echo "Grüße"', limit=42, started=started)
+    ended = await go(device, 'echo "Grüße"', limit=42, started=started)  # lang-de-ok
 
-    assert ended == Ended("done", 7, "Grüße 🦊\r\n", False, 0)
+    assert ended == Ended("done", 7, "Grüße 🦊\r\n", False, 0)  # lang-de-ok
     assert told == [(PID, PID_STARTED, [])]
     assert device.commands == ["start"] and device.limit == "42"
     assert len(device.n) == 16 and int(device.n, 16) >= 0
     work, script = device.received[0].split()
     assert base64.b64decode(work).decode("utf-16-le") == "the worker"
-    assert base64.b64decode(script).decode() == 'echo "Grüße"'
+    assert base64.b64decode(script).decode() == 'echo "Grüße"'  # lang-de-ok
 
 
 async def test_every_run_has_a_new_word(device):
@@ -242,7 +242,7 @@ async def test_a_made_up_end_line_is_output(device):
     assert await go(device) == Ended("done", 3, lines.decode(), False, 0)
 
 
-@pytest.mark.parametrize("script, limit", [("x" * 5601, 60), ("ü" * 2801, 60), ("x", 0), ("x", 601), ("x", True)])
+@pytest.mark.parametrize("script, limit", [("x" * 5601, 60), ("ü" * 2801, 60), ("x", 0), ("x", 601), ("x", True)])  # lang-de-ok
 async def test_outside_of_the_limits_nothing_is_opened(device, script, limit):
     with pytest.raises(ValueError) as caught:
         await go(device, script, limit)
@@ -251,7 +251,7 @@ async def test_outside_of_the_limits_nothing_is_opened(device, script, limit):
 
 
 async def test_the_limits_themselves_are_fine(device):
-    assert (await go(device, "ü" * 2800, 600)).word == "done"
+    assert (await go(device, "ü" * 2800, 600)).word == "done"  # lang-de-ok
 
 
 # ── stop, and the moment between number and script ───────────────────────────

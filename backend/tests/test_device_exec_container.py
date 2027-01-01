@@ -175,7 +175,7 @@ def running(target, script, limit=600, stop=None, after_send=None, numbers=None)
 
 
 async def test_text_arrives_unharmed_and_so_does_the_exit_code(target):
-    hard = "äöü ß é € 🦊 'single' \"double\" `tick` $HOME \\n %d\n"
+    hard = "äöü ß é € 🦊 'single' \"double\" `tick` $HOME \\n %d\n"  # lang-de-ok
     frame = "cat <<'E_O_F'\n{}E_O_F\nexit 7"
     room = device_exec.MAX_SCRIPT - len(frame.format("").encode())
     text = hard * (room // len(hard.encode()))
