@@ -40,6 +40,23 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   are not restored. Should one chat hold more than 2 GB of them on a computer
   from before, or need longer than 300 s to copy, the rest is dropped and the
   log says so.
+- Reading an answer aloud now follows the language of the answer, not the
+  interface: German answers get the German voice, English answers the English
+  one. The language is read from the answer before speech cleaning (code,
+  quotes, links and slash words ignored); on a tie the newest decided earlier
+  answer of the chat (sent bounded with the request) decides, then the
+  interface language as before. The local TTS server gains the English voice
+  `en_US-ljspeech-medium` (public-domain LJSpeech data); `scripts/tts-server/setup.sh`
+  and its README install both voices pinned to revision
+  `8d2c956a41f53fda9e69322732b123196795ab29` of `rhasspy/piper-voices`. The
+  language travels in the optional `language` field (`"de"`/`"en"`) of the
+  request; the URL and existing fields stay unchanged. A server that rejects
+  the unknown field with 400 or 422 is asked once more without it and then
+  remembered per address for the process; a truly refused text still fails
+  after at most that one retry.
+- Dictation waits longer before giving up: the local provider 120 s instead of
+  60 s, the browser 130 s instead of 90 s, and Next.js' rewrite proxy default
+  of 30 s is raised to 300 s. A timed-out recording stays.
 - Fix: with an own speech-to-text address (`STT_BASE_URL`) and an OpenAI key both
   configured, voice notes from the channels sent the OpenAI key to that address.
   It never leaves for an own address now. If that address was a service that

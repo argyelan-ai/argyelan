@@ -20,16 +20,18 @@ const STROKE = 1.75;
 /** The words of a failure are an announcement, not a second `status` of the row: copy owns that one. */
 export interface ReadAloudButtonProps {
   text: string;
+  /** Reads the earlier answers of the chat, newest first, when tapped. */
+  earlier?: () => string[];
   platform?: SpeechPlatform;
   tabIndex?: number;
   /** Says when it reads or loads: its row must stay in sight then. */
   onBusy?: (busy: boolean) => void;
 }
 
-export function ReadAloudButton({ text, platform = browserSpeech, tabIndex, onBusy }: ReadAloudButtonProps) {
+export function ReadAloudButton({ text, earlier, platform = browserSpeech, tabIndex, onBusy }: ReadAloudButtonProps) {
   const t = useTranslations("conversation.actions");
   const locale = useLocale();
-  const { state, time, tap } = useReadAloud({ text, language: locale, platform });
+  const { state, time, tap } = useReadAloud({ text, language: locale, earlier, platform });
   const listening = useListening();
   const busy = state.kind === "loading" || state.kind === "playing";
   useEffect(() => onBusy?.(busy), [busy, onBusy]);

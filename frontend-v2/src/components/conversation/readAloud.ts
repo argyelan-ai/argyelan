@@ -37,7 +37,7 @@ export interface SpeechPlatform {
   /** Called inside the tap, before any await. */
   unlock(): Player;
   /** The audio (a wav file) for the text of an answer. */
-  speak(text: string, o: { language: string; signal: AbortSignal }): Promise<Blob>;
+  speak(text: string, o: { language: string; earlier?: string[]; signal: AbortSignal }): Promise<Blob>;
 }
 
 export type ReadState =
@@ -54,7 +54,23 @@ export interface ReadTime {
 
 /** A failure stays this long. */
 export const FAILED_MS = 4_000;
+/** Earlier answers sent with a request: bounded as the server expects. */
+export const EARLIER_MAX = 5;
+export const EARLIER_MAX_CHARS = 4_000;
 const TICK_MS = 250;
+
+/** The answers before the turn `key`, newest first, bounded as the speech route
+ *  takes them. A turn that is not in the list has none. */
+export function earlierAnswers(items: readonly object[], key: string): string[] {
+  const list = items as readonly { type?: string; key?: string; answers?: readonly { text: string }[] }[];
+  const at = list.findIndex((item) => item.type === "turn" && item.key === key);
+  const found: string[] = [];
+  for (let i = at - 1; i >= 0 && found.length < EARLIER_MAX; i--) {
+    const answers = list[i].type === "turn" ? list[i].answers ?? [] : [];
+    for (let a = answers.length - 1; a >= 0 && found.length < EARLIER_MAX; a--) found.push(answers[a].text.slice(0, EARLIER_MAX_CHARS));
+  }
+  return found;
+}
 /** The service is off, slow, or not set up: it is "off", not "broken". */
 const OFF = new Set(["service_off", "service_slow", "provider_unknown"]);
 
@@ -84,10 +100,12 @@ export interface ReadAloudOptions {
   text: string;
   /** Language of the page; the server says its own words ("code block") in it. */
   language: string;
+  /** Reads the earlier answers of the chat, newest first; asked once per tap. */
+  earlier?: () => string[];
   platform: SpeechPlatform;
 }
 
-export function useReadAloud({ text, language, platform }: ReadAloudOptions) {
+export function useReadAloud({ text, language, earlier, platform }: ReadAloudOptions) {
   const [state, setState] = useState<ReadState>({ kind: "idle" });
   const [time, setTime] = useState<ReadTime>({ current: 0, duration: 0 });
   const epoch = useRef(0);
@@ -95,8 +113,8 @@ export function useReadAloud({ text, language, platform }: ReadAloudOptions) {
   const stateRef = useRef<ReadState>(state);
   const held = useRef<{ player: Player; abort: AbortController; me: { cancel: () => void }; tick?: ReturnType<typeof setInterval> } | null>(null);
   const fade = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const live = useRef({ text, language, platform });
-  live.current = { text, language, platform };
+  const live = useRef({ text, language, earlier, platform });
+  live.current = { text, language, earlier, platform };
 
   const set = (s: ReadState) => {
     stateRef.current = s;
@@ -156,9 +174,11 @@ export function useReadAloud({ text, language, platform }: ReadAloudOptions) {
     active = me;
     held.current = { player, abort, me };
     set({ kind: "loading" });
+    // As the chat stands at the tap.
+    const earlier = live.current.earlier?.();
     void (async () => {
       try {
-        const blob = await live.current.platform.speak(live.current.text, { language: live.current.language, signal: abort.signal });
+        const blob = await live.current.platform.speak(live.current.text, { language: live.current.language, earlier, signal: abort.signal });
         if (epoch.current !== mine) return;
         const h = held.current;
         if (!h) return;

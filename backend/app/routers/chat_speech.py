@@ -17,12 +17,13 @@ import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from app.auth import require_user
 from app.config import settings
 from app.services import speech
 from app.services.speech.clean import clean_for_speech
+from app.services.speech.language import EARLIER_MAX, EARLIER_MAX_CHARS, resolve_language
 
 logger = logging.getLogger("mc.speech")
 
@@ -52,6 +53,9 @@ class SpeechRequest(BaseModel):
     # The language of the page: it decides the words said for code, tables and
     # links, and which spelling list applies. `None` = German.
     language: str | None = None
+    # Earlier answers of the same chat, newest first. Optional: an older page
+    # sends none. Bounded in number and length.
+    earlier: list[str] = Field(default_factory=list, max_length=EARLIER_MAX)
 
     @field_validator("text")
     @classmethod
@@ -67,20 +71,30 @@ class SpeechRequest(BaseModel):
             raise ValueError("bad_language")
         return value
 
+    @field_validator("earlier")
+    @classmethod
+    def _earlier(cls, value: list[str]) -> list[str]:
+        if any(len(item) > EARLIER_MAX_CHARS for item in value):
+            raise ValueError("earlier_too_long")
+        return value
+
 
 @router.post("")
 async def read_aloud(body: SpeechRequest, _user=Depends(require_user)) -> Response:
     # The source has a bound too, before any work is done on it.
     if len(body.text) > settings.speech_max_input_chars:
         raise _no(413, "too_long")
-    # Up to 60,000 characters of patterns: never on the event loop.
-    spoken = await asyncio.to_thread(clean_for_speech, body.text, body.language)
+    # Up to 60,000 characters of patterns, twice: never on the event loop. The
+    # thread alone is no bound (``re`` keeps the interpreter lock), so every
+    # pattern behind these two calls takes linear time.
+    language = await asyncio.to_thread(resolve_language, body.text, body.earlier, body.language)
+    spoken = await asyncio.to_thread(clean_for_speech, body.text, language)
     if not spoken:
         raise _no(422, "nothing_to_say")
     if len(spoken) > settings.speech_max_chars:
         raise _no(413, "too_long")
     try:
-        audio = await speech.current().speak(spoken)
+        audio = await speech.current().speak(spoken, language=language)
     except speech.SpeechError as exc:
         raise _no(exc.status, exc.reason) from exc
     return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})

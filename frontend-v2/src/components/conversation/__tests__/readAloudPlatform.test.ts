@@ -59,6 +59,33 @@ describe("the request", () => {
     expect(init.signal).toBe(signal);
     expect(timeout).toBeGreaterThan(60_000);
   });
+
+  it("sends earlier answers so an undecided answer keeps the chat's voice", async () => {
+    callBlob.mockResolvedValue(new Blob(["x"]));
+    const signal = new AbortController().signal;
+    await browserSpeech.speak("Done.", { language: "en", earlier: ["Der Test ist nicht grün."], signal }); // lang-de-ok
+    const body = JSON.parse(callBlob.mock.calls[0][1].body);
+    expect(body.earlier).toEqual(["Der Test ist nicht grün."]); // lang-de-ok
+    expect(Object.keys(body).sort()).toEqual(["earlier", "language", "text"]);
+  });
+
+  it("bounds the earlier answers in number and length", async () => {
+    callBlob.mockResolvedValue(new Blob(["x"]));
+    const signal = new AbortController().signal;
+    const earlier = Array.from({ length: 9 }, (_, i) => `${i}:` + "x".repeat(5_000));
+    await browserSpeech.speak("Done.", { language: "en", earlier, signal });
+    const body = JSON.parse(callBlob.mock.calls[0][1].body);
+    expect(body.earlier).toHaveLength(5);
+    expect(body.earlier.every((x: string) => x.length <= 4_000)).toBe(true);
+  });
+
+  it("keeps no language history in the sound cache: different earlier answers ask again", async () => {
+    callBlob.mockImplementation(async () => new Blob(["x"]));
+    const signal = new AbortController().signal;
+    await browserSpeech.speak("Done now.", { language: "en", earlier: ["Der Test ist nicht grün."], signal }); // lang-de-ok
+    await browserSpeech.speak("Done now.", { language: "en", earlier: ["the test is running"], signal });
+    expect(callBlob).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("hearing an answer again", () => {

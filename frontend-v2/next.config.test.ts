@@ -10,4 +10,8 @@ describe("next.config.ts", () => {
   it("disables Next's response compression (Caddy already compresses; double compression buffers SSE)", () => {
     expect(nextConfig.compress).toBe(false);
   });
+
+  it("does not cut a long dictation wait at Next's 30 s proxy default", () => {
+    expect(nextConfig.experimental?.proxyTimeout).toBeGreaterThanOrEqual(130_000);
+  });
 });

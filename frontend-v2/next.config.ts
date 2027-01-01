@@ -47,6 +47,9 @@ const nextConfig: NextConfig = {
     ];
   },
   experimental: {
+    // Next's rewrite proxy cuts an idle answer at 30 s by default; dictation
+    // waits up to 120 s on the provider and the browser 130 s.
+    proxyTimeout: 300_000,
     serverActions: {
       allowedOrigins: [
         "localhost:3001",

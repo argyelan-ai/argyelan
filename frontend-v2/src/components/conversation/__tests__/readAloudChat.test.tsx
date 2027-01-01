@@ -18,7 +18,7 @@ let transport: Transport;
 vi.mock("@/lib/chatCore/transport", async (real) => ({ ...(await real<object>()), httpTransport: () => transport }));
 
 const fake = vi.hoisted(() => {
-  const state = { players: [] as unknown[], speaks: [] as { text: string; language: string; resolve: (b: Blob) => void; reject: (e: unknown) => void }[] };
+  const state = { players: [] as unknown[], speaks: [] as { text: string; language: string; earlier?: string[]; resolve: (b: Blob) => void; reject: (e: unknown) => void }[] };
   return state;
 });
 vi.mock("../readAloudPlatform", () => ({
@@ -39,7 +39,7 @@ vi.mock("../readAloudPlatform", () => ({
       fake.players.push(p);
       return p;
     },
-    speak: (text: string, o: { language: string }) => new Promise<Blob>((resolve, reject) => fake.speaks.push({ text, language: o.language, resolve, reject })),
+    speak: (text: string, o: { language: string; earlier?: string[] }) => new Promise<Blob>((resolve, reject) => fake.speaks.push({ text, language: o.language, earlier: o.earlier, resolve, reject })),
   } satisfies SpeechPlatform,
 }));
 
@@ -143,6 +143,29 @@ describe("reading one answer", () => {
     expect(bar).toHaveAttribute("aria-valuenow", "12");
     expect(bar).toHaveAttribute("aria-valuemax", "31");
     expect(row()).toHaveTextContent("0:12 / 0:31");
+  });
+
+  it("sends the earlier answers of the chat, newest first", async () => {
+    server.write("m1", said("go", "m1"));
+    server.write("t1", turn("ended", { message: "m1" }), { turn: "T1" });
+    server.write("a1", answer("First older answer is not ready."), { turn: "T1" });
+    server.write("a1b", answer("Second newer answer is not ready."), { turn: "T1" });
+    server.write("m2", said("again", "m2"));
+    server.write("t2", turn("ended", { message: "m2" }), { turn: "T2" });
+    server.write("a2", answer("Done."), { turn: "T2" });
+    await show("en");
+    const second = document.querySelectorAll<HTMLElement>("section[data-turn]")[1];
+    const button = within(second).getByRole("button", { name: en.conversation.actions.read });
+    await act(async () => {
+      fireEvent.click(button);
+      await Promise.resolve();
+    });
+    await tick();
+    expect(fake.speaks[0]).toMatchObject({
+      text: "Done.",
+      language: "en",
+      earlier: ["Second newer answer is not ready.", "First older answer is not ready."],
+    });
   });
 
   it("stopping returns to the speaker", async () => {

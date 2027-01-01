@@ -38,7 +38,7 @@ class FakePlayer implements Player {
 function rig(over: Partial<SpeechPlatform> = {}) {
   const players: FakePlayer[] = [];
   const log: string[] = [];
-  const speaks: { text: string; language: string; signal: AbortSignal; out: ReturnType<typeof later<Blob>> }[] = [];
+  const speaks: { text: string; language: string; earlier?: string[]; signal: AbortSignal; out: ReturnType<typeof later<Blob>> }[] = [];
   const platform: SpeechPlatform = {
     unlock: vi.fn(() => {
       log.push("unlock");
@@ -49,7 +49,7 @@ function rig(over: Partial<SpeechPlatform> = {}) {
     speak: vi.fn((text, o) => {
       log.push("speak");
       const out = later<Blob>();
-      speaks.push({ text, language: o.language, signal: o.signal, out });
+      speaks.push({ text, language: o.language, earlier: o.earlier, signal: o.signal, out });
       return out.promise;
     }),
     ...over,
@@ -113,6 +113,18 @@ describe("2 · one answer from the first tap to the end", () => {
     await flush();
     expect(kind(v)).toBe("idle");
     expect(r.players[0].releases).toBe(1);
+  });
+
+  it("reads the earlier answers once, inside the tap, after the player is unlocked", async () => {
+    const r = rig();
+    const earlier = vi.fn(() => (r.log.push("earlier"), ["Der Test ist nicht grün."])); // lang-de-ok
+    const v = renderHook(() => useReadAloud({ text: "Done.", language: "en", earlier, platform: r.platform }));
+    expect(earlier).not.toHaveBeenCalled();
+    act(() => v.result.current.tap());
+    expect(r.log.slice(0, 2)).toEqual(["unlock", "earlier"]);
+    await flush();
+    expect(earlier).toHaveBeenCalledTimes(1);
+    expect(r.speaks[0]).toMatchObject({ text: "Done.", language: "en", earlier: ["Der Test ist nicht grün."] }); // lang-de-ok
   });
 
   it("shows how far it is, only while it plays", async () => {

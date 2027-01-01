@@ -50,11 +50,13 @@ export interface MessageActionsProps {
   quote?: boolean;
   /** An answer may be read aloud (the speaker beside copy). */
   read?: boolean;
+  /** Reads the earlier answers of the chat, newest first, when the speaker is tapped. */
+  earlier?: () => string[];
   /** Tests give a fake; the page uses the browser's. */
   speech?: SpeechPlatform;
 }
 
-export function MessageActions({ text, at, side, shown, copy = true, quote = false, read = false, speech }: MessageActionsProps) {
+export function MessageActions({ text, at, side, shown, copy = true, quote = false, read = false, earlier, speech }: MessageActionsProps) {
   const t = useTranslations("conversation.actions");
   const locale = useLocale();
   const quoteInto = useChatQuote();
@@ -139,7 +141,7 @@ export function MessageActions({ text, at, side, shown, copy = true, quote = fal
           )}
         </Button>
       ) : null}
-      {read ? <ReadAloudButton text={text} platform={speech} tabIndex={visible ? 0 : -1} onBusy={setReading} /> : null}
+      {read ? <ReadAloudButton text={text} earlier={earlier} platform={speech} tabIndex={visible ? 0 : -1} onBusy={setReading} /> : null}
       {quote && quoteInto ? (
         <Button
           variant="ghost"

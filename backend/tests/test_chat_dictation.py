@@ -11,6 +11,7 @@ here, each with a test that breaks when the rule is broken:
 """
 from __future__ import annotations
 
+import asyncio
 import socket
 
 import httpx
@@ -274,3 +275,20 @@ async def test_service_off_contacts_no_other_address(auth_client, monkeypatch):
 
 def test_the_registry_knows_only_what_is_registered():
     assert dictation.registered() == ["elevenlabs", "local"]
+
+
+def test_the_local_provider_waits_two_minutes():
+    assert local_mod._READ_S == 120.0
+
+
+async def test_a_reply_after_the_old_limit_and_before_the_new_one_arrives(auth_client, monkeypatch):
+    """Scaled limits: the reply takes longer than the old limit, less than the new one."""
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.06)
+        return httpx.Response(200, json={"text": " arrived "})
+
+    monkeypatch.setattr(local_mod, "_READ_S", 0.1)
+    monkeypatch.setattr(local_mod, "_transport", lambda: httpx.MockTransport(slow))
+    r = await _post(auth_client)
+    assert r.status_code == 200
+    assert r.json() == {"text": "arrived", "provider": "local"}

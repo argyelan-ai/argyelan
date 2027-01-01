@@ -43,14 +43,30 @@ def _is_wav(data: bytes) -> bool:
     return len(data) > 44 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
 
 
+# Addresses of speech servers that refused the optional `language` field once
+# with 400/422 and then answered without it. Process-local, keyed by address.
+_NO_LANGUAGE: set[str] = set()
+
+
 class LocalTextToSpeech:
     name = "local"
 
-    async def speak(self, text: str) -> bytes:
-        url = f"{_base()}/audio/speech"
+    async def speak(self, text: str, language: str | None = None) -> bytes:
+        base = _base()
+        url = f"{base}/audio/speech"
+        payload = {"input": text, "response_format": "wav"}
+        sends_language = bool(language) and base not in _NO_LANGUAGE
+        if sends_language:
+            # The optional field the speech server reads for the voice. Older
+            # servers ignore an unknown field; strict ones get one retry below.
+            payload["language"] = language
+        retried = False
         try:
             async with _client() as http:
-                r = await http.post(url, json={"input": text, "response_format": "wav"})
+                r = await http.post(url, json=payload)
+                if sends_language and r.status_code in (400, 422):
+                    retried = True
+                    r = await http.post(url, json={"input": text, "response_format": "wav"})
         except httpx.ReadTimeout as exc:
             logger.warning("local speech service took longer than %.0f s", settings.speech_timeout_s)
             raise Unavailable("service_slow") from exc
@@ -64,6 +80,8 @@ class LocalTextToSpeech:
             raise Failed("speech_failed")
         if not _is_wav(r.content):
             raise Failed("speech_failed")
+        if retried:
+            _NO_LANGUAGE.add(base)
         return r.content
 
     async def available(self) -> bool:
