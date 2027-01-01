@@ -231,6 +231,9 @@ class Loader:
                 self.part(f).unlink(missing_ok=True)
                 continue
             missing.append(f)
+            if self.final(f).exists() and self.final(f).stat().st_size == f["size"]:
+                log(f"{f['target']}: damaged, deleted")
+                self.final(f).unlink()  # of another size it is the old model, which still works
             if self.part(f).exists():
                 size = self.part(f).stat().st_size
                 if size > f["size"]:

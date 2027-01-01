@@ -213,6 +213,17 @@ def test_one_wrong_byte_in_a_finished_file_is_noticed(tmp_path, source):
     assert content(tmp_path) == SMALL
 
 
+def test_a_damaged_file_leaves_at_once_and_its_room_counts(tmp_path, source, monkeypatch):
+    sl.load(tmp_path, "small", source.files("small"))
+    model = tmp_path / "stt" / "model.bin"
+    model.write_bytes(MODEL[:-1] + b"X")
+    monkeypatch.setattr(sl, "free_bytes", lambda _: 1000 if model.exists() else len(MODEL) + 1000)
+    assert sl.load(tmp_path, "small", [{**f, "url": "http://127.0.0.1:1/x"} for f in source.files("small")]) == sl.EXIT["offline"]
+    assert not model.exists()
+    assert sl.load(tmp_path, "small", source.files("small")) == 0
+    assert content(tmp_path) == SMALL
+
+
 def test_a_source_that_stays_wrong_fails_and_nothing_wrong_is_put_in_place(tmp_path, source):
     source.content["/small/stt/model.bin"] = b"X" + MODEL[1:]
     assert sl.load(tmp_path, "small", source.files("small")) == sl.EXIT["checksum"]
