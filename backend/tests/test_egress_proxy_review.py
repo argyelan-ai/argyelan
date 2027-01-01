@@ -65,6 +65,18 @@ def _drain(fd: int) -> None:
         pass
 
 
+def _fill(fd: int) -> None:
+    """Write until the pipe takes nothing more, then make it blocking again."""
+    os.set_blocking(fd, False)
+    for size in (4096, 1):
+        try:
+            while True:
+                os.write(fd, b"\n" * size)
+        except BlockingIOError:
+            pass
+    os.set_blocking(fd, True)
+
+
 def rfd_open(fd: int) -> bool:
     try:
         os.fstat(fd)
@@ -353,8 +365,11 @@ def test_guard_with_a_closed_stdout_refuses_and_exits_0_on_sigterm(root, upstrea
 
 async def test_stalled_stdout_consumer_refuses_instead_of_freezing():
     rfd, wfd = os.pipe()
-    os.set_blocking(wfd, True)
+    # Full from the start: with room in the pipe, a writer thread that is only
+    # late fills the queue too, and the guard serves again a moment later.
+    _fill(wfd)
     stream = os.fdopen(wfd, "wb", buffering=0)
+    watchdog = None
     try:
         async with world(slugs=("alpha", "beta"), stdout_stream=stream,
                          audit_kwargs={"stdout_queue_lines": 50}) as w:
@@ -384,6 +399,8 @@ async def test_stalled_stdout_consumer_refuses_instead_of_freezing():
             await _eventually(lambda: w.guard.audit.stdout_ok(), timeout=5)
             assert (await w.get("/mc/health", slug="alpha")).status == 200
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
         stream.close()
         if rfd_open(rfd):
             os.close(rfd)
