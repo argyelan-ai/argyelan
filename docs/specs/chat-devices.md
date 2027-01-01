@@ -38,14 +38,14 @@ Admin, with a login; an agent token or a place token gets 401 or 403.
 
 | Route | Does |
 |---|---|
-| `GET /api/v1/devices` | every host with setup, reach, lock, open visits; also devices without access that still have visits (`past: true`) |
+| `GET /api/v1/devices` | every host with setup, reach, lock, open visits; also devices without access that still have visits (`past: true`). Not those the person took off the list (`hosts.devices_hidden`) |
 | `POST /api/v1/devices` | `{name, address}` or `{hostId, address}`: access in state `waiting`, MC makes the key pair |
 | `POST /api/v1/devices/{id}/setup` | a new one-time word and the command that carries it. Any earlier word of this device is void. 409 `https_needed` when MC has no HTTPS address |
 | `PUT /api/v1/devices/{id}/host-key` | `{line}`: the whole public host key line, pasted by the person; the way out when the device cannot reach MC. Anything else than one such line is `bad_host_key` |
 | `POST /api/v1/devices/{id}/check` | connects and says the reach. With `{address}`: the new address is stored only if the pinned host key answers there |
 | `PUT /api/v1/devices/{id}/lock` | `{locked}` |
 | `GET /api/v1/devices/{id}/visits?before=` | visits with their runs, newest first, 20 a page |
-| `DELETE /api/v1/devices/{id}` | takes the access away; `removing` until the device is cleaned up. MC goes on trying by itself. `?forget=true`: does not wait for the device any longer |
+| `DELETE /api/v1/devices/{id}` | takes the access away; `removing` until the device is cleaned up. MC goes on trying by itself. `?forget=true`: does not wait for the device any longer. Once it is cleaned up or forgotten, the device is off this list too; the host stays in the registry of the models. `POST /devices` with its `hostId` brings it back, with its visits |
 | `PUT /api/v1/chat-record/chats/{chat}/devices/{id}` | `{span: "hour"\|"today", tz}`: opens or lengthens the window, answers an open ask |
 | `DELETE /api/v1/chat-record/chats/{chat}/devices/{id}` | ends the window and a running command |
 | `POST /api/v1/chat-record/chats/{chat}/devices/{id}/decline` | "No" to the open ask |
