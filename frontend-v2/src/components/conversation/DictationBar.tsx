@@ -146,7 +146,7 @@ type Kept = Extract<Dictation["state"], { kind: "kept" }>;
 const VIA: Record<string, string> = { key_missing: "keyMissing", key_refused: "keyRefused", quota_used_up: "quota", service_unreachable: "unreachable", service_busy: "busy" };
 /** The recogniser at home is off or too slow (or the cloud, asked instead, refused): the
  *  cloud is offered for this one recording. */
-const offersCloud = (s: Kept) => (s.why === "failed" || s.why === "network") && (!!s.via || (!!s.home && (s.reason === "service_off" || s.reason === "service_slow")));
+const offersCloud = (s: Kept) => (s.why === "failed" || s.why === "network") && (!!s.via || (!!s.home && (s.reason === "service_off" || s.reason === "service_slow" || s.reason === "not_set_up")));
 
 function keptKey(s: Kept): string {
   if (offersCloud(s) && s.why === "failed") return s.via ? (VIA[s.reason ?? ""] ?? "failed") : s.reason === "service_slow" ? "homeSlow" : "homeOff";

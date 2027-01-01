@@ -194,6 +194,7 @@ const LINE_OF: Record<string, Line> = {
   service_unreachable: "unreachable",
   service_busy: "busy",
   too_many: "busy",
+  not_set_up: "off",
 };
 const lineOf = (reason: string | undefined): Line => (reason && LINE_OF[reason]) || "off";
 
@@ -546,7 +547,7 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
         p.unprime?.();
         set({ kind: "idle" });
         if (via && st.reason === "key_missing") return onNoKey?.();
-        const homeIsOff = !via && st.where === "home" && (!st.reason || st.reason === "service_off");
+        const homeIsOff = !via && st.where === "home" && (!st.reason || st.reason === "service_off" || st.reason === "not_set_up");
         return setLine(homeIsOff ? "homeOff" : lineOf(st.reason));
       }
     } catch {

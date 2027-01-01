@@ -68,6 +68,19 @@ async def test_local_endpoint_works_without_an_openai_key():
 
 
 @pytest.mark.asyncio
+async def test_an_empty_address_never_gives_the_channels_the_speech_container_fallback(monkeypatch):
+    """The chat's speech container is not a channel fallback: with no
+    STT_BASE_URL and no cloud key the channels still have no ears."""
+    from app.services import speech_service
+
+    monkeypatch.setattr(speech_service, "SPEECH_SERVICE_BASE_URL", "http://speech.invalid:8585/v1")
+    settings.openai_api_key = ""
+    settings.stt_base_url = ""
+    settings.stt_provider = ""
+    assert await get_voice_transcriber() is None
+
+
+@pytest.mark.asyncio
 async def test_cloud_stays_the_default_when_no_local_url_is_set():
     settings.openai_api_key = "sk-test"
     settings.stt_base_url = ""

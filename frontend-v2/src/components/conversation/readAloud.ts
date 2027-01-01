@@ -72,7 +72,7 @@ export function earlierAnswers(items: readonly object[], key: string): string[] 
   return found;
 }
 /** The service is off, slow, or not set up: it is "off", not "broken". */
-const OFF = new Set(["service_off", "service_slow", "provider_unknown"]);
+const OFF = new Set(["service_off", "service_slow", "provider_unknown", "not_set_up"]);
 
 /** The one active reading in this page, if any. */
 let active: { cancel: () => void } | null = null;

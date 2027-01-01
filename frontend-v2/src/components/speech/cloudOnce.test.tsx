@@ -653,4 +653,18 @@ describe("one button for each way", () => {
     expect(screen.getByRole("dialog", { name: s.once.title })).toBeInTheDocument();
     expect(asked).toEqual([null, "elevenlabs"]);
   });
+
+  it.each([["no reason", undefined], ["not set up", "not_set_up"]])("is offered before a recording when the one at home says: %s", async (_name, reason) => {
+    rig.platform = { ...base, status: async (signal, provider) => (provider === "elevenlabs" ? base.status(signal, provider) : { available: false, maxSeconds: 600, where: "home", provider: "local", ...(reason ? { reason } : {}) }) };
+    await show();
+    await press(d.mic);
+    expect(screen.getByRole("button", { name: d.viaCloud })).toBeInTheDocument();
+  });
+
+  it("is offered with a recording in hand when the one at home is not set up", async () => {
+    rig.platform = { ...base, transcribe: async () => { throw off("not_set_up"); } };
+    await show();
+    await record();
+    expect(screen.getByRole("button", { name: d.viaCloud })).toBeInTheDocument();
+  });
 });

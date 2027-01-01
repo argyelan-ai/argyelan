@@ -128,6 +128,14 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   backend** — an old helper writes no heartbeat, so waking reports it as down.
   The 503 says why (`detail.reason`: `no_heartbeat`, `heartbeat_stale`,
   `request_waiting`), and the helper runs on the Mac's own Python 3.9.
+- Dictation and reading aloud now use the built-in `speech` container
+  (`http://speech:8585/v1`) when `STT_BASE_URL` or `TTS_BASE_URL` is empty. A
+  configured address always wins, and the channel voice notes still read only
+  `STT_BASE_URL`. The container's `/health` fields `stt` and `voices` decide
+  availability (one ready voice is enough to read aloud); Mac services without
+  those fields answer as before. An absent container or missing model gives
+  the stable reason `not_set_up`, and a missing fallback name is not retried
+  for a few seconds.
 - Release gate: `release.yml` now waits for a maintainer's approval
   (environment `release` with a required reviewer) after the images are
   verified, signs every image by digest with cosign keyless, promotes exactly

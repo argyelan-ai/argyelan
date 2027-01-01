@@ -121,6 +121,19 @@ describe("Settings › Speech", () => {
     expect(await screen.findByTestId("speech-state")).toHaveTextContent(en.speech.state.off);
   });
 
+  it.each([
+    ["not_set_up", "en", en],
+    ["not_set_up", "de", de],
+    ["something_new", "en", en],
+  ] as const)("reason %s shows the same off state in %s and no raw code", async (reason, locale, words) => {
+    m.status.mockResolvedValue({ available: false, maxSeconds: null, reason });
+    renderSection(locale);
+    expect(await screen.findByTestId("speech-state")).toHaveTextContent(words.speech.state.off);
+    expect(screen.queryByTestId("speech-reason")).toBeNull();
+    expect(screen.queryByText(reason)).toBeNull();
+    cleanup();
+  });
+
   it("shows not reachable when the status call fails", async () => {
     m.status.mockRejectedValue(new Error("API 500: down"));
     renderSection("en");
