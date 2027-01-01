@@ -185,7 +185,7 @@ What it does, in this order — **your data is not touched before step 6**:
 
 1. **Check.** Picks the newest backup whose dump *and* data archive pass the
    check (damaged ones are skipped and named), or checks the file you gave
-   (damaged → it stops: "nothing changed"). The end mark in the dump is
+   (damaged → it stops: "nothing changed"). The last line of the dump is
    checked before anything else. If the backup has an encrypted `.env` and
    you give the passphrase, it is decrypted now — a wrong passphrase stops
    here too.
