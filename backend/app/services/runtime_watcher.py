@@ -568,6 +568,8 @@ class RuntimeWatcher:
                             f" — endpoint is a LAN address, host has a "
                             f"Tailscale address: try '{suggestion}'"
                         )
+                        if runtime.api_key_secret_id:
+                            message += " and send api_key_secret_id in the same PATCH"
                     await emit_event(
                         session,
                         "runtime.unreachable",

@@ -20,6 +20,7 @@ No DB/Redis connection to anything real — async_session/fake_redis fixtures
 from __future__ import annotations
 
 import json
+import uuid
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -181,10 +182,13 @@ def test_suggest_endpoint_fix_endpoint_already_tailscale():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key_id", [None, uuid.uuid4()])
 async def test_unreachable_event_suggests_tailscale_fix(
-    async_session: AsyncSession, fake_redis
+    async_session: AsyncSession, fake_redis, key_id
 ):
-    rt = await _mk_runtime(async_session, endpoint="http://10.20.30.40:8000/v1")
+    rt = await _mk_runtime(
+        async_session, endpoint="http://10.20.30.40:8000/v1", api_key_secret_id=key_id
+    )
     resolved = ResolvedHost(
         ssh_host="10.20.30.40", tailscale_host="100.100.200.50", kind="ssh"
     )
@@ -206,6 +210,8 @@ async def test_unreachable_event_suggests_tailscale_fix(
     detail = unreachable[0].detail or {}
     assert detail.get("suggested_endpoint") == "http://100.100.200.50:8000/v1"
     assert "100.100.200.50" in unreachable[0].title
+    # Following the advice moves the address, which unbinds a stored key.
+    assert ("api_key_secret_id" in unreachable[0].title) is (key_id is not None)
 
 
 # ── (d) pure-LAN host, no Tailscale address on file → no warning ────────
