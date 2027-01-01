@@ -935,6 +935,20 @@ class ChatPool:
         with self._lock:
             return self._chats.get(str(chat_id).lower())
 
+    def omp_child_pids(self) -> list[int]:
+        """Live omp children held by the default and every open/opening chat."""
+        with self._lock:
+            chats = [self.default, *self._chats.values()]
+            chats += [opening.chat for opening in self._opening.values()]
+        pids: list[int] = []
+        seen: set[int] = set()
+        for chat in chats:
+            for pid in chat.omp_child_pids():
+                if pid not in seen:
+                    seen.add(pid)
+                    pids.append(pid)
+        return pids
+
     def wait_open(self, chat_id: str, timeout: float = 10.0) -> Optional[PinnedChatSession]:
         """Wait until an opening chat is open (or failed); its session or None."""
         with self._lock:

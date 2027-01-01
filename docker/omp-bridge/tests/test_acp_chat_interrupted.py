@@ -255,9 +255,12 @@ def test_3_an_older_daemon_without_current_gives_a_card_without_text(tmp_path, c
 class _Proc:
     def __init__(self) -> None:
         self.dead = False
+        self.returncode = None
 
     def poll(self):
-        return 1 if self.dead else None
+        if not self.dead:
+            return None
+        return self.returncode if self.returncode is not None else 1
 
 
 class DyingClient(FakeClient):
@@ -929,7 +932,7 @@ def test_10c_no_pending_interruption_no_card(tmp_path, pending):
 
 # ── 11. the kernel ended the child for lack of memory ─────────────────────
 
-OOM_TEXT = "The chat's computer ran out of memory — run fewer tests at once."
+OOM_TEXT = "This chat's memory was full. Run fewer tests at once."
 
 
 def _memory_events(path, kills):
@@ -950,6 +953,7 @@ def test_process_exit_after_oom_uses_the_memory_sentence(tmp_path, monkeypatch):
 
     class OomDyingClient(DyingClient):
         def prompt(self, session_id, text, timeout=600.0):
+            self._proc.returncode = -9
             _memory_events(events, 2)
             return super().prompt(session_id, text, timeout)
 
@@ -963,6 +967,27 @@ def test_process_exit_after_oom_uses_the_memory_sentence(tmp_path, monkeypatch):
         assert found[0]["data"]["retryText"] == "run the tests"
         assert prompts(dying) == ["run the tests"]
         assert prompts(respawned) == []
+    finally:
+        sess.close()
+
+
+def test_memory_counter_without_sigkill_keeps_the_old_sentence(tmp_path, monkeypatch):
+    events = tmp_path / "memory.events"
+    _memory_events(events, 1)
+    monkeypatch.setattr(acp_chat, "MEMORY_EVENTS", str(events))
+
+    class CommandOomDyingClient(DyingClient):
+        def prompt(self, session_id, text, timeout=600.0):
+            _memory_events(events, 2)  # a command was killed, omp died otherwise
+            return super().prompt(session_id, text, timeout)
+
+    sess, _, _ = child_dies(
+        tmp_path, "run the tests", dying=CommandOomDyingClient(session_result=SESSION_RESULT))
+    try:
+        found = cards(sess.transcript_path, "process_exit")
+        assert len(found) == 1
+        assert found[0]["content"] == "The ACP process died — reconnecting the session."
+        assert found[0]["data"]["detail"] != "oom"
     finally:
         sess.close()
 

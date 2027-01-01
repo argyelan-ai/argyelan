@@ -304,11 +304,11 @@ describe("Chat error card — resend (S1-R7)", () => {
 
     expect(screen.getByTestId("chat-error-code")).toHaveTextContent("Process ended");
     expect(screen.getByTestId("chat-error-body")).toHaveTextContent(
-      "The chat's computer ran out of memory — run fewer tests at once."
+      "This chat's memory was full. Run fewer tests at once."
     );
     expect(screen.queryByTestId("chat-error-detail")).not.toBeInTheDocument();
     expect(tDe("error.process_exit_oomBody")).toBe(
-      "Dem Rechner des Chats ging der Speicher aus — führe weniger Tests gleichzeitig aus." // lang-de-ok: asserts German UI text from de.json
+      "Der Speicher dieses Chats war voll. Lass weniger Tests gleichzeitig laufen." // lang-de-ok: asserts German UI text from de.json
     );
   });
 
