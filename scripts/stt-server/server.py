@@ -13,14 +13,17 @@ Engines (`STT_ENGINE`), one loaded at a time:
 * `parakeet`: Parakeet TDT 0.6B v3. Faster, but it only guesses the language
   among 25 and cannot be told: with an accent, German came out in Cyrillic.
 
-Before the transcription model is asked, the loudness pre-check drops true
-silence and steady noise, then Silero VAD (ONNX via onnxruntime, MIT) decides
-where speech is. No speech means an empty text. With the detector present,
-quiet at the start and end is left out (0.5 s around speech kept) and middle
-pauses longer than 3 s are shortened to 1 s; it never cuts inside or right at
-speech. The model file is fetched once by setup.sh into ~/.mc/models; without
-it, or when it cannot be loaded or run, nothing is cut and the service runs as
-before, logging that once.
+Before the transcription model is asked, the loudness pre-check and Silero VAD
+(ONNX via onnxruntime, MIT) both look at the recording. With a working
+detector, empty text only when both find no speech, so a quiet word the
+loudness rule misses is still transcribed. A stretch is left out only when
+both agree there is nothing: quiet at the start and end is left out (0.5 s
+around speech kept) and middle pauses longer than 3 s are shortened to 1 s,
+never cutting inside or right at speech; typing after a sentence therefore
+stays in. The model file is fetched once by setup.sh into ~/.mc/models.
+Without it, or when it cannot be loaded or run, nothing is cut, the loudness
+rule alone decides and the service logs that once; after five minutes the
+detector is tried again. /health reports detector on, off or missing.
 
 Runs on the HOST (launchd, see com.mc.stt.plist), not in Docker: MLX needs
 Metal, and the Docker VM's RAM budget must not carry models. The backend
@@ -82,11 +85,14 @@ VAD_FRAME_SAMPLES = 512  # 32 ms at 16 kHz
 VAD_MIN_SPEECH_FRAMES = 4
 VAD_KEEP_SAMPLES = 8000  # 0.5 s around speech
 VAD_MAX_PAUSE_SAMPLES = 48000  # pauses longer than 3 s become 1 s (twice 0.5 s)
+VAD_RETRY_SECONDS = 300  # after a failure, try the detector again after 5 minutes
 
 app = FastAPI(title="MC local STT", docs_url=None, redoc_url=None)
 _model = None
 _vad_session = None
 _vad_loaded = False
+_vad_retry_at = 0.0
+_vad_failure = None  # None, "missing" or "off"
 _vad_logged = False
 
 
@@ -110,10 +116,13 @@ def _load_model():
     return _model
 
 
-def _vad_off(message, *args):
-    """Stop using the detector; log one line per process and return None."""
-    global _vad_session, _vad_logged
+def _vad_fail(kind, message, *args):
+    """Stop using the detector; log one line and try again after a while."""
+    global _vad_session, _vad_loaded, _vad_failure, _vad_retry_at, _vad_logged
     _vad_session = None
+    _vad_loaded = True
+    _vad_failure = kind
+    _vad_retry_at = time.monotonic() + VAD_RETRY_SECONDS
     if not _vad_logged:
         _vad_logged = True
         logger.warning(message, *args)
@@ -121,16 +130,21 @@ def _vad_off(message, *args):
 
 
 def _load_vad():
-    """Silero VAD session, loaded once. ``None`` when the file is missing or
-    loading fails: the service works as before and logs that once."""
-    global _vad_session, _vad_loaded
-    if _vad_loaded:
+    """Silero VAD session, loaded once, retried after VAD_RETRY_SECONDS on
+    failure. ``None`` while unavailable: the service works as before."""
+    global _vad_session, _vad_loaded, _vad_failure, _vad_retry_at, _vad_logged
+    if _vad_session is not None:
         return _vad_session
+    now = time.monotonic()
+    if _vad_loaded and now < _vad_retry_at:
+        return None
     _vad_loaded = True
     try:
         if not VAD_PATH.is_file():
-            return _vad_off(
-                "VAD model missing at %s — run setup.sh; continuing without voice detection", VAD_PATH
+            return _vad_fail(
+                "missing",
+                "VAD model missing at %s — run setup.sh; continuing without voice detection",
+                VAD_PATH,
             )
         # Off before the runtime initializes, and through the API as well.
         os.environ["ORT_DISABLE_TELEMETRY"] = "1"
@@ -143,16 +157,31 @@ def _load_vad():
         opts = ort.SessionOptions()
         opts.inter_op_num_threads = 1
         opts.intra_op_num_threads = 1
-        _vad_session = ort.InferenceSession(
+        session = ort.InferenceSession(
             str(VAD_PATH), providers=["CPUExecutionProvider"], sess_options=opts
         )
     except Exception as e:  # noqa: BLE001 — any broken model must not break speech
-        return _vad_off(
+        return _vad_fail(
+            "off",
             "VAD model unavailable (%s: %s) — continuing without voice detection",
             type(e).__name__,
             e,
         )
+    _vad_session = session
+    _vad_failure = None
+    _vad_retry_at = 0.0
+    _vad_logged = False
     return _vad_session
+
+
+def _detector_status() -> str:
+    if _vad_session is not None:
+        return "on"
+    if _vad_failure == "missing":
+        return "missing"
+    if _vad_failure == "off":
+        return "off"
+    return "missing" if not VAD_PATH.is_file() else "on"
 
 
 def _vad_probabilities(samples, session):
@@ -186,8 +215,8 @@ def speech_flags(samples, session=None):
     try:
         probs = _vad_probabilities(samples, session)
     except Exception as e:  # noqa: BLE001 — a broken detector must not break speech
-        return _vad_off(
-            "VAD failed (%s: %s) — continuing without voice detection", type(e).__name__, e
+        return _vad_fail(
+            "off", "VAD failed (%s: %s) — continuing without voice detection", type(e).__name__, e
         )
     flags = [False] * len(probs)
     i = 0
@@ -213,7 +242,9 @@ def has_speech(samples, session=None) -> bool:
 
 def trim_quiet(samples, flags):
     """Cut quiet at the start and end to 0.5 s around speech, and shorten
-    middle pauses longer than 3 s to 1 s. Never cuts inside or right at speech."""
+    middle pauses longer than 3 s to 1 s. A stretch is left out only when the
+    detector also has no speech there (flags are false) AND nobody_speaks on
+    that stretch agrees. Never cuts inside or right at speech."""
     import numpy as np
 
     arr = np.asarray(samples)
@@ -234,15 +265,21 @@ def trim_quiet(samples, flags):
             i += 1
     if not segments:
         return arr
+    lead_end = max(0, segments[0][0] - VAD_KEEP_SAMPLES)
+    cur_start = lead_end if lead_end > 0 and nobody_speaks(arr[:lead_end]) else 0
+    tail_start = min(total, segments[-1][1] + VAD_KEEP_SAMPLES)
+    keep_end = tail_start if tail_start < total and nobody_speaks(arr[tail_start:]) else total
     keep = []
-    cur_start = max(0, segments[0][0] - VAD_KEEP_SAMPLES)
     for k in range(1, len(segments)):
         prev_end = segments[k - 1][1]
         start = segments[k][0]
         if start - prev_end > VAD_MAX_PAUSE_SAMPLES:
-            keep.append((cur_start, min(total, prev_end + VAD_KEEP_SAMPLES)))
-            cur_start = max(0, start - VAD_KEEP_SAMPLES)
-    keep.append((cur_start, min(total, segments[-1][1] + VAD_KEEP_SAMPLES)))
+            cut_start = prev_end + VAD_KEEP_SAMPLES
+            cut_end = start - VAD_KEEP_SAMPLES
+            if cut_start < cut_end and nobody_speaks(arr[cut_start:cut_end]):
+                keep.append((cur_start, min(total, cut_start)))
+                cur_start = max(0, cut_end)
+    keep.append((cur_start, keep_end))
     if len(keep) == 1 and keep[0] == (0, total):
         return arr
     return np.concatenate([arr[a:b] for a, b in keep])
@@ -281,23 +318,26 @@ def nobody_speaks(samples) -> bool:
 
 def speech_audio(samples, session=None):
     """Audio to transcribe, or ``None`` when nobody speaks. With a working
-    detector, quiet at the start and end is left out (0.5 s around speech
-    kept) and middle pauses longer than 3 s become 1 s. Without or on failure
-    of the detector nothing is cut."""
-    if nobody_speaks(samples):
-        return None
+    detector, empty only when both the detector and nobody_speaks find
+    nothing; quiet at the start and end is left out (0.5 s around speech
+    kept) and middle pauses longer than 3 s become 1 s only where both rules
+    agree there is nothing. Without or on failure of the detector nothing is
+    cut and the loudness rule alone decides."""
     flags = speech_flags(samples, session)
     if flags is None:
-        return samples
-    if not any(flags):
+        return None if nobody_speaks(samples) else samples
+    if not any(flags) and nobody_speaks(samples):
         return None
     return trim_quiet(samples, flags)
 
 
 def speech_present(samples) -> bool:
-    """The loudness pre-check first; only then the voice activity detector.
-    False means empty text — Whisper is never asked."""
-    return not nobody_speaks(samples) and has_speech(samples)
+    """False only when the detector and the loudness rule both find nothing.
+    Without a detector, the loudness rule alone decides."""
+    flags = speech_flags(samples)
+    if flags is None:
+        return not nobody_speaks(samples)
+    return any(flags) or not nobody_speaks(samples)
 
 
 def choose_language(probabilities: dict[str, float], languages: list[str]) -> str | None:
@@ -365,7 +405,13 @@ def _to_wav(data: bytes, suffix: str) -> Path:
 
 @app.get("/health")
 async def health():
-    return {"ok": True, "model": MODEL_ID, "loaded": _model is not None}
+    _load_vad()  # retries after VAD_RETRY_SECONDS when a failure is due
+    return {
+        "ok": True,
+        "model": MODEL_ID,
+        "loaded": _model is not None,
+        "detector": _detector_status(),
+    }
 
 
 @app.post("/v1/audio/transcriptions")
