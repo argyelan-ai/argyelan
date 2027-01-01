@@ -132,13 +132,15 @@ async def test_an_answer_of_another_shape_is_a_failure_not_silence(auth_client, 
     assert r.status_code >= 500 and r.json()["detail"]["reason"] == "transcription_failed"
 
 
-async def test_no_address_set_says_so(auth_client, service):
+async def test_no_address_set_uses_the_speech_container(auth_client, service):
+    from app.services import speech_service
+
     svc = service(httpx.Response(200, json={"text": "x"}))
     settings.stt_base_url = ""
     r = await _post(auth_client)
-    assert r.status_code == 503
-    assert r.json()["detail"]["reason"] == "service_off"
-    assert svc.requests == []
+    assert r.status_code == 200
+    assert r.json() == {"text": "x", "provider": "local"}
+    assert str(svc.requests[0].url) == f"{speech_service.SPEECH_SERVICE_BASE_URL}/audio/transcriptions"
 
 
 async def test_service_error_is_a_failure_not_an_outage(auth_client, service):

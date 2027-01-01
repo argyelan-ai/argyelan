@@ -194,6 +194,7 @@ const LINE_OF: Record<string, Line> = {
   service_unreachable: "unreachable",
   service_busy: "busy",
   too_many: "busy",
+  not_set_up: "off",
 };
 const lineOf = (reason: string | undefined): Line => (reason && LINE_OF[reason]) || "off";
 

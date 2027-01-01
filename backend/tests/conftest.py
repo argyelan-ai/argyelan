@@ -504,6 +504,16 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture(autouse=True)
+def clear_speech_service_cache():
+    """No test may inherit a remembered missing speech-container lookup."""
+    from app.services import speech_service
+
+    speech_service.forget_not_there()
+    yield
+    speech_service.forget_not_there()
+
+
+@pytest.fixture(autouse=True)
 async def isolate_redis_singleton():
     """No test may reach the developer's real Redis.
 

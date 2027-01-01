@@ -190,6 +190,19 @@ describe("reading one answer", () => {
     expect(speaker(en.conversation.actions.readOff)).toBeInTheDocument();
   });
 
+  it.each([
+    ["en", en],
+    ["de", de],
+  ] as const)("not_set_up shows the same off words in %s as an empty address", async (locale, words) => {
+    finished();
+    await show(locale);
+    await pressed(words.conversation.actions.read);
+    await act(async () => fake.speaks[0].reject(new Unreachable("HTTP 503", {}, { reason: "not_set_up" })));
+    await tick();
+    expect(within(row()).getByTestId("read-aloud-status")).toHaveTextContent(words.conversation.actions.readOff);
+    expect(speaker(words.conversation.actions.readOff)).toBeInTheDocument();
+  });
+
   it("shows a failure in red words in both languages", async () => {
     finished();
     await show("de");

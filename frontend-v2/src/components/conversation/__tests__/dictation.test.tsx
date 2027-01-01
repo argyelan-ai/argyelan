@@ -358,6 +358,12 @@ describe("4 · failure, no service, no permission", () => {
     expect(r.platform.open).not.toHaveBeenCalled();
     expect(kind(r)).toBe("idle");
   });
+  it.each(["not_set_up", "something_new"])("%s shows the same off line, never the raw code", async (reason) => {
+    const r = setup({ status: vi.fn(async () => ({ available: false, maxSeconds: 600, reason })) });
+    await tap(r);
+    expect(r.result.current.dict.line).toBe("off");
+    expect(r.platform.open).not.toHaveBeenCalled();
+  });
   it("status that cannot be reached counts as off, and the next tap asks again", async () => {
     const status = vi.fn().mockRejectedValueOnce(new Unreachable("down")).mockResolvedValue({ available: true, maxSeconds: 600 });
     const r = setup({ status });

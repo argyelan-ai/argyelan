@@ -251,11 +251,16 @@ describe("4 · when it does not work", () => {
     return { r, v };
   };
 
-  it.each(["service_off", "service_slow", "provider_unknown"])("%s: reading aloud is off, nothing else is tried", async (reason) => {
+  it.each(["service_off", "service_slow", "provider_unknown", "not_set_up"])("%s: reading aloud is off, nothing else is tried", async (reason) => {
     const { r, v } = await run(refuse(reason));
     expect(v.result.current.state).toEqual({ kind: "off" });
     expect(r.platform.speak).toHaveBeenCalledTimes(1);
     expect(r.players[0].releases).toBe(1);
+  });
+
+  it("an unknown reason is a plain failure, never a raw code", async () => {
+    const { v } = await run(refuse("something_new"));
+    expect(v.result.current.state).toEqual({ kind: "failed", why: "failed" });
   });
 
   it("too long is its own failure", async () => {

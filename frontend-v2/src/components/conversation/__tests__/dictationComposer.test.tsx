@@ -153,6 +153,17 @@ describe("the microphone in the field", () => {
     expect(screen.getByRole("button", { name: d.micBlocked })).toBeInTheDocument();
   });
 
+  it.each([
+    ["en", d],
+    ["de", de.conversation.dictation],
+  ] as const)("not_set_up shows the same off line in %s as an empty address", async (locale, words) => {
+    rig.platform = platform({ status: async () => ({ available: false, maxSeconds: null, reason: "not_set_up" }) });
+    await show(locale);
+    await press(words.mic);
+    expect(screen.getByText(words.off)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: words.micOff })).toHaveAttribute("aria-disabled", "true");
+  });
+
   it("discard frees the microphone and Escape discards before anything is stopped", async () => {
     await show();
     await press(d.mic);

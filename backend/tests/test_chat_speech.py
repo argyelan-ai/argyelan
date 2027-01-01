@@ -238,12 +238,14 @@ async def test_a_slow_service_is_called_slow(auth_client, service):
     assert (r.status_code, r.json()["detail"]["reason"]) == (503, "service_slow")
 
 
-async def test_no_address_set_says_so(auth_client, service):
+async def test_no_address_set_uses_the_speech_container(auth_client, service):
+    from app.services import speech_service
+
     svc = service(httpx.Response(200, content=WAV))
     settings.tts_base_url = ""
     r = await _post(auth_client)
-    assert (r.status_code, r.json()["detail"]["reason"]) == (503, "service_off")
-    assert svc.requests == []
+    assert r.status_code == 200 and r.content == WAV
+    assert str(svc.requests[0].url) == f"{speech_service.SPEECH_SERVICE_BASE_URL}/audio/speech"
 
 
 @pytest.mark.parametrize("answer", [b"", b"not audio at all"])

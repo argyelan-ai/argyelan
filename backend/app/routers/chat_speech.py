@@ -45,7 +45,13 @@ async def status(_user=Depends(require_user)) -> dict:
         provider = speech.current()
     except speech.SpeechError:
         return {"available": False, "provider": (settings.speech_provider or ""), "max_chars": limit}
-    return {"available": await provider.available(), "provider": provider.name, "max_chars": limit}
+    available = await provider.available()
+    out = {"available": available, "provider": provider.name, "max_chars": limit}
+    if not available and hasattr(provider, "unavailable_reason"):
+        reason = await provider.unavailable_reason()
+        if reason:
+            out["reason"] = reason
+    return out
 
 
 class SpeechRequest(BaseModel):
