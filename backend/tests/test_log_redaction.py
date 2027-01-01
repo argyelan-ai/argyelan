@@ -615,3 +615,270 @@ def test_a_deliverable_view_token_is_redacted_by_its_shape_too(redact):
         assert token.split(".")[2] not in out, text
         assert "<REDACTED>" in out, text
     assert redact("version dv1.2 of the plan") == "version dv1.2 of the plan"
+
+
+def test_live_effort_probe_line_survives_with_key_redacted(redact):
+    out = redact(
+        "bench effort probe %s: status=%s key=%s levels=%s default=%s",
+        "model-x", "ok", "high", [1, 2], "medium",
+    )
+    assert out == (
+        "bench effort probe model-x: status=ok key=<REDACTED> "
+        "levels=[1, 2] default=medium"
+    )
+
+
+def test_secret_only_visible_with_template_is_hidden():
+    f = SecretRedactingFilter()
+    record = logging.LogRecord(
+        name="x", level=logging.INFO, pathname=__file__, lineno=1,
+        msg="key=%s", args=("ONLYTOGETHERSECRET",), exc_info=None,
+    )
+    assert f.filter(record) is True
+    assert record.args is None
+    assert record.msg == "key=<REDACTED>"
+    assert record.getMessage() == "key=<REDACTED>"
+
+
+def test_repeated_filter_never_doubles_or_halves():
+    f = SecretRedactingFilter()
+    record = logging.LogRecord(
+        name="x", level=logging.INFO, pathname=__file__, lineno=1,
+        msg="bench effort probe %s: status=%s key=%s",
+        args=("model-x", "ok", "SECRETONLYTOGETHER"), exc_info=None,
+    )
+    f.filter(record)
+    first = record.getMessage()
+    f.filter(record)
+    second = record.getMessage()
+    assert first == second == "bench effort probe model-x: status=ok key=<REDACTED>"
+    assert "SECRETONLYTOGETHER" not in second
+
+
+def test_two_handlers_see_the_same_single_redaction():
+    lg = logging.getLogger("test.multi.handler.logger")
+    lg.handlers.clear()
+    lg.filters.clear()
+    lg.propagate = False
+    lg.setLevel(logging.INFO)
+    seen: list[list[str]] = [[], []]
+
+    class _Capture(logging.Handler):
+        def __init__(self, sink):
+            super().__init__()
+            self._sink = sink
+
+        def emit(self, record):
+            self._sink.append(self.format(record))
+
+    for sink in seen:
+        handler = _Capture(sink)
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        lg.addHandler(handler)
+    try:
+        install_log_redaction()
+        lg.info(
+            "bench effort probe %s: status=%s key=%s",
+            "model-x", "ok", "SECRETONLYTOGETHER",
+        )
+        assert seen[0] == seen[1]
+        assert len(seen[0]) == 1
+        assert seen[0][0] == "bench effort probe model-x: status=ok key=<REDACTED>"
+        assert "SECRETONLYTOGETHER" not in seen[0][0]
+    finally:
+        lg.handlers.clear()
+        lg.filters.clear()
+        lg.propagate = True
+
+
+def test_two_handlers_with_access_formatter_keep_redaction_once():
+    from uvicorn.logging import AccessFormatter
+
+    lg = logging.getLogger("test.multi.access.logger")
+    lg.handlers.clear()
+    lg.filters.clear()
+    lg.propagate = False
+    lg.setLevel(logging.INFO)
+    normal: list[str] = []
+    access: list[str] = []
+
+    class _Capture(logging.Handler):
+        def __init__(self, sink):
+            super().__init__()
+            self._sink = sink
+
+        def emit(self, record):
+            self._sink.append(self.format(record))
+
+    access_handler = _Capture(access)
+    access_handler.setFormatter(
+        AccessFormatter(fmt='%(client_addr)s - "%(request_line)s" %(status_code)s')
+    )
+    normal_handler = _Capture(normal)
+    normal_handler.setFormatter(logging.Formatter("%(message)s"))
+    lg.addHandler(access_handler)
+    lg.addHandler(normal_handler)
+    try:
+        install_log_redaction()
+        lg.info(
+            '%s - "%s %s HTTP/%s" %d',
+            "1.2.3.4:5", "GET", "/stream?token=SECRETJWT", "1.1", 200,
+        )
+        assert len(normal) == 1 and len(access) == 1
+        assert "SECRETJWT" not in normal[0]
+        assert "SECRETJWT" not in access[0]
+        assert normal[0].count("<REDACTED>") == 1
+        assert access[0].count("<REDACTED>") == 1
+    finally:
+        lg.handlers.clear()
+        lg.filters.clear()
+        lg.propagate = True
+
+
+class _BrokenStr:
+    def __str__(self):
+        raise ValueError("boom token=INNEREXCSECRET")
+
+
+def test_percent_in_text_and_args_formats_on_finished_text():
+    f = SecretRedactingFilter()
+    record = logging.LogRecord(
+        name="x", level=logging.INFO, pathname=__file__, lineno=1,
+        msg="discount 100%% done token=%s", args=("SECRETPCT",), exc_info=None,
+    )
+    assert f.filter(record) is True
+    assert record.args is None
+    assert record.getMessage() == "discount 100% done token=<REDACTED>"
+
+
+def test_exception_text_and_traceback_secrets_are_redacted():
+    import sys
+
+    f = SecretRedactingFilter()
+    try:
+        raise RuntimeError("token=EXCSECRET")
+    except RuntimeError:
+        record = logging.LogRecord(
+            name="x", level=logging.ERROR, pathname=__file__, lineno=1,
+            msg="failed", args=None, exc_info=sys.exc_info(),
+        )
+    assert f.filter(record) is True
+    out = logging.Formatter("%(message)s").format(record)
+    assert "EXCSECRET" not in out
+    assert "RuntimeError" in out
+    assert "failed" in out
+
+
+def test_precached_exception_text_secrets_are_redacted():
+    f = SecretRedactingFilter()
+    record = logging.LogRecord(
+        name="x", level=logging.ERROR, pathname=__file__, lineno=1,
+        msg="failed", args=None, exc_info=None,
+    )
+    record.exc_text = "Traceback ...\nRuntimeError: token=CACHEDEXCSECRET"
+    assert f.filter(record) is True
+    assert record.exc_text is not None
+    assert "CACHEDEXCSECRET" not in record.exc_text
+    assert "token=<REDACTED>" in record.exc_text
+
+
+_REAL_ORDINARY_SHAPES = [
+    ("vault_lint_loop started (interval=%ds)", (60,)),
+    ("VaultCompactor started", ()),
+    ("PR #%d merged for task '%s'", (42, "Fix crash")),
+    ("Message: %s posts on its DM thread %s", ("alpha", "123")),
+    ("Group doc: %s writes %s", ("alpha", "docs/out.md")),
+    ("Heartbeat model_id save failed for %s: %s", ("alpha", "disk full")),
+    ("request restart rule failed: %s", ("database unavailable",)),
+    ("Template-Verify: %d Templates OK", (12,)),
+    ("progress 50% done", ()),
+    (
+        'HTTP Request: %s %s "%s %d %s"',
+        ("GET", "https://example.org/v1/models", "HTTP/1.1", 200, "OK"),
+    ),
+    (
+        '%s - "%s %s HTTP/%s" %d',
+        ("1.2.3.4:55584", "GET", "/api/v1/agent/me/poll", "1.1", 200),
+    ),
+]
+
+
+@pytest.mark.parametrize("msg,args", _REAL_ORDINARY_SHAPES)
+def test_ordinary_real_shapes_stay_byte_for_byte_unchanged(msg, args):
+    f = SecretRedactingFilter()
+    expected = msg % args if args else msg
+    record = logging.LogRecord(
+        name="x", level=logging.INFO, pathname=__file__, lineno=1,
+        msg=msg, args=args or None, exc_info=None,
+    )
+    original_args = record.args
+    assert f.filter(record) is True
+    assert record.msg == msg
+    assert record.args is original_args
+    assert record.getMessage() == expected
+
+
+def test_ordinary_exception_without_secret_is_unchanged():
+    import sys
+
+    f = SecretRedactingFilter()
+    try:
+        raise RuntimeError("plain failure")
+    except RuntimeError:
+        record = logging.LogRecord(
+            name="x", level=logging.ERROR, pathname=__file__, lineno=1,
+            msg="failed", args=None, exc_info=sys.exc_info(),
+        )
+    assert f.filter(record) is True
+    assert record.exc_text is None
+    assert "RuntimeError: plain failure" in logging.Formatter("%(message)s").format(record)
+
+
+@pytest.mark.parametrize("name, whole", [("some.logger", True), ("uvicorn.access", False)])
+def test_a_secret_across_two_arguments_goes_and_the_access_log_keeps_its_fields(name, whole, monkeypatch):
+    """Seen only when the line is put together: the finished text counts. The
+    formatter of the access log unpacks five fields and would fail without."""
+    from app import log_redaction
+
+    monkeypatch.setattr(log_redaction, "redact_secrets", lambda text: text.replace("GET /a", "<hidden>"))
+    record = logging.LogRecord(name, logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+                               ("host", "GET", "/a", "1.1", 200), None)
+    SecretRedactingFilter().filter(record)
+    if whole:
+        assert record.getMessage() == 'host - "<hidden> HTTP/1.1" 200'
+    else:
+        assert len(record.args) == 5
+
+
+@pytest.mark.parametrize("msg, args, gone, stays", [
+    ("env_%s and %s", ("secret=FIRST", "Bearer SECONDVALUE"), ("FIRST", "SECONDVALUE"), "env_secret="),
+    ("x%s key=%s", ("token=FIRST", "SECONDVALUE"), ("FIRST", "SECONDVALUE"), "xtoken="),
+])
+def test_a_value_glued_to_the_text_is_hidden_as_well(msg, args, gone, stays):
+    """Alone the argument is a secret, in the line it no longer looks like one."""
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, msg, args, None)
+    SecretRedactingFilter().filter(record)
+    line = record.getMessage()
+    assert stays in line and not any(word in line for word in gone), line
+
+
+def test_arguments_that_do_not_fit_keep_the_line_and_never_reach_stderr(capsys):
+    lg = logging.getLogger("test.misfit")
+    lg.handlers.clear()
+    lg.propagate = False
+    lines: list[str] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record):
+            try:
+                lines.append(self.format(record))
+            except Exception:  # noqa: BLE001 — what logging does by itself
+                self.handleError(record)
+
+    handler = _Keep()
+    handler.addFilter(SecretRedactingFilter())
+    lg.addHandler(handler)
+    lg.warning("only %s", "token=ARGSECRET", "password=OTHERSECRET")
+    assert lines == ["only %s [arguments do not fit]"]
+    assert "SECRET" not in capsys.readouterr().err
+

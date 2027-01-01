@@ -180,6 +180,18 @@ def _redact_arg(value):
     return cleaned if cleaned != text else value
 
 
+def _redact_traceback(record: logging.LogRecord) -> None:
+    """An exception names addresses and values too. Every formatter takes the
+    text kept in ``exc_text`` when there is one."""
+    if record.exc_info and not record.exc_text:
+        text = logging.Formatter().formatException(record.exc_info)
+    else:
+        text = record.exc_text or ""
+    cleaned = redact_secrets(text)
+    if cleaned != text:
+        record.exc_text = cleaned
+
+
 class SecretRedactingFilter(logging.Filter):
     """Logging filter that removes secrets from the message.
 
@@ -189,11 +201,22 @@ class SecretRedactingFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:  # noqa: A003
         try:
+            _redact_traceback(record)
+        except Exception:  # noqa: BLE001 — a broken exception never stops the line
+            pass
+        try:
             original = record.getMessage()
-        except Exception:  # noqa: BLE001 — never let broken %-args cause a crash
+        except Exception:  # noqa: BLE001
+            # Python would print the bare arguments to stderr and drop the line.
+            try:
+                record.msg = f"{redact_secrets(str(record.msg))} [arguments do not fit]"
+                record.args = None
+            except Exception:  # noqa: BLE001
+                pass
             return True
 
-        if redact_secrets(original) == original:
+        redacted = redact_secrets(original)
+        if redacted == original:
             return True  # nothing to do — most common case, no touching
 
         # Redact in place: msg AND every arg individually. The %-structure
@@ -201,13 +224,30 @@ class SecretRedactingFilter(logging.Filter):
         # exactly five fields, an emptied tuple would make it throw
         # ("--- Logging error ---" instead of the access line, live finding
         # 26.07.2026). Non-strings stay untouched, otherwise %d breaks.
-        if isinstance(record.msg, str):
-            record.msg = redact_secrets(record.msg)
-
+        template = record.msg
         if isinstance(record.args, dict):
             record.args = {k: _redact_arg(v) for k, v in record.args.items()}
         elif isinstance(record.args, tuple):
             record.args = tuple(_redact_arg(a) for a in record.args)
+        # The whole line once more, out of cleaned arguments: some secrets show
+        # only alone ("env_%s"), some only in the line ("key=%s").
+        try:
+            finished = redact_secrets(record.getMessage())
+        except Exception:  # noqa: BLE001
+            finished = redacted
+        if isinstance(template, str):
+            record.msg = redact_secrets(template)
+        if record.name == "uvicorn.access":
+            return True
+        # Cleaned apart, template and arguments may no longer fit: in "key=%s"
+        # the placeholder itself is the value and goes, and the line was lost
+        # (live, 01.01.2027). Then the finished line counts.
+        try:
+            fits = record.getMessage() == finished
+        except Exception:  # noqa: BLE001
+            fits = False
+        if not fits:
+            record.msg, record.args = finished, None
         return True
 
 
