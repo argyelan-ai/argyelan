@@ -52,6 +52,9 @@ class Source:
         self.delay = 0.0
         self.silent = threading.Event()  # set: no answer; cleared again by the test
         self.drip = 0.0                  # seconds between single bytes
+        # Silent and dripping end by themselves: a loader that never gives up
+        # fails its test instead of hanging it.
+        self.until = time.monotonic() + 8
         source = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -61,7 +64,7 @@ class Source:
             def do_GET(self):
                 wanted = self.headers.get("Range")
                 source.asked.append((self.path, wanted))
-                while source.silent.is_set():
+                while source.silent.is_set() and time.monotonic() < source.until:
                     time.sleep(0.05)
                 data = source.content.get(self.path)
                 if data is None:
@@ -76,7 +79,7 @@ class Source:
                 self.end_headers()
                 end = start + source.cut_after.pop(0) if source.cut_after and len(data) > 10000 else len(data)
                 try:
-                    while source.drip and start < end:
+                    while source.drip and start < end and time.monotonic() < source.until:
                         self.wfile.write(data[start:start + 1])
                         start += 1
                         time.sleep(source.drip)
