@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+import yaml
 
 from app.services import speech_loader as sl
 
@@ -49,6 +50,8 @@ class Source:
         self.cut_after: list[int] = []   # bytes after which the next answers break off
         self.ignore_range = False
         self.delay = 0.0
+        self.silent = threading.Event()  # set: no answer; cleared again by the test
+        self.drip = 0.0                  # seconds between single bytes
         source = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,6 +61,8 @@ class Source:
             def do_GET(self):
                 wanted = self.headers.get("Range")
                 source.asked.append((self.path, wanted))
+                while source.silent.is_set():
+                    time.sleep(0.05)
                 data = source.content.get(self.path)
                 if data is None:
                     return self.send_error(404)
@@ -71,6 +76,10 @@ class Source:
                 self.end_headers()
                 end = start + source.cut_after.pop(0) if source.cut_after and len(data) > 10000 else len(data)
                 try:
+                    while source.drip and start < end:
+                        self.wfile.write(data[start:start + 1])
+                        start += 1
+                        time.sleep(source.drip)
                     for i in range(start, min(end, len(data)), 65536):
                         self.wfile.write(data[i:min(i + 65536, end)])
                         time.sleep(source.delay)
@@ -217,7 +226,7 @@ def test_a_damaged_file_leaves_at_once_and_its_room_counts(tmp_path, source, mon
     sl.load(tmp_path, "small", source.files("small"))
     model = tmp_path / "stt" / "model.bin"
     model.write_bytes(MODEL[:-1] + b"X")
-    monkeypatch.setattr(sl, "free_bytes", lambda _: 1000 if model.exists() else len(MODEL) + 1000)
+    monkeypatch.setattr(sl, "free_bytes", lambda _: sl.RESERVE + (1000 if model.exists() else len(MODEL) + 1000))
     assert sl.load(tmp_path, "small", [{**f, "url": "http://127.0.0.1:1/x"} for f in source.files("small")]) == sl.EXIT["offline"]
     assert not model.exists()
     assert sl.load(tmp_path, "small", source.files("small")) == 0
@@ -235,6 +244,73 @@ def test_a_source_that_stays_wrong_fails_and_nothing_wrong_is_put_in_place(tmp_p
     assert there["voices/de.onnx"] == SMALL["voices/de.onnx"]
 
 
+# ── a line that stands still ────────────────────────────────────────────
+def test_a_source_that_never_answers_ends_as_offline(tmp_path, source, monkeypatch):
+    monkeypatch.setattr(sl, "TIMEOUT", 0.2)
+    source.silent.set()
+    started = time.monotonic()
+    try:
+        assert sl.load(tmp_path, "small", source.files("small")) == sl.EXIT["offline"]
+    finally:
+        source.silent.clear()
+    assert len(source.asked) == 4 and time.monotonic() - started < 10
+
+
+def test_a_dripping_line_ends_too(tmp_path, source, monkeypatch):
+    monkeypatch.setattr(sl, "SLOW_SECONDS", 0.3)
+    source.drip = 0.02
+    started = time.monotonic()
+    assert sl.load(tmp_path, "small", source.files("small")) == sl.EXIT["offline"]
+    assert len(source.asked) == 4 and time.monotonic() - started < 10
+    assert state(tmp_path)["why"] == "offline"
+
+
+def test_many_breaks_are_fine_as_long_as_it_gets_on(tmp_path, source, monkeypatch):
+    monkeypatch.setattr(sl, "SLOW_BYTES", 50_000)
+    source.cut_after = [100_000] * 10
+    assert sl.load(tmp_path, "small", source.files("small")) == 0
+    assert len(source.asked_for("stt/model.bin")) == 11 and content(tmp_path) == SMALL
+
+
+# ── something else in the place of a file ───────────────────────────────
+@pytest.mark.parametrize("place", ["stt/config.json", "stt/model.bin", "stt/model.bin.part", "state.json", "state.json.tmp"])
+@pytest.mark.parametrize("kind", ["folder", "link", "link to a folder"])
+def test_what_stands_in_the_place_of_a_file_goes_and_nothing_outside(tmp_path, source, place, kind):
+    root, outside = tmp_path / "models", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "keep").write_bytes(b"mine")
+    sl.load(root, "small", source.files("small"))
+    path = root / place
+    path.unlink(missing_ok=True)
+    if kind == "folder":
+        path.mkdir()
+        (path / "x").write_bytes(b"x")
+        (path / "link").symlink_to(outside)
+    else:
+        path.symlink_to(outside / "keep" if kind == "link" else outside)
+    assert sl.load(root, "small", source.files("small")) == 0
+    assert content(root) == SMALL and not any(p.is_symlink() for p in root.rglob("*"))
+    assert {p.name: p.read_bytes() for p in outside.iterdir()} == {"keep": b"mine"}
+
+
+@pytest.mark.parametrize("old", ["small", "turbo"])
+def test_a_link_in_the_place_of_a_folder_is_not_followed(tmp_path, source, old):
+    root, outside = tmp_path / "models", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "model.bin.part").write_bytes(b"mine")
+    (outside / "model.bin").write_bytes(b"mine")
+    (root / "stt").symlink_to(outside)
+    (root / "voices").write_bytes(b"a file")
+    (root / "other").symlink_to(outside)
+    (root / "state.json").write_text(json.dumps({"set": old}))
+    assert sl.load(root, "small", source.files("small")) == 0
+    (root / "other").unlink()
+    assert content(root) == SMALL and not (root / "stt").is_symlink()
+    assert {p.name: p.read_bytes() for p in outside.iterdir()} == {"model.bin.part": b"mine", "model.bin": b"mine"}
+
+
 # ── no internet, no room ────────────────────────────────────────────────
 def test_without_internet_it_says_so_and_keeps_what_it_has(tmp_path, source):
     files = [{**f, "url": "http://127.0.0.1:1/x"} for f in source.files("small")]
@@ -250,6 +326,42 @@ def test_too_little_room_is_known_before_anything_is_asked(tmp_path, source, mon
     monkeypatch.setattr(sl, "free_bytes", lambda _: 1000)
     assert sl.load(tmp_path, "small", source.files("small")) == sl.EXIT["space"]
     assert source.asked == [] and state(tmp_path)["why"] == "space"
+
+
+@pytest.mark.parametrize("spare, code", [(0, 0), (-1, sl.EXIT["space"])])
+def test_the_reserve_stays_free_and_a_part_counts_as_here(tmp_path, source, monkeypatch, spare, code):
+    (tmp_path / "stt").mkdir()
+    (tmp_path / "stt" / "model.bin.part").write_bytes(MODEL[:900_000])
+    need = sum(map(len, SMALL.values())) - 900_000
+    monkeypatch.setattr(sl, "free_bytes", lambda _: sl.RESERVE + need + spare)
+    assert sl.load(tmp_path, "small", source.files("small")) == code
+    if code:
+        assert source.asked == [] and (tmp_path / "stt" / "model.bin.part").stat().st_size == 900_000
+
+
+def test_a_complete_model_needs_no_room(tmp_path, source, monkeypatch):
+    sl.load(tmp_path, "small", source.files("small"))
+    monkeypatch.setattr(sl, "free_bytes", lambda _: 0)
+    assert sl.load(tmp_path, "small", source.files("small")) == 0
+
+
+@pytest.mark.parametrize("had", [0, 300_000])
+def test_it_stops_when_somebody_else_eats_the_reserve(tmp_path, source, monkeypatch, had):
+    monkeypatch.setattr(sl, "UNSYNCED", 200_000)
+    monkeypatch.setattr(sl, "CHUNK", 65536)
+    part = tmp_path / "stt" / "model.bin.part"
+    if had:
+        part.parent.mkdir()
+        part.write_bytes(MODEL[:had])
+
+    def free(_):
+        squeezed = part.exists() and part.stat().st_size >= had + 200_000
+        return sl.RESERVE - 1 if squeezed else sl.RESERVE + 10 * len(MODEL)
+
+    monkeypatch.setattr(sl, "free_bytes", free)
+    assert sl.load(tmp_path, "small", source.files("small")) == sl.EXIT["space"]
+    s = state(tmp_path)
+    assert (s["phase"], s["why"]) == ("failed", "space") and not part.exists()
 
 
 def _full_after(monkeypatch, limit: int):
@@ -408,6 +520,19 @@ def test_progress_grows_and_is_written_at_most_once_a_second(tmp_path, source, m
     assert all(0 <= s["done"] <= s["total"] for s in middle)
     times = [t for t, s in written if s["phase"] == "loading"]
     assert all(b - a >= 0.99 for a, b in zip(times, times[1:]))
+
+
+# ── the real numbers: the tests above replace them ──────────────────────
+def test_the_numbers_it_runs_with():
+    service = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]["speech-loader"]
+    assert service["mem_limit"].endswith("m")
+    memory = int(service["mem_limit"][:-1]) << 20
+    assert 0 < sl.UNSYNCED <= memory // 4 and sl.CHUNK <= sl.UNSYNCED
+    assert 10 <= sl.TIMEOUT <= 60
+    assert len(sl.WAITS) >= 3 and all(w > 0 for w in sl.WAITS) and sum(sl.WAITS) <= 120
+    assert sl.RESERVE == 1 << 30
+    # A dripping line: at most half an hour until it ends.
+    assert sl.SLOW_BYTES >= 1 << 20 and sl.SLOW_SECONDS * (len(sl.WAITS) + 1) <= 1800
 
 
 # ── the list and the program itself ─────────────────────────────────────

@@ -1235,7 +1235,8 @@ services:
   # own STT_BASE_URL/TTS_BASE_URL. Two parts, each behind its own profile and
   # off for everyone else: the loader fills the volume once and ends, the
   # service reads it and has no way out. No container names: the compose labels
-  # find them, and two installations on one machine do not meet.
+  # find them. The network range is fixed, so only one installation on a machine
+  # can run `speech`; in a second one it fails to start, the rest runs.
   speech:
     # Not published yet: build docker/speech and name it in SPEECH_IMAGE.
     image: ${SPEECH_IMAGE:-mc-speech:unpublished}
@@ -1346,8 +1347,12 @@ networks:
         - subnet: 172.30.97.0/28
   # The speech service and the backend, nothing else; no way out. Only made
   # with the `speech` profile: the backend is connected once the service runs.
+  # inhibit_ipv4: `internal` still gives the machine itself an address here, and
+  # the service, which opens recordings, could reach what listens on it.
   speech-net:
     internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
     ipam:
       config:
         - subnet: 172.30.96.0/28

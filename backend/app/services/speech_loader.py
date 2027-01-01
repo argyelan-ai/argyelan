@@ -40,22 +40,28 @@ from pathlib import Path
 
 MODELS_FILE = Path(__file__).with_name("speech_models.json")
 EXIT = {"offline": 10, "space": 11, "checksum": 12, "busy": 13}
-#: Seconds before each new try; only tries in a row that brought nothing count.
+#: Seconds before each new try; only tries in a row that brought too little count.
 WAITS = (1, 2, 5, 10, 15)
 TIMEOUT = 30
 CHUNK = 1 << 20
 #: Bytes that may wait in memory for the disk. Without this a fast line fills
 #: the container's memory limit with them and the kernel kills the loader.
 UNSYNCED = 32 << 20
+#: Bytes that stay free on the disk, which is mostly the database's as well.
+RESERVE = 1 << 30
+#: A line that brings less than this in that time counts as broken, and a try
+#: only counts as successful when it brought as much.
+SLOW_BYTES = 1 << 20
+SLOW_SECONDS = 300
 FULL = (errno.ENOSPC, errno.EDQUOT)
 
 
 class Stop(Exception):
     """The end of this run, with the reason that state.json names."""
 
-    def __init__(self, why: str, detail: str):
+    def __init__(self, why: str, detail: str, full: bool = False):
         super().__init__(f"{why}: {detail}")
-        self.why = why
+        self.why, self.full = why, full  # full: the parts have to go as well
 
 
 def log(message: str) -> None:
@@ -70,6 +76,14 @@ def write_all(out, data: bytes) -> None:
     view = memoryview(data)
     while view:
         view = view[out.write(view):]
+
+
+def remove(path: Path) -> None:
+    """Whatever stands there, and nothing a link points to."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
 
 
 def _sync_folder(folder: Path) -> None:
@@ -148,7 +162,8 @@ class Loader:
             except OSError as e:
                 raise DiskError(e) from e
             with out:
-                synced = have
+                synced = counted = have
+                since = time.monotonic()
                 while have < f["size"] and (block := answer.read1(min(CHUNK, f["size"] - have))):
                     try:
                         write_all(out, block)
@@ -157,9 +172,15 @@ class Loader:
                         if have - synced >= UNSYNCED:
                             os.fsync(out.fileno())
                             synced = have
+                            if free_bytes(self.root) < RESERVE:
+                                raise Stop("space", f"less than {RESERVE} bytes are free", full=True)
                         self.progress()
                     except OSError as e:
                         raise DiskError(e) from e
+                    if time.monotonic() - since >= SLOW_SECONDS:
+                        if have - counted < SLOW_BYTES:
+                            raise TimeoutError(f"only {have - counted} bytes in {SLOW_SECONDS} s")
+                        counted, since = have, time.monotonic()
 
     def _load(self, f: dict) -> None:
         part, target = self.part(f), f["target"]
@@ -175,7 +196,7 @@ class Loader:
                     self.have[target] = 0
             if self.have[target] >= f["size"]:
                 break
-            if self.have[target] > best:
+            if self.have[target] - best >= SLOW_BYTES:
                 best, misses = self.have[target], 0
             if misses == len(WAITS):
                 raise Stop("offline", f"{target}: {problem}")
@@ -200,7 +221,7 @@ class Loader:
     # ── a folder ────────────────────────────────────────────────────────
     def put_in_place(self, folder: Path, files: list[dict], missing: list[dict]) -> None:
         names = {f["target"].split("/")[1] for f in files}
-        stale = [p for p in folder.iterdir() if not p.is_dir() and p.name not in names and p.name.removesuffix(".part") not in names]
+        stale = [p for p in folder.iterdir() if (p.is_symlink() or not p.is_dir()) and p.name not in names and p.name.removesuffix(".part") not in names]
         model = next((f for f in files if f["target"].endswith("/model.bin")), None)
         if model and (stale or missing):
             if model in missing:
@@ -217,15 +238,29 @@ class Loader:
         _sync_folder(folder)
 
     # ── all of it ───────────────────────────────────────────────────────
+    def clear_places(self, folders) -> None:
+        """Where a file belongs stands a file, where a folder belongs a folder.
+        Before anything else: a link would lead out of the volume, and a folder
+        in the way would stop every run after the good model had stepped aside."""
+        for folder in folders:
+            if folder.is_symlink() or not folder.is_dir():
+                remove(folder)
+                folder.mkdir()
+        places = [self.root / "state.json", self.root / "state.json.tmp"]
+        places += [p for f in self.files for p in (self.final(f), self.part(f))]
+        for path in places:
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                log(f"{path.relative_to(self.root)}: not a file, deleted")
+                remove(path)
+
     def run(self) -> None:
-        other = self._another_set_is_here()
-        if other:
-            self.drop_parts()
         folders: dict[Path, list[dict]] = {}
         for f in self.files:
             folders.setdefault(self.final(f).parent, []).append(f)
-        for folder in folders:
-            folder.mkdir(exist_ok=True)
+        self.clear_places(folders)
+        other = self._another_set_is_here()
+        if other:
+            self.drop_parts()
         missing = []
         for f in self.files:
             if self.right(self.final(f), f):
@@ -245,8 +280,9 @@ class Loader:
         self.say("loading")
         self._said = time.monotonic()
         need = sum(f["size"] - self.have[f["target"]] for f in missing)
-        if need > free_bytes(self.root):
-            raise Stop("space", f"{need} bytes needed, {free_bytes(self.root)} free")
+        free = free_bytes(self.root)
+        if need and free < need + RESERVE:
+            raise Stop("space", f"{need} bytes needed and {RESERVE} to stay free, {free} are free")
         for folder, files in folders.items():
             wanted = [f for f in files if f in missing]
             for f in wanted:
@@ -262,8 +298,8 @@ class Loader:
             return False  # unknown: the checksum finds out
 
     def drop_parts(self) -> None:
-        for path in self.root.glob("*/*.part"):
-            path.unlink()
+        for path in [p for folder in {self.final(f).parent for f in self.files} for p in folder.glob("*.part")]:
+            remove(path)
             target = f"{path.parent.name}/{path.name.removesuffix('.part')}"
             if target in self.have:
                 self.have[target] = 0
@@ -293,7 +329,7 @@ def load(root: Path, name: str, files: list[dict]) -> int:
             log("ready")
             return 0
         except Stop as e:
-            why = e.why
+            why, full = e.why, e.full
             log(f"stopped, {e}")
         except (DiskError, OSError) as e:
             full = e.full if isinstance(e, DiskError) else e.errno in FULL

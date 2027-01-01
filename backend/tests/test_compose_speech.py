@@ -43,6 +43,9 @@ def test_the_service_has_no_way_out():
     assert _networks(SPEECH) == {NET} and "network_mode" not in SPEECH
     net = COMPOSE["networks"][NET]
     assert net["internal"] is True and "name" not in net
+    # `internal` alone leaves the machine itself open: it has the first address
+    # of the range, and whatever listens there on all addresses answers.
+    assert net["driver_opts"] == {"com.docker.network.bridge.inhibit_ipv4": "true"}
     assert "ports" not in SPEECH and "extra_hosts" not in SPEECH
 
 
@@ -82,6 +85,14 @@ def test_no_rights_no_folder_no_secret(service):
     assert "cpus" not in service
     assert "env_file" not in service and "container_name" not in service
     assert [str(v).split(":")[0] for v in service["volumes"]] == [MODELS]
+
+
+def test_who_they_run_as_and_with_how_much_memory():
+    # Without capabilities only the owner of the volume, uid 0, can write it.
+    assert LOADER["user"] == "0"
+    # The image of the service names its own user (10001); nothing overrides it.
+    assert "user" not in SPEECH
+    assert SPEECH["mem_limit"] == "4g"  # measured peak with the large model: 3.2 GB
 
 
 def test_only_the_loader_writes_the_models():
