@@ -31,26 +31,31 @@ way only.
 3. **[O]** A chat that has no window asks once, with its reason and its first
    command in full, and ends its turn. The ask stays valid for 24 hours. The tap opens the
    window and sends the chat a message in the person's name, so it goes on by
-   itself. After a "No" the chat cannot ask again before the
-   person has written; messages MC sends in the person's name do not count.
+   itself. An open ask never changes, and the tap names the ask it answers; one that is
+   over opens nothing. After a "No", and after the person ended the window, the chat
+   cannot ask again before the person has written; messages MC sends in the person's
+   name do not count.
 4. **[O]** When the time is over, a running command finishes (at most ten minutes)
-   and the next one is refused. **End**, **Lock out all chats** and **Stop** also
-   end the running command. A lock holds until it is lifted.
+   and the next one is refused. **End**, **Lock out all chats**, **Remove**, **Stop** in
+   the chat and deleting the chat also end the running command. A lock holds until it is
+   lifted.
 5. **[T]** A command starts in two steps. The starter on the device first says its
    process number and waits; MC stores it, checks the window again and only then
    sends the script. The starter holds the time limit itself, so it also holds while
    MC is down. Everything the command starts is held in one group of the operating
    system (on Windows a job object) and ended as a whole: on a stop, at the limit,
-   when the connection is lost, and when the script is done. Ending means proving it:
-   the starter counts that the group is empty before it says so, or a second
-   connection ends the starter and looks again. Without proof the view says "stop not
-   confirmed".
+   when the connection is closed, and when the script is done. When the network falls
+   silent, only the limit is sure. Ending means proving it: the starter counts that the
+   group is empty before it says so, or a second connection sees that the starter with
+   this process number and start time is gone. An error while looking proves nothing.
+   Without proof the view says "stop not confirmed".
    One command runs per device at a time; one whose end is unknown keeps the place
    until its end is proven or its limit is surely over.
 6. **[T]** A device is a row of the host registry with a separate access row
    (address, account, key, state). The SSH fields of the registry stay empty for it,
    so no model lifecycle code can reach a person's machine, and a host that is woken
-   over the network stays one.
+   over the network stays one. A chat names a device by the unique slug of its host. One
+   machine is one device: address and host key exist once.
 7. **[T]** The executor takes the key of the access row only. No key is an error,
    never a fallback. **The device's host key is never learned from a connection, not at
    the first one either.** The setup command, run once as administrator on the device,
@@ -63,15 +68,18 @@ way only.
 8. **[T]** The place guard gets four MC routes and no address. They take a place
    token only. Scripts travel as Base64 within the existing 8 KB limit. Files are
    read and written by the script itself; there is no SFTP.
-9. **[T]** The server masks known secret shapes before an output reaches the chat or
-   the record. A script that carries a mask is refused, so a file that was read
+9. **[T]** The server masks known secret shapes in the reason, the command and the
+   output before they reach the record, the person or the chat. A script that carries a mask is refused, so a file that was read
    masked is not written back with its secret destroyed.
 10. **[T]** MC's own record per device is the authority (time, chat, command, state,
     shortened output, 90 days). What the chat shows is a view. A command whose end
     nobody saw is `unknown` and never repeated.
 11. **[T]** Deleting a chat closes its window; restoring it opens none. After a
     restored backup every window is closed. Removing access deletes the key on the
-    device and in the vault, and says so when the device could not be reached.
+    device and in the vault; while the device cannot be reached MC goes on trying, and
+    the view says so. **[O]** The device is off the list then and its record with it;
+    setting it up again brings both back. Deleting a chat for good takes its texts from
+    the record at once. A downgrade is refused while a device has access.
 
 The first version serves Windows devices, and only chats with a place of their own. The setting is `CHAT_DEVICES`
 (off by default).
@@ -124,7 +132,7 @@ The first version serves Windows devices, and only chats with a place of their o
 
 ## Changing it later (ADR-093)
 
-Models › Infrastructure: add a device, test it, see its record, lock it, remove it.
+Settings › Devices: add a device, see its record, lock it, change its address, remove it.
 In a chat: "…" › Computer › Devices. Another operating system is an entry in the
 executor's shell registry (start, end, remove key). Limits are constants, changed by a
 measured PR.
