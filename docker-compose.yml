@@ -343,6 +343,7 @@ services:
       CHAT_CORE_MODE: ${CHAT_CORE_MODE:-off}
       PLACES_PER_CHAT: ${PLACES_PER_CHAT:-false}
       CHAT_PROJECTS: ${CHAT_PROJECTS:-false}
+      CHAT_DEVICES: ${CHAT_DEVICES:-false}
       # Memory of a chat's computer (ADR-122), in MB: 1024..65536, default 1536.
       # Mapped for backend AND mc-worker (same setting); invalid stops the boot.
       # `-`, not `:-`: an explicit empty value must reach Settings and stop it.
@@ -683,6 +684,7 @@ services:
       CHAT_CORE_MODE: ${CHAT_CORE_MODE:-off}
       PLACES_PER_CHAT: ${PLACES_PER_CHAT:-false}
       CHAT_PROJECTS: ${CHAT_PROJECTS:-false}
+      CHAT_DEVICES: ${CHAT_DEVICES:-false}
       # Memory of a chat's computer (ADR-122), in MB: 1024..65536, default 1536.
       # Mapped for backend AND mc-worker (same setting); invalid stops the boot.
       # `-`, not `:-`: an explicit empty value must reach Settings and stop it.
