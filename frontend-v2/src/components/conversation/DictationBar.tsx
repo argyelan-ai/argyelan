@@ -26,7 +26,7 @@ export function MicButton({ dict }: { dict: Dictation }) {
   const t = useTranslations("conversation.dictation");
   const blocked = dict.line === "denied";
   const grey = dict.line !== null && GREY.has(dict.line);
-  const label = t(blocked ? "micBlocked" : dict.line === "off" ? "micOff" : "mic");
+  const label = t(blocked ? "micBlocked" : dict.line === "off" || dict.line === "homeOff" ? "micOff" : "mic");
   return (
     <Button variant="ghost" size="icon" aria-label={label} title={label} aria-busy={dict.state.kind === "checking" || undefined} aria-disabled={grey || undefined} className={cn(grey && "text-ui-dim")} onClick={dict.tap}>
       {blocked ? <IconMicrophoneOff aria-hidden stroke={STROKE} /> : <IconMicrophone aria-hidden stroke={STROKE} />}
@@ -86,6 +86,8 @@ export function DictationRow({ dict }: { dict: Dictation }) {
       <div data-region="dictation" className="flex items-center gap-2 px-4 pb-1 text-sm text-ui-muted-foreground">
         <IconMicrophone aria-hidden className="size-4 shrink-0" stroke={STROKE} />
         <span className="truncate tabular-nums">{t("kept", { clock: clock(s.recording.durationMs) })}</span>
+        {/* Where writing it goes. */}
+        {s.via ? <CloudName name={s.via} /> : null}
       </div>
     );
   return null;
@@ -144,10 +146,10 @@ type Kept = Extract<Dictation["state"], { kind: "kept" }>;
 const VIA: Record<string, string> = { key_missing: "keyMissing", key_refused: "keyRefused", quota_used_up: "quota", service_unreachable: "unreachable", service_busy: "busy" };
 /** The recogniser at home is off or too slow (or the cloud, asked instead, refused): the
  *  cloud is offered for this one recording. */
-const offersCloud = (s: Kept) => s.why === "failed" && (!!s.via || (!!s.home && (s.reason === "service_off" || s.reason === "service_slow")));
+const offersCloud = (s: Kept) => (s.why === "failed" || s.why === "network") && (!!s.via || (!!s.home && (s.reason === "service_off" || s.reason === "service_slow")));
 
 function keptKey(s: Kept): string {
-  if (offersCloud(s)) return s.via ? (VIA[s.reason ?? ""] ?? "failed") : s.reason === "service_slow" ? "homeSlow" : "homeOff";
+  if (offersCloud(s) && s.why === "failed") return s.via ? (VIA[s.reason ?? ""] ?? "failed") : s.reason === "service_slow" ? "homeSlow" : "homeOff";
   if (s.why === "lost") return LOST[s.reason ?? ""] ?? "lost";
   // Interrupted while live: the words are in the field already.
   if (s.why === "interrupted" && s.piece) return "interruptedLive";

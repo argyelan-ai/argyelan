@@ -261,6 +261,8 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
   /** The recogniser of the dictation that runs (fixed at its start). */
   const usedProvider = useRef<string | null>(null);
   const usedHome = useRef(true);
+  /** Counts the chats left. */
+  const visits = useRef(0);
   /** The running recording goes to this recogniser instead, this once. */
   const usedVia = useRef<string | undefined>(undefined);
   const [recogniser, setRecogniser] = useState<string | null>(null);
@@ -312,12 +314,24 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
   // Leaving the chat, switching chats: everything stops and a recording is gone.
   // Words the person has seen in the field stay in the draft they were said for.
   useEffect(() => () => {
+    visits.current += 1;
     const said = liveText.current?.text().trim();
     const { text: draft, onLeave: keepFor } = leaving.current;
     if (said) keepFor?.(insertAt(draft, liveCaret.current, said).text);
     reset();
   }, [scope, reset]);
   useEffect(() => void (leaving.current = { text, onLeave }), [text, onLeave]);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => void (mounted.current = false);
+  }, []);
+  /** Taken now, asked after a wait: is this chat still the one on screen? A tap
+   *  made for another one must not open a microphone. */
+  const here = () => {
+    const visit = visits.current;
+    return () => mounted.current && visits.current === visit;
+  };
 
   const guarded = <T,>(mine: number, signalOwner: AbortController, work: Promise<T>) =>
     work.finally(() => aborts.current.delete(signalOwner)).then((v) => (epoch.current === mine ? v : undefined));
@@ -489,7 +503,8 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
       set({ kind: "idle" });
       return setLine("silence");
     }
-    set({ kind: "kept", recording: rec, why, ...(reason ? { reason } : {}), ...(placed ?? {}) });
+    const via = usedVia.current;
+    set({ kind: "kept", recording: rec, why, ...(reason ? { reason } : {}), ...(via ? { via } : {}), ...(placed ?? {}) });
   };
 
   /** `via`: this one recording by another recogniser than the chosen one.
@@ -559,6 +574,11 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     }
     if (epoch.current !== mine) return got.release();
     mic.current = got;
+    // In the background nobody sees that it listens.
+    if (p.hidden?.()) {
+      free();
+      return set({ kind: "idle" });
+    }
     // Live text only where the browser gives the sound as numbers; else the
     // recording is written whole by the same recogniser when it is done.
     let session: ScribeSession | null = null;
@@ -638,9 +658,10 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
   const keep = () => {
     if (stateRef.current.kind === "kept") reset();
   };
+  /** The same way again that was tried for this recording. */
   const retry = () => {
     const s = stateRef.current;
-    if (s.kind === "kept" && s.why !== "too_long") void write(s.recording, { replace: s.piece, before: s.before });
+    if (s.kind === "kept" && s.why !== "too_long") void write(s.recording, { replace: s.piece, before: s.before, via: s.via });
   };
   /** The person says so, for this one recording: the choice stays as it is. */
   const retryVia = (name: string, recording: Recording) => {
@@ -686,6 +707,7 @@ export function useDictation({ scope, text, put, onLeave, caret, platform, langu
     keep,
     retry,
     retryVia,
+    here,
     toggle,
   };
 }

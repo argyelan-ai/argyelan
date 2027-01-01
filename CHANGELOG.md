@@ -22,7 +22,9 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   cloud" takes one recording over ElevenLabs: the one that was kept, or, if the
   service was off already, the next one. Without a stored key it asks for the
   key first. The chosen recogniser does not change, and nothing goes to the
-  cloud without that tap.
+  cloud without that tap. "Try again" goes the same way as the
+  try that failed, and no microphone opens for a chat that was left or while
+  the app is in the background.
 - Fix: when the machine does not say whether it can limit swap, a message to a
   chat computer stays waiting and the start is tried again; before, the message
   was marked as lost. A failed backup is also still reported when reading the

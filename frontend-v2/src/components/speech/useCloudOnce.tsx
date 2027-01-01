@@ -41,49 +41,60 @@ const storeKey = (value: string) => api.secrets.create({ key: KEY, value, provid
 
 export function useCloudOnce(dict: Dictation, platform: Platform) {
   const t = useTranslations("speechSetup");
-  /** What the key is asked for: a kept recording, or the next one. */
-  const [waiting, setWaiting] = useState<Recording | "next" | null>(null);
+  /** What the key is asked for (a kept recording, or the next one), and in which chat. */
+  const [waiting, setWaiting] = useState<{ what: Recording | "next"; here: () => boolean } | null>(null);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  const looking = useRef(false);
+  /** The state a lookup runs for: one per tap and state. */
+  const looking = useRef<Dictation["state"] | null>(null);
+  /** One per opening of the sheet: what an earlier one started is void. */
+  const round = useRef(0);
   const kept = dict.state.kind === "kept" ? dict.state.recording : null;
-  const open = waiting !== null && (waiting === "next" ? dict.state.kind === "idle" : waiting === kept);
+  const open = waiting !== null && waiting.here() && (waiting.what === "next" ? dict.state.kind === "idle" : waiting.what === kept);
   // The answers come late: they act on the dictation as it is then.
   const now = useRef(dict);
   now.current = dict;
-  const asked = useRef(waiting);
-  asked.current = waiting;
 
   const close = () => {
-    asked.current = null;
+    round.current += 1;
     setWaiting(null);
     setValue("");
+    setSaving(false);
     setFailed(false);
   };
+  const askKey = (what: Recording | "next") => {
+    close();
+    setWaiting({ what, here: now.current.here() });
+  };
   // Nothing is waited for before this call: the sound is unlocked inside the tap.
-  const begin = () => now.current.tapVia(CLOUD, () => setWaiting("next"));
+  const begin = () => now.current.tapVia(CLOUD, () => askKey("next"));
   const ask = async (recording: Recording) => {
-    if (looking.current) return;
-    looking.current = true;
+    // The answer counts only while nothing else happened to the recording.
+    const seen = now.current.state;
+    const here = now.current.here();
+    if (looking.current === seen) return;
+    looking.current = seen;
     // Asks this server only whether a key is stored. No answer: writing it says why.
     const status: Status | null = await platform.status(new AbortController().signal, CLOUD).catch(() => null);
-    looking.current = false;
-    if (status && !status.available && status.reason === "key_missing") return setWaiting(recording);
+    if (looking.current === seen) looking.current = null;
+    if (!here() || now.current.state !== seen) return;
+    if (status && !status.available && status.reason === "key_missing") return askKey(recording);
     now.current.retryVia(CLOUD, recording);
   };
   const write = async (event: FormEvent) => {
     event.preventDefault();
-    const wanted = waiting;
-    if (!wanted || !value.trim() || saving) return;
+    if (!waiting || !value.trim() || saving) return;
+    const { what: wanted, here } = waiting;
+    const mine = round.current;
     // The microphone opens after the key is stored: Safari wants its sound unlocked now, in the tap.
     if (wanted === "next") platform.prime?.();
     setSaving(true);
     setFailed(false);
     const stored = await storeKey(value.trim()).then(() => true, () => false);
+    // Closed or left while it was stored: that was a "no" for now.
+    if (round.current !== mine || !here()) return;
     setSaving(false);
-    // Closed while it was stored: that was a "no" for now.
-    if (asked.current !== wanted) return;
     if (!stored) return setFailed(true);
     close();
     if (wanted === "next") return begin();
@@ -108,7 +119,7 @@ export function useCloudOnce(dict: Dictation, platform: Platform) {
           </p>
         ) : null}
         <div className="flex items-center gap-2">
-          <Button type="submit" variant="primary" className="min-w-0 flex-1" disabled={!value.trim() || saving}>{t(waiting === "next" ? "once.record" : "once.write")}</Button>
+          <Button type="submit" variant="primary" className="min-w-0 flex-1" disabled={!value.trim() || saving}>{t(waiting?.what === "next" ? "once.record" : "once.write")}</Button>
           <Button type="button" variant="ghost" onClick={close}>{t("once.back")}</Button>
         </div>
       </form>

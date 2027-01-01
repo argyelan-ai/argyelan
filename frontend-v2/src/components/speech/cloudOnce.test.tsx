@@ -269,7 +269,7 @@ describe("dictation at home is off before anything is said", () => {
     expect(asked).toEqual([]);
   });
 
-  it("keeps a recording the cloud refused; trying again is at home", async () => {
+  it("keeps a recording the cloud refused; trying again is the cloud again, the next one is at home", async () => {
     rig.platform = { ...offBefore, transcribe: async (_r, { provider }) => { asked.push(provider); throw off(provider === "elevenlabs" ? "quota_used_up" : "service_off"); } };
     await show();
     await press(d.mic);
@@ -277,7 +277,11 @@ describe("dictation at home is off before anything is said", () => {
     await press(d.done);
     expect(screen.getByText(d.quota.replace("{name}", "ElevenLabs"))).toBeInTheDocument();
     await press(d.retry);
-    expect(asked).toEqual(["elevenlabs", "local"]);
+    expect(asked).toEqual(["elevenlabs", "elevenlabs"]);
+    await press(d.discard);
+    calls.length = 0;
+    await press(d.mic);
+    expect(calls).toEqual(["prime", "status:local"]);
   });
 
   it("offers nothing when the chosen recogniser is the cloud", async () => {
@@ -319,5 +323,274 @@ describe("no offer of the cloud", () => {
     await record();
     expect(screen.getByRole("button", { name: d.retry })).toBeInTheDocument();
     expect(cloudButton()).toBeNull();
+  });
+});
+
+/** Every microphone that was opened and not given back. */
+let live = 0;
+const countingOpen = async () => {
+  live += 1;
+  let open = true;
+  return { ...(await base.open()), release: () => void (open && ((open = false), (live -= 1))) };
+};
+const recordingRow = () => document.querySelector('[data-region="dictation"]');
+/** The rule: no microphone runs without the recording line in sight. */
+const noUnseenMicrophone = () => expect(live > 0 && !recordingRow(), `microphones open without a line: ${live}`).toBe(false);
+const homeOffPlatform = (): Platform => ({
+  ...base,
+  status: async (signal, provider) => (provider === "elevenlabs" ? base.status(signal, provider) : { available: false, maxSeconds: 600, where: "home", provider: "local" }),
+  open: countingOpen,
+});
+const view = (chat: string) => {
+  const server = new FakeServer();
+  server.tellsState = true;
+  return <NextIntlClientProvider locale="en" messages={en} timeZone="UTC"><ConversationView chatId={chat} draft={{ transport: () => server.transport() }} /></NextIntlClientProvider>;
+};
+const showChat = async () => {
+  const r = render(view("c"));
+  await tick();
+  return r;
+};
+/** A promise that is resolved from outside. */
+const held = <T,>() => {
+  let go: (v: T) => void = () => {};
+  const promise = new Promise<T>((resolve) => (go = resolve));
+  return {
+    promise,
+    go: async (v: T) => {
+      await act(async () => go(v));
+      await tick(400);
+    },
+  };
+};
+const submitKey = (button: string) => {
+  const sheet = screen.getByRole("dialog", { name: s.once.title });
+  fireEvent.change(within(sheet).getByLabelText(s.key), { target: { value: "k-123" } });
+  fireEvent.click(within(sheet).getByRole("button", { name: button }));
+  return sheet;
+};
+type Leave = (r: ReturnType<typeof render>) => Promise<void>;
+const ways: [string, Leave][] = [
+  ["the page is left", async (r) => void r.unmount()],
+  ["another chat is opened", async (r) => (r.rerender(view("other")), void (await tick()))],
+];
+
+describe.each(ways)("no microphone runs unseen: %s", (_name, leave) => {
+  beforeEach(() => void (live = 0));
+
+  it("while the key is stored", async () => {
+    keyStored = false;
+    const save = held<void>();
+    rig.create = vi.fn(() => save.promise);
+    rig.platform = homeOffPlatform();
+    const r = await showChat();
+    await press(d.mic);
+    await press(d.viaCloud);
+    submitKey(s.once.record);
+    await leave(r);
+    keyStored = true;
+    await save.go();
+    await tick(601_000);
+    expect(live).toBe(0);
+    expect(asked).toEqual([]);
+    noUnseenMicrophone();
+  });
+
+  it("while the cloud is looked up", async () => {
+    const look = held<Status>();
+    const p = homeOffPlatform();
+    rig.platform = { ...p, status: (signal, provider) => (provider === "elevenlabs" ? look.promise : p.status(signal, provider)) };
+    const r = await showChat();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await leave(r);
+    await look.go({ available: true, maxSeconds: 600, where: "cloud" });
+    expect(live).toBe(0);
+    noUnseenMicrophone();
+  });
+
+  it("while the microphone is asked for", async () => {
+    const mic = held<void>();
+    rig.platform = { ...homeOffPlatform(), open: () => mic.promise.then(countingOpen) };
+    const r = await showChat();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await leave(r);
+    await mic.go();
+    expect(live).toBe(0);
+    noUnseenMicrophone();
+  });
+
+  it("while it records", async () => {
+    rig.platform = homeOffPlatform();
+    const r = await showChat();
+    await press(d.mic);
+    await press(d.viaCloud);
+    expect(live).toBe(1);
+    noUnseenMicrophone();
+    await leave(r);
+    await tick(601_000);
+    expect(live).toBe(0);
+    expect(asked).toEqual([]);
+  });
+
+  it("and the key sheet goes with it", async () => {
+    keyStored = false;
+    rig.platform = homeOffPlatform();
+    const r = await showChat();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await leave(r);
+    await tick(400);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("no microphone runs unseen: the app is in the background", () => {
+  beforeEach(() => void (live = 0));
+
+  it("when the key is stored by then: nothing opens to stay", async () => {
+    keyStored = false;
+    let hidden = false;
+    const save = held<void>();
+    rig.create = vi.fn(() => save.promise);
+    rig.platform = { ...homeOffPlatform(), hidden: () => hidden };
+    await show();
+    await press(d.mic);
+    await press(d.viaCloud);
+    submitKey(s.once.record);
+    hidden = true;
+    keyStored = true;
+    await save.go();
+    expect(live).toBe(0);
+  });
+
+  it("while recording for the cloud: kept, nothing sent without a tap, and writing it goes where the row says", async () => {
+    let hide = () => {};
+    rig.platform = { ...homeOffPlatform(), onHidden: (cb) => ((hide = cb), () => {}) };
+    await show();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await act(async () => hide());
+    await tick(601_000);
+    expect(live).toBe(0);
+    expect(asked).toEqual([]);
+    expect(screen.getByText(d.interrupted)).toBeInTheDocument();
+    expect(screen.getByTestId("dictation-recogniser")).toHaveTextContent("ElevenLabs");
+    await press(d.writeIt);
+    expect(asked).toEqual(["elevenlabs"]);
+  });
+});
+
+describe("late answers", () => {
+  it("a save that ends after Back sends nothing, also with the sheet open again", async () => {
+    keyStored = false;
+    const save = held<void>();
+    rig.create = vi.fn(() => save.promise);
+    await show();
+    await record();
+    await press(d.viaCloud);
+    await press(s.once.back, submitKey(s.once.write));
+    await press(d.viaCloud);
+    keyStored = true;
+    await save.go();
+    expect(screen.getByRole("dialog", { name: s.once.title })).toBeInTheDocument();
+    expect(asked).toEqual([null]);
+  });
+
+  it("a save that ends after Back opens no microphone", async () => {
+    keyStored = false;
+    live = 0;
+    const save = held<void>();
+    rig.create = vi.fn(() => save.promise);
+    rig.platform = homeOffPlatform();
+    await show();
+    await press(d.mic);
+    await press(d.viaCloud);
+    await press(s.once.back, submitKey(s.once.record));
+    keyStored = true;
+    await save.go();
+    expect(live).toBe(0);
+  });
+
+  it("a lookup that ends after Try again is not followed by the cloud; the next tap on the cloud works", async () => {
+    const looks: ReturnType<typeof held<Status>>[] = [];
+    rig.platform = { ...base, status: (signal, provider) => (provider === "elevenlabs" ? (looks.push(held<Status>()), looks.at(-1)!.promise) : base.status(signal, provider)) };
+    await show();
+    await record();
+    await press(d.viaCloud);
+    await press(d.retry);
+    await press(d.viaCloud);
+    expect(looks).toHaveLength(2);
+    await looks[0].go({ available: true, maxSeconds: 600 });
+    expect(asked).toEqual([null, null]);
+    await looks[1].go({ available: true, maxSeconds: 600 });
+    expect(asked).toEqual([null, null, "elevenlabs"]);
+  });
+
+  it("the cloud gets the very recording that was tapped", async () => {
+    let n = 0;
+    const sent: unknown[] = [];
+    rig.platform = {
+      ...base,
+      open: async () => ({ ...(await base.open()), stop: async () => new Blob(["x".repeat(++n)]) }),
+      transcribe: async (rec, o) => (sent.push(rec.blob), base.transcribe(rec, o)),
+    };
+    const look = held<Status>();
+    const status = rig.platform.status;
+    rig.platform.status = (signal, provider) => (provider === "elevenlabs" ? look.promise : status(signal, provider));
+    await show();
+    await record();
+    await press(d.viaCloud);
+    await press(d.discard);
+    await record();
+    await look.go({ available: true, maxSeconds: 600 });
+    expect(sent).toHaveLength(2);
+    expect(asked).toEqual([null, null]);
+  });
+});
+
+describe("the cloud way after a failure, and what is said", () => {
+  it("network gone while the cloud writes: recording kept, the cloud still offered", async () => {
+    rig.platform = { ...base, transcribe: async (_r, { provider }) => { asked.push(provider); throw provider === "elevenlabs" ? new Unreachable("") : off("service_off"); } };
+    await show();
+    await record();
+    await press(d.viaCloud);
+    expect(screen.getByText(d.offline)).toBeInTheDocument();
+    expect(cloudButton()).toBeInTheDocument();
+    await press(d.retry);
+    expect(asked).toEqual([null, "elevenlabs", "elevenlabs"]);
+  });
+
+  it("names the cloud while it writes", async () => {
+    const text = held<{ text: string }>();
+    rig.platform = { ...base, transcribe: (_r, { provider }) => (provider === "elevenlabs" ? text.promise : Promise.reject(off("service_off"))) };
+    await show();
+    await record();
+    await press(d.viaCloud);
+    expect(screen.getByTestId("dictation-recogniser")).toHaveTextContent("ElevenLabs");
+    await text.go({ text: "x" });
+  });
+
+  it("the grey microphone says that dictation is off", async () => {
+    rig.platform = homeOffPlatform();
+    await show();
+    await press(d.mic);
+    expect(screen.getByRole("button", { name: d.micOff })).toBeInTheDocument();
+  });
+
+  it("the typed key is gone after Back and never in the browser's storage", async () => {
+    keyStored = false;
+    await show();
+    await record();
+    await press(d.viaCloud);
+    const sheet = screen.getByRole("dialog", { name: s.once.title });
+    fireEvent.change(within(sheet).getByLabelText(s.key), { target: { value: "k-secret" } });
+    await press(s.once.back, sheet);
+    await press(d.viaCloud);
+    expect(screen.getByLabelText(s.key)).toHaveValue("");
+    await press(s.once.write, submitKey(s.once.write));
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie])).not.toContain("k-123");
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, document.cookie])).not.toContain("k-secret");
   });
 });
