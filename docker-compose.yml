@@ -1249,7 +1249,8 @@ services:
     read_only: true
     ipc: private
     pids_limit: 200
-    # Measured 2.3 GB with the large model and both voices. No `cpus:`: Docker
+    # Measured with the large model and both voices: peak 3.2 GB, file cache
+    # included. No `cpus:`: Docker
     # refuses to start a container that asks for more than the machine has; the
     # service limits its threads itself.
     mem_limit: 4g
