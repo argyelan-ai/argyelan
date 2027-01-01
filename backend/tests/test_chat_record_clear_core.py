@@ -135,3 +135,47 @@ async def test_place_chat_refuses_while_its_daemon_says_it_works(said, tmp_path,
     rig.states.states[name] = said
     r = await rig.client.post(f"{rig.url}/clear", headers=rig.auth)
     assert r.status_code == 409 and r.json()["detail"] == {"reason": "busy"}, r.text
+
+
+async def test_an_old_agents_transcript_still_counts_when_the_core_has_the_chat(auth_client, monkeypatch):
+    from app.services import chat_turn_state
+
+    async def _busy(_session, chats):
+        return {c.id: {"state": chat_turn_state.TURN_BUSY, "at": None} for c in chats}
+
+    monkeypatch.setattr(chat_turn_state, "turn_states", _busy)
+    chat_id = await _core_chat(facts=state.empty() | {"heard": _heard()})
+    r = await auth_client.post(f"{_BASE}/chats/{chat_id}/clear")
+    assert r.status_code == 409 and r.json()["detail"] == {"reason": "busy"}, r.text
+
+
+@pytest.mark.parametrize("place_state", [None, "failed"])
+async def test_a_message_that_never_arrived_does_not_hold_the_history(place_state, auth_client, monkeypatch):
+    monkeypatch.setattr(settings, "places_per_chat", True)
+    chat_id = await _core_chat(facts=_queued_journal(age=3600), place_state=place_state)
+    r = await auth_client.post(f"{_BASE}/chats/{chat_id}/clear")
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("word", ["lost", "unproven"])
+def test_a_message_given_up_holds_nothing(word):
+    from app.routers.chat_record import _core_busy
+
+    assert not _core_busy({"queue": [{"state": word, "at": _heard()}], "working": "no"})
+    assert _core_busy({"queue": [{"state": "queued", "at": _heard()}], "working": "no"})
+
+
+async def test_a_daemon_that_does_not_answer_holds_nothing(tmp_path, monkeypatch, make_agent, client):
+    from tests.test_chat_place_send import make_rig
+
+    rig = await make_rig(tmp_path, monkeypatch, make_agent, client)
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        (await s.get(ChatPlace, rig.place)).state = "on"
+        await s.commit()
+
+    async def _silent(_place):
+        return None
+
+    monkeypatch.setattr(rig.manager, "busy", _silent)
+    r = await rig.client.post(f"{rig.url}/clear", headers=rig.auth)
+    assert r.status_code == 200, r.text

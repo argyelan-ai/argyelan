@@ -43,6 +43,7 @@ from app.services import (
     reference_cleanup,
 )
 from app.services.chat_core import read as core_read
+from app.services.chat_core.journal import parse_ts
 from app.services.project_copy import ProjectChoice
 from app.services.chat_record_import import agent_snapshot
 from app.utils import utcnow
@@ -731,13 +732,21 @@ class UnclearBody(BaseModel):
 _PLACE_ASLEEP = frozenset({"new", "off", "paused", "failed", "disabled", "gone"})
 
 
+#: A message that waits while nothing works begins a turn soon. One that has
+#: waited longer than this is stuck: it must not hold the history for ever.
+_WAITS_AT_MOST = timedelta(minutes=10)
+
+
 def _core_busy(doc: dict[str, Any]) -> bool:
     """Whether the chat core's state document says the chat works or waits:
-    a running turn or helper, an open question, or a message that waits
-    (not one the agent never got: that holds nothing). A turn whose end was
-    never written is ``stale`` after ``STALE_AFTER`` and no longer works."""
-    if any(m.get("state") != "lost" for m in doc.get("queue") or []):
-        return True
+    a running turn or helper, an open question, or a message that is about to
+    begin one. A turn whose end was never written is ``stale`` after
+    ``STALE_AFTER`` and no longer works."""
+    since = utcnow() - _WAITS_AT_MOST
+    for message in doc.get("queue") or []:
+        at = parse_ts(message.get("at"))
+        if message.get("state") not in ("lost", "unproven") and at is not None and at > since:
+            return True
     place = doc.get("place")
     if place is not None and place.get("state") in _PLACE_ASLEEP:
         return False
@@ -770,13 +779,14 @@ async def clear_record_chat(
     # A turn or a message that begins in this very moment is not caught: the
     # clear only hides what is older, and it can be taken back.
     if chat.core_since is not None or chat.place_id is not None:
-        doc = await core_read.state_of(session, chat)
+        doc = await core_read.state_of(session, chat, current_user)
         if _core_busy(doc):
             raise HTTPException(status_code=409, detail={"reason": "busy"})
-    else:
-        states = await chat_turn_state.turn_states(session, [chat])
-        if (states.get(chat.id) or {}).get("state") == chat_turn_state.TURN_BUSY:
-            raise HTTPException(status_code=409, detail={"reason": "busy"})
+    # An old agent's own transcript is asked as well, also when the chat core
+    # has taken the chat over: somebody may work in its terminal.
+    states = await chat_turn_state.turn_states(session, [chat])
+    if (states.get(chat.id) or {}).get("state") == chat_turn_state.TURN_BUSY:
+        raise HTTPException(status_code=409, detail={"reason": "busy"})
     try:
         previous = await chat_record.clear_chat(session, chat)
     except chat_record.ChatRecordError as exc:
