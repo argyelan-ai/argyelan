@@ -49,6 +49,8 @@ if [[ "${1:-}" == "compose" ]]; then
                     exit 0
                     ;;
                 psql)
+                    # Like the real one: read the whole dump, or gzip dies of a closed pipe.
+                    cat > /dev/null
                     printf '\n'
                     exit 0
                     ;;

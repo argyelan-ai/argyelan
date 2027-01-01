@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 
 import pytest
+from sqlalchemy import text
 
 from app.services import chat_messages
 from app.services.place_locks import PgLocks
@@ -50,9 +51,18 @@ async def test_two_chats_naming_one_draft_at_once_one_gets_it(rig, monkeypatch):
     assert [r is not None for r in arrived] == [True, False], "the second found it taken"
 
 
+async def _somebody_waits_for_a_row() -> bool:
+    async with test_engine.connect() as conn:
+        return bool((await conn.execute(text(
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND wait_event_type = 'Lock'"))).scalar())
+
+
 async def _deleted_while(rig, place_id, meanwhile):
     """The place is deleted; right after it has read the place's files, ``meanwhile``
-    runs and gets half a second (a lock it waits for is held that long)."""
+    runs until Postgres shows it waiting for the row the delete holds. No clock
+    decides that: a request that is merely slow to arrive would read the chat
+    after the delete, and rightly be answered as one without a place."""
     from app.services import reference_cleanup
 
     read, results = reference_cleanup.delete_references_for, []
@@ -60,9 +70,10 @@ async def _deleted_while(rig, place_id, meanwhile):
     async def then_meanwhile(s, **owner):
         gone = await read(s, **owner)
         task = asyncio.create_task(meanwhile())
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(asyncio.shield(task), 0.5)
-        results.append(task)
+        async with asyncio.timeout(30):  # a bound for a hang, not a wait
+            while not task.done() and not await _somebody_waits_for_a_row():
+                await asyncio.sleep(0.02)
+        results.append((task, task.done()))
         return gone
 
     reference_cleanup.delete_references_for = then_meanwhile
@@ -70,7 +81,10 @@ async def _deleted_while(rig, place_id, meanwhile):
         assert (await rig.manager.delete(place_id)).status == "done"
     finally:
         reference_cleanup.delete_references_for = read
-    return await results[0]
+    task, answered_early = results[0]
+    answer = await asyncio.wait_for(task, 30)
+    assert not answered_early, f"did not wait for the delete: {answer.status_code} {answer.text}"
+    return answer
 
 
 async def _nobodys() -> list:
