@@ -37,6 +37,7 @@ from starlette.formparsers import MultiPartParser
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("mc.speech")
+logging.getLogger("faster_whisper").setLevel(logging.WARNING)
 
 MODEL_DIR = Path(os.environ.get("SPEECH_MODEL_DIR", "/models"))
 PORT = int(os.environ.get("SPEECH_PORT", "8585"))
