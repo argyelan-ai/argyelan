@@ -95,8 +95,9 @@ WOFF2_MAGIC = b"wOF2"
 FALLBACK_CSS = "/* fetch_fonts.py: no brand fonts fetched — system-font fallback */\n"
 
 # One `src:` declaration up to its terminating ";" — a url(…) counts as one
-# atomic unit, so the ";" inside "data:font/woff2;base64," never ends it.
-_SRC_DECL_RE = re.compile(r"(src\s*:)((?:url\([^)]*\)|[^;])*)(;)")
+# atomic unit, so the ";" inside "data:font/woff2;base64," never ends it. The
+# last declaration of a block may go without its ";".
+_SRC_DECL_RE = re.compile(r"(src\s*:)((?:url\([^)]*\)|[^;}])*)(;|(?=\}))")
 # Split the source list at the commas BETWEEN sources (a source starts with
 # url( or local( ) — never inside a url().
 _SRC_SPLIT_RE = re.compile(r",\s*(?=(?:url|local)\s*\()")
@@ -171,6 +172,10 @@ def _fetch(url: str) -> bytes:
                 if total > MAX_DOWNLOAD_BYTES:
                     raise FontFetchError(f"download larger than {MAX_DOWNLOAD_BYTES} bytes")
                 chunks.append(chunk)
+            # A connection that breaks off raises nothing in read1().
+            expected = resp.headers.get("Content-Length") if getattr(resp, "headers", None) else None
+            if expected and expected.isdigit() and total != int(expected):
+                raise FontFetchError(f"download incomplete ({total} of {expected} bytes)")
             return b"".join(chunks)
     except FontFetchError:
         raise
@@ -182,7 +187,7 @@ def _fetch(url: str) -> bytes:
         raise FontFetchError(_one_line(exc.reason)) from exc
     except (TimeoutError, socket.timeout) as exc:
         raise FontFetchError(f"download timed out after {FETCH_TIMEOUT_S:g}s") from exc
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, http.client.HTTPException, ValueError) as exc:  # ValueError: no usable address
         raise FontFetchError(_one_line(exc)) from exc
 
 
@@ -256,6 +261,8 @@ def check_embedded(
 ) -> None:
     """The gate the build relies on: no remote url() left, and every
     requested family has at least one @font-face. Raises FontEmbedError."""
+    if re.search(r"@import\b", css_text):
+        raise FontEmbedError("the CSS imports another file")
     remote = _REMOTE_URL_RE.findall(css_text)
     if remote:
         raise FontEmbedError(f"{len(remote)} remote font reference(s) left in the CSS")
@@ -306,7 +313,12 @@ def _family_css(
     def retrying(source_url: str) -> bytes:
         return _fetch_with_retry(fetch, source_url, sleep)
 
-    return embed_fonts_css(css, retrying)
+    # Checked per family: one odd answer costs this font, not the build.
+    embedded = embed_fonts_css(css, retrying)
+    check_embedded(embedded, required_families=(family,))
+    if "url(data:font/woff2" not in embedded:
+        raise FontFetchError("no font file in the response")
+    return embedded
 
 
 def build_css(
@@ -322,7 +334,7 @@ def build_css(
     for family, url in FONT_SOURCES:
         try:
             parts.append(_family_css(family, url, fetch, sleep))
-        except (FontFetchError, FontEmbedError) as exc:
+        except (FontFetchError, FontEmbedError, ValueError) as exc:
             if missing is None:
                 if isinstance(exc, FontFetchError):
                     raise FontEmbedError(_format_face_error(family, exc)) from exc

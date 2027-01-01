@@ -286,13 +286,17 @@ def test_main_writes_embedded_css_and_exits_zero(tmp_path):
     assert out.exists()
 
 
-def test_main_fails_the_build_when_a_remote_reference_would_remain(tmp_path, monkeypatch):
-    """Belt and braces: even if the inliner missed a URL shape, main() must
-    refuse to write a file with a CDN reference (exit 1 = docker build fails)."""
-    monkeypatch.setattr(fetch_fonts, "embed_fonts_css", lambda css, fetch: css)
+def test_main_never_writes_a_remote_reference(tmp_path, monkeypatch, capsys):
     out = tmp_path / "embedded-fonts.css"
-    rc = fetch_fonts.main(fetch=_fake_fetch(), out_path=out, env={}, sleep=lambda s: None)
-    assert rc == 1
+    # Inlining does nothing: each family is refused, system fonts stay.
+    monkeypatch.setattr(fetch_fonts, "embed_fonts_css", lambda css, fetch: css)
+    assert fetch_fonts.main(fetch=_separate_fetch(), out_path=out, env={}, sleep=lambda s: None) == 0
+    assert out.read_text(encoding="utf-8") == fetch_fonts.FALLBACK_CSS
+    assert len(capsys.readouterr().err.splitlines()) == 3
+    # The last gate over the whole file still stops the build.
+    out.unlink()
+    monkeypatch.setattr(fetch_fonts, "build_css", lambda *_a, **_k: FONTSHARE_CSS)
+    assert fetch_fonts.main(fetch=_separate_fetch(), out_path=out, env={}, sleep=lambda s: None) == 1
     assert not out.exists()
 
 
@@ -331,6 +335,55 @@ def test_main_not_found_warns_and_keeps_the_other_fonts(tmp_path, capsys):
     assert len(err.splitlines()) == 1
     assert "General Sans" in err and "404" in err
     assert "looks different" in err
+
+
+@pytest.mark.parametrize("css", [
+    "@import url('//cdn.example/x.css');@font-face{font-family:'General Sans';src:url(//c.example/a.woff2);}",
+    "@font-face{font-family:'General Sans';src:url(wf/x.woff2);}",
+    "@font-face{font-family:'General Sans'}",
+], ids=["import", "no-host", "no-src"])
+def test_main_an_odd_answer_costs_only_that_font(css, tmp_path, capsys):
+    good = _separate_fetch()
+
+    def fetch(url: str) -> bytes:
+        if "general-sans" in url:
+            return css.encode()
+        if url.startswith("wf/"):
+            raise ValueError(f"unknown url type: {url!r}")  # what urllib says
+        return good(url) if "c.example" not in url else b"wOF2" + b"x" * 20
+
+    out = tmp_path / "embedded-fonts.css"
+    assert fetch_fonts.main(fetch=fetch, out_path=out, env={}, sleep=lambda s: None) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "General Sans" not in text and "Clash Display" in text and "JetBrains Mono" in text
+    assert "@import" not in text and _remote_url_count(text) == 0
+    err = capsys.readouterr().err
+    assert len(err.splitlines()) == 1 and "General Sans missing" in err
+
+
+def test_a_last_src_without_its_semicolon_is_inlined_too():
+    css = "@font-face{font-family:'General Sans';src:url(//c.example/a.woff2) format('woff2')}"
+    out = fetch_fonts.embed_fonts_css(css, lambda url: b"wOF2" + b"x" * 20)
+    assert _remote_url_count(out) == 0 and "data:font/woff2" in out and out.endswith("}")
+
+
+def test_half_a_font_is_rejected(monkeypatch):
+    class Half:
+        status, headers = 200, {"Content-Length": "50000"}
+        left = [b"wOF2" + b"x" * 96]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read1(self, _n):
+            return self.left.pop() if self.left else b""
+
+    monkeypatch.setattr(fetch_fonts.urllib.request, "urlopen", lambda *_a, **_k: Half())
+    with pytest.raises(fetch_fonts.FontFetchError, match="incomplete"):
+        fetch_fonts._fetch("https://c.example/a.woff2")
 
 
 def test_main_timeout_warns_and_keeps_the_other_fonts(tmp_path, capsys):
