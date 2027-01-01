@@ -122,7 +122,19 @@ launchctl list | grep 'com.mc\.'
 - **Trigger:** `WatchPaths` on `~/.mc/wake-requests` + every 30 s.
 - **Purpose:** The backend in Docker cannot send a magic packet. It drops
   `<slug>.request.json`, the watcher calls the wake script and clears the
-  request away (`<slug>.done.json` + `<slug>.status.json`).
+  request away (`<slug>.done.json` + `<slug>.status.json`). On Linux the same
+  request folder is served by the `wake-helper` compose service (profile set
+  by the installer/update on Linux only, skipped on WSL2), which sends the
+  packet itself with host networking; macOS keeps this launchd watcher. Both
+  use the shared `backend/app/services/wol.py` for the request format and
+  packet bytes. The Linux helper sends to limited broadcast, the request's
+  broadcast and every real LAN interface broadcast computed from its address
+  and netmask (skipping loopback, Docker bridges/veth, Tailscale/TUN/WireGuard
+  and other point-to-point links), sends
+  each target independently, beats at most every 30 s, polls every second,
+  caps request reads at 4 KiB, skips folders/symlinks/odd names, and on WSL2
+  or Docker Desktop for Linux stays silent (no heartbeat) because host
+  networking is not the LAN.
 - **Sign of life:** Every run updates `~/.mc/wake-requests/watcher.alive`.
   If the file is older than ~90 s or missing, the backend answers a
   "wake" with 503 "Weck-Helfer läuft nicht" (wake helper is not running) instead of "Wird geweckt…" (being woken…). <!-- lang-de-ok -->

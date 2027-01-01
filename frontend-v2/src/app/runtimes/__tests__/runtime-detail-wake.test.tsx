@@ -2,7 +2,7 @@
  * Round-7 re-check (L5, r1 N1): the second wake path — "Wake" in the runtime
  * detail panel (POST /runtimes/{id}/wake) — says what the box card says.
  *
- * - 503 (the wake helper on the Mac sends no heartbeat): the helper sentence,
+ * - 503 (the wake helper sends no heartbeat): the helper sentence,
  *   not a bare "Wake failed.";
  * - a sent wake: the translated "needs 1–2 min" line, not the backend's raw
  *   German message in an English UI;
@@ -50,14 +50,14 @@ describe("RuntimeDetailPanel — Wake", () => {
     vi.spyOn(api.runtimes.db, "agents").mockResolvedValue({ runtime_slug: "wake-rt", count: 0, agents: [] });
   });
 
-  it("503: says the wake helper on the Mac is not running", async () => {
+  it("503: says the wake helper is not running", async () => {
     vi.spyOn(api.runtimes, "wake").mockRejectedValue(
       // The real body: the 503 detail carries the message and the reason.
-      new Error('API 503: {"detail":{"message":"Weck-Helfer auf dem Mac läuft nicht (kein Lebenszeichen). Wake RT wurde nicht geweckt.","reason":"no_heartbeat"}}'), // lang-de-ok: German backend message as data
+      new Error('API 503: {"detail":{"message":"Weck-Helfer läuft nicht (kein Lebenszeichen). Wake RT wurde nicht geweckt.","reason":"no_heartbeat"}}'), // lang-de-ok: German backend message as data
     );
     renderWithQuery(<RuntimeDetailPanel open runtime={sleepingRuntime} onClose={() => {}} />);
     screen.getByTitle("Wake").click();
-    const line = await screen.findByText("Not woken: the wake helper on the Mac is not running.");
+    const line = await screen.findByText("Not woken: the wake helper is not running.");
     expect(screen.queryByText("Wake failed.")).not.toBeInTheDocument();
     // An error, like the box card's line — not the neutral note.
     expect(line).toHaveAttribute("role", "alert");

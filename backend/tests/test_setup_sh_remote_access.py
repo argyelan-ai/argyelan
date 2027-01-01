@@ -64,6 +64,64 @@ def _run_setup_sh(workdir: Path, **extra_env: str) -> subprocess.CompletedProces
     )
 
 
+def _env_last_value(env_file: Path, key: str) -> str:
+    """Last KEY= line — compose's .env rule when a key appears twice."""
+    value = ""
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"{key}="):
+            value = line.split("=", 1)[1]
+    return value
+
+
+def _fake_uname(tmp_path: Path, system: str, release: str = "6.1.0-generic") -> str:
+    bin_dir = tmp_path / f"bin-{system}-{release}"
+    bin_dir.mkdir(exist_ok=True)
+    uname = bin_dir / "uname"
+    uname.write_text(
+        "#!/usr/bin/env bash\n"
+        f'if [ "$1" = "-s" ]; then echo {system}; '
+        f'elif [ "$1" = "-r" ]; then echo {release}; '
+        'else /usr/bin/uname "$@"; fi\n',
+        encoding="utf-8",
+    )
+    uname.chmod(0o755)
+    return str(bin_dir)
+
+
+def test_setup_enables_the_linux_wake_helper_profile(tmp_path: Path):
+    bin_dir = _fake_uname(tmp_path, "Linux")
+    env_file = tmp_path / ".env"
+    env_file.write_text("DB_PASSWORD=keep\nCOMPOSE_PROFILES=voice,browser\n", encoding="utf-8")
+    proc = _run_setup_sh(
+        tmp_path, MC_SETUP_VIA_INSTALLER="1", PATH=f"{bin_dir}:{os.environ['PATH']}"
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert _env_last_value(env_file, "COMPOSE_PROFILES") == "voice,browser,wake-helper"
+    assert (tmp_path / ".mc" / "wake-requests").is_dir()
+
+
+def test_setup_leaves_macos_without_the_compose_wake_helper(tmp_path: Path):
+    bin_dir = _fake_uname(tmp_path, "Darwin", "23.6.0")
+    env_file = tmp_path / ".env"
+    env_file.write_text("DB_PASSWORD=keep\nCOMPOSE_PROFILES=voice\n", encoding="utf-8")
+    proc = _run_setup_sh(
+        tmp_path, MC_SETUP_VIA_INSTALLER="1", PATH=f"{bin_dir}:{os.environ['PATH']}"
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert _env_last_value(env_file, "COMPOSE_PROFILES") == "voice"
+
+
+def test_setup_skips_the_wake_helper_on_wsl2(tmp_path: Path):
+    bin_dir = _fake_uname(tmp_path, "Linux", "5.15.153.1-microsoft-standard-WSL2")
+    env_file = tmp_path / ".env"
+    env_file.write_text("DB_PASSWORD=keep\nCOMPOSE_PROFILES=voice\n", encoding="utf-8")
+    proc = _run_setup_sh(
+        tmp_path, MC_SETUP_VIA_INSTALLER="1", PATH=f"{bin_dir}:{os.environ['PATH']}"
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    assert _env_last_value(env_file, "COMPOSE_PROFILES") == "voice"
+
+
 def test_unattended_setup_stays_local_only(tmp_path: Path):
     proc = _run_setup_sh(tmp_path)
     assert proc.returncode == 0, proc.stderr or proc.stdout

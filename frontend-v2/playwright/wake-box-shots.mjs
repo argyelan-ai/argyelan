@@ -7,7 +7,7 @@
  *   1. the sleeping box: "asleep" + "Wake", no "Start model"
  *   2. right after "Wake": "Waking…" + how long it takes
  *   3. its cockpit: "asleep" instead of telemetry, "Wake" instead of Restart
- *   4. Wake while the Mac's wake helper is not running (503): "not woken",
+ *   4. Wake while the wake helper is not running (503): "not woken",
  *      no "Waking…" (PR #976 review, MUST 1)
  *   5. the runtime detail's Wake with the helper down: the same sentence,
  *      not a bare "Wake failed." (round-7 L5, r1 N1)
@@ -149,7 +149,7 @@ for (const vp of VIEWPORTS) {
     await page.screenshot({ path: file });
     shots += 1;
     console.log(`${label}: 3-cockpit -> ${file}`);
-    // 4. fresh mount, the wake helper on the Mac is not running.
+    // 4. fresh mount, the wake helper is not running.
     await page.evaluate((locale) => {
       window.__wakeHelperDown = true;
       window.__mountWakeBox({ locale, helperDown: true });
@@ -167,7 +167,7 @@ for (const vp of VIEWPORTS) {
 
     // 5./6. the second wake path: the runtime detail panel.
     for (const [n, down, want] of [
-      ["5-detail-helper-down", true, locale === "de" ? "Weck-Helfer auf dem Mac läuft nicht" : "wake helper on the Mac is not running"], // lang-de-ok
+      ["5-detail-helper-down", true, locale === "de" ? "Weck-Helfer läuft nicht" : "wake helper is not running"], // lang-de-ok
       ["6-detail-sent", false, locale === "de" ? "Die Box braucht 1–2 Min." : "The box needs 1–2 min."],
     ]) {
       await page.evaluate(([locale, down]) => {

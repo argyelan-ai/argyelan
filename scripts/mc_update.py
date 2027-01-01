@@ -1615,10 +1615,18 @@ class Engine:
         if not self.env_path.exists() and copy and Path(copy).is_file():
             write_in_place(self.env_path, Path(copy).read_bytes())
 
+    def _up_services(self) -> List[str]:
+        """Core services plus the Linux wake helper when its profile is on."""
+        services = list(MC_SERVICES)
+        profiles = env_file_get(self.env_path, "COMPOSE_PROFILES")
+        if "wake-helper" in {p.strip() for p in profiles.split(",") if p.strip()}:
+            services.append("wake-helper")
+        return services
+
     def phase_up(self) -> None:
         j = self.journal
         assert j is not None
-        j.begin("up", " ".join(MC_SERVICES))
+        j.begin("up", " ".join(self._up_services()))
         _fault("up.intent")
         self.drain_refresh()
         self.compose_up()
@@ -1634,7 +1642,8 @@ class Engine:
         is healthy, so `up` and the four checks share one limit (ADR-094
         decision 4), counted from here."""
         self._clock = time.monotonic()
-        self.compose("up", "-d", "--pull", "never", *MC_SERVICES, timeout=max(self.verify_timeout, 1.0))
+        self.compose("up", "-d", "--pull", "never", *self._up_services(),
+                     timeout=max(self.verify_timeout, 1.0))
 
     def phase_verify(self) -> None:
         j = self.journal

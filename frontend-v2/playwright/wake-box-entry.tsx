@@ -83,14 +83,14 @@ a.hosts.recipes = async () => [
   recipe({ slug: "solo", display_name: "Solo model", capacity: { ok: true, warnings: [] } as never }),
   recipe({ slug: "duo", display_name: "Two-box model", topology: { nodes: 2 }, fit: "duo", capacity: { ok: true, warnings: [] } as never }),
 ];
-// `helperDown`: what the backend answers when the Mac's wake helper sends no
+// `helperDown`: what the backend answers when the wake helper sends no
 // heartbeat (503) — PR #976 review MUST 1, round-7 L5. Both wake paths.
 const fakeWake = () =>
   new Promise((resolve, reject) =>
     setTimeout(
       () =>
         window.__wakeHelperDown
-          ? reject(new Error('API 503: {"detail":{"message":"Weck-Helfer auf dem Mac läuft nicht (kein Lebenszeichen). Workstation wurde nicht geweckt.","reason":"no_heartbeat"}}')) // lang-de-ok: German backend message mock
+          ? reject(new Error('API 503: {"detail":{"message":"Weck-Helfer läuft nicht (kein Lebenszeichen). Workstation wurde nicht geweckt.","reason":"no_heartbeat"}}')) // lang-de-ok: German backend message mock
           : resolve({ ok: true, message: "Wake-on-LAN ausgelöst für Workstation. Box braucht ~1-2 Min bis erreichbar." }), // lang-de-ok: German backend message mock
       400,
     ),

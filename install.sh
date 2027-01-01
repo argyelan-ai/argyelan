@@ -1195,6 +1195,12 @@ ask "Enable voice stack (LiveKit — needs API keys later)? y/N" "n"
 case "$REPLY" in y|Y|yes) PROFILES="voice" ;; esac
 ask "Enable browser sidecars (Playwright visual-verify)? y/N" "n"
 case "$REPLY" in y|Y|yes) PROFILES="${PROFILES:+$PROFILES,}browser" ;; esac
+# Linux sends the magic packet from the wake-helper sidecar (host network).
+# macOS keeps its launchd helper (Docker Desktop host networking is not the
+# LAN); WSL2 is skipped too, its virtualized network is not the LAN.
+if mc_wake_helper_supported "$OS" "$(uname -r)"; then
+  PROFILES="${PROFILES:+$PROFILES,}wake-helper"
+fi
 mc_env_set COMPOSE_PROFILES "$PROFILES"
 
 # Remote access: decided now, applied only AFTER the first admin exists (the

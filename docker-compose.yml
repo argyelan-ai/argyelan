@@ -88,6 +88,35 @@ services:
     networks:
       - docker-control
 
+  # Linux Wake-on-LAN helper: the backend cannot send an L2 broadcast from its
+  # bridge network. Only started on Linux via the `wake-helper` profile (the
+  # installer/update sets it; Docker Desktop on macOS host networking is not
+  # the LAN, so the Mac keeps its launchd helper). It shares only the wake
+  # folder and has no secrets, no socket and no capabilities.
+  wake-helper:
+    image: ghcr.io/argyelan-ai/mc-backend:${MC_IMAGE_TAG:-latest}
+    profiles: ["wake-helper"]
+    container_name: mc-wake-helper
+    entrypoint: ["python", "-m", "app.services.wake_helper"]
+    command: []
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 5s
+    logging: *default-logging
+    network_mode: host
+    user: "${PUID:-1000}:${PGID:-1000}"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ipc: private
+    pids_limit: 32
+    mem_limit: 64m
+    cpus: 0.25
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ${HOME}/.mc/wake-requests:/wake-requests
+
   backend:
     # Official image (GHCR) — `docker compose pull` fetches it; if it is missing
     # locally AND cannot be pulled, the build: fallback kicks in (pull_policy
