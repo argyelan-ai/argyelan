@@ -561,6 +561,30 @@ async def test_omp_bad_github_answer_rate_limit_403_takes_bridge_path(
     assert "RAW_RATE_403_MARKER" not in caplog.text
 
 
+@pytest.mark.parametrize("digest", ["sha256:dead", "sha256:<b>x</b>", "sha256:" + "g" * 64, "md5:" + "a" * 64])
+async def test_omp_a_digest_that_is_no_sha256_takes_bridge_path(digest, async_session, fake_redis):
+    manifest, called = await _run_omp_with_bad_github_answer(
+        async_session, fake_redis,
+        httpx.Response(200, json={"tag_name": "v3.1.0", "assets": [
+            {"name": "omp-linux-arm64", "digest": digest}, {"name": "omp-linux-x64", "digest": digest},
+        ]}),
+    )
+    assert "/agent-images/omp-sha256" in called
+    assert manifest.data["omp"] == {"version": "3.1.0", "sha256": "arm", "sha256_amd64": "x64"}
+
+
+async def test_omp_refused_by_github_without_a_limit_hint_hides_the_raw_answer(
+    async_session, fake_redis, caplog,
+):
+    caplog.set_level(logging.WARNING)
+    await _run_omp_with_bad_github_answer(
+        async_session, fake_redis, httpx.Response(403, text="RAW_403_MARKER"), bridge_ok=False,
+    )
+    prog = await _read_progress(fake_redis)
+    assert "HTTP 403" in prog["error"]
+    assert "RAW_403_MARKER" not in prog["error"] + caplog.text
+
+
 async def test_omp_bad_github_answer_bridge_failure_reports_problem_without_raw(
     async_session, fake_redis,
 ):
@@ -711,7 +735,7 @@ async def test_build_timeout_fails_and_rolls_back(async_session, fake_redis):
 
     prog = await _read_progress(fake_redis)
     assert prog["phase"] == "failed"
-    assert "Timeout" in prog["error"]
+    assert "timed out" in prog["error"]
     assert manifest.data["claude"]["version"] == "2.0.0"
 
 

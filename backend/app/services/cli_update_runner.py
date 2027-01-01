@@ -418,7 +418,7 @@ async def _run_update(
                 raise UpdateError("A host CLI update is already running (bridge says 409).")
             if resp.status_code != 200:
                 raise UpdateError(
-                    f"Bridge lehnte das Host-Update ab: {_error_detail(resp)}"
+                    f"The bridge refused the host update: {_error_detail(resp)}"
                 )
             await _poll_host_update(redis, tool, from_version, to_version, token=token)
             rollback_enabled = False  # brew has already swapped the binary
@@ -451,7 +451,7 @@ async def _run_update(
         if resp.status_code == 409:
             raise UpdateError("An image build is already running (bridge says 409).")
         if resp.status_code != 200:
-            raise UpdateError(f"Bridge lehnte den Build ab: {_error_detail(resp)}")
+            raise UpdateError(f"The bridge refused the build: {_error_detail(resp)}")
 
         await _poll_build(redis, tool, from_version, to_version, token=token)
 
@@ -548,7 +548,7 @@ async def _poll_build(
             rc = data.get("returncode")
             raise UpdateError(f"Image build failed (returncode={rc}).")
         if now >= deadline:
-            raise UpdateError(f"Image-Build Timeout nach {BUILD_TIMEOUT}s.")
+            raise UpdateError(f"Image build timed out after {BUILD_TIMEOUT}s.")
         await asyncio.sleep(POLL_INTERVAL)
 
 
@@ -584,7 +584,7 @@ async def _poll_host_update(
             rc = data.get("returncode")
             raise UpdateError(f"Host CLI update failed (returncode={rc}).")
         if now >= deadline:
-            raise UpdateError(f"Host-CLI-Update Timeout nach {BUILD_TIMEOUT}s.")
+            raise UpdateError(f"Host CLI update timed out after {BUILD_TIMEOUT}s.")
         await asyncio.sleep(POLL_INTERVAL)
 
 

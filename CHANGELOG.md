@@ -92,8 +92,9 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 - Fix: updating the omp CLI no longer stops when GitHub answers with something
   that cannot be used (not JSON, another shape, an empty list, a rate limit
   page). It now takes the download through the host bridge, as it already did
-  when GitHub could not be reached, and says what was wrong. All messages of the
-  update are English.
+  when GitHub could not be reached, and says what was wrong. A download that
+  broke off or is no program gives no checksum any more, and only a whole
+  SHA-256 of GitHub is accepted. All messages of the update are English.
 - Handbook: how to run behind an HTTPS door such as `tailscale serve`, so the
   sign-in cookie is `Secure` and the microphone works.
 - New sign-in page: the name, two fields, one button. A refused sign-in now

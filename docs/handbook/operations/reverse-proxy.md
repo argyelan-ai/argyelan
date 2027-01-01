@@ -129,31 +129,42 @@ certificates.
 ## HTTPS from an HTTPS door in front (`tailscale serve`)
 
 `tailscale serve` terminates TLS and speaks plain HTTP to Caddy. Caddy replaces
-an incoming `X-Forwarded-Proto` with `http` unless the door's address is listed
-in the `trusted_proxies` option of the backend `reverse_proxy` block. Without
-it the backend sees `http`, sets `mc_sse_token` without `Secure`, and derives
-`ws://` instead of `wss://`.
+an incoming `X-Forwarded-Proto` with `http` unless it trusts the sender's
+address. Without that the backend sees `http`, sets `mc_sse_token` without
+`Secure`, and derives `ws://` instead of `wss://`.
 
 1. Keep `MC_BIND_ADDRESS=127.0.0.1` when `tailscale serve` runs on the same
    host (it reaches `127.0.0.1:80`), and set
    `PUBLIC_HOST=your-machine.tailnet-name.ts.net` for CORS and links.
-2. Use a local Caddyfile override (copy `Caddyfile` to `caddy/Caddyfile.local`
-   and mount it as in the TLS section) and add the door's address or small
-   CIDR to the `/api/*` block:
+2. Find the address the door has for Caddy. For a program on the host it is the
+   gateway of Caddy's Docker network:
+   ```bash
+   docker inspect "$(docker compose ps -q caddy)" \
+     --format '{{range .NetworkSettings.Networks}}{{println .Gateway}}{{end}}'
+   ```
+   The address can change when the network is created again (`docker compose
+   down`, then `up`): look again if the cookie loses `Secure`.
+3. Copy `Caddyfile` to `caddy/Caddyfile.local`, mount it as in the TLS section,
+   and trust that one address in the **existing** global block at the top of
+   the file (the one with `log default`; a second global block is an error):
    ```caddyfile
-   handle /api/* {
-       reverse_proxy backend:8000 {
-           trusted_proxies 192.0.2.10
+   {
+       servers {
+           trusted_proxies static 192.0.2.10/32
+       }
+       log default {
+           # … as it is
        }
    }
    ```
-   For `tailscale serve` on the host, that address is the Docker bridge
-   gateway on MC's Compose network. Do not use `*` or a whole LAN range:
-   anything trusted here may set `X-Forwarded-For`, `X-Forwarded-Host` and
-   `X-Forwarded-Proto`.
-3. `docker compose up -d caddy backend`, then run `tailscale serve --bg 80`
+   Only this address, never a whole LAN range: who is trusted here may set
+   `X-Forwarded-For`, and the limit on failed sign-ins counts by that address.
+   **Do not combine the gateway address with `MC_BIND_ADDRESS=0.0.0.0`:**
+   other devices can then arrive under the same address and be trusted too.
+4. `docker compose up -d caddy backend`, and after a later change of the
+   Caddyfile `docker compose restart caddy`. Then run `tailscale serve --bg 80`
    (`sudo` on Linux).
-4. After signing in through the HTTPS address, check in the browser devtools
+5. After signing in through the HTTPS address, check in the browser devtools
    that the `mc_sse_token` cookie has `Secure` (next to `HttpOnly` and
    `SameSite=Lax`), and that `/api/v1/voice/token` returns a `wss://` URL.
    If they stay `http`/`ws`, Caddy did not trust the door's address/header.
@@ -204,10 +215,11 @@ proxy_set_header Host $host;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
-Caddy only keeps `X-Forwarded-Proto` from nginx when the address nginx reaches
-Caddy from is in `trusted_proxies` on the `/api/*` reverse_proxy block (its
-container address, or the Docker bridge gateway for a host process). Set that
-address or small CIDR, not `*` — see the HTTPS door section above.
+Caddy only keeps `X-Forwarded-Proto` from nginx when it trusts the address nginx
+comes from (`trusted_proxies`, see the HTTPS door section above): nginx's own
+address when it runs on another machine or in a container. When nginx runs on
+the same host, keep `MC_BIND_ADDRESS=127.0.0.1` and trust the Docker gateway;
+with `0.0.0.0` that gateway may stand for other devices as well.
 
 Since both SSE and WebSocket endpoints live under `/api/`, one `location /`
 block with buffering off and upgrade headers set covers everything.

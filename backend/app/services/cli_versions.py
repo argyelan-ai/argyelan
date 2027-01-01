@@ -20,6 +20,7 @@ Five tools today:
 
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -40,6 +41,7 @@ _OMP_ASSET_NAME = "omp-linux-arm64"
 _OMP_ASSET_NAME_AMD64 = "omp-linux-x64"
 _KIMI_ASSET_PLATFORM = "linux-arm64"
 _DOCKER_TIMEOUT = 10
+_SHA256_DIGEST = re.compile(r"sha256:([0-9a-f]{64})")
 
 
 class GitHubAnswerError(ValueError):
@@ -272,10 +274,11 @@ async def fetch_latest(tool: str) -> dict:
                 raise GitHubAnswerError(
                     "GitHub answer had an unexpected shape (asset digest)"
                 )
-            if not digest or not digest.startswith("sha256:"):
-                value = None
-            else:
-                value = digest.removeprefix("sha256:")
+            # Anything but a whole SHA-256 counts as missing: the build checks
+            # only the sum of its own platform, a wrong one for the other
+            # platform would stay in the manifest unseen.
+            found = _SHA256_DIGEST.fullmatch(digest or "")
+            value = found.group(1) if found else None
             if name == _OMP_ASSET_NAME:
                 sha256 = value
             elif name == _OMP_ASSET_NAME_AMD64:
