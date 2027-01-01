@@ -878,12 +878,12 @@ services:
     build:
       context: ./docker/mc-playwright
       args:
-        # The image build embeds the bench-video brand fonts and FAILS when
-        # Fontshare/Google Fonts cannot be reached or a required family is
-        # missing (a silently missing font was the old failure mode).
-        # Offline/firewalled install: set BENCH_FONTS_OPTIONAL=1 in .env — the
-        # visual verifier still builds, bench videos then use system fonts.
-        BENCH_FONTS_OPTIONAL: ${BENCH_FONTS_OPTIONAL:-0}
+        # The image build embeds the bench-video brand fonts. A font that
+        # cannot be fetched does not stop a normal install: it warns which
+        # font is missing and what looks different, and embeds the rest.
+        # Only the release build of official branded bench videos sets
+        # BENCH_FONTS_STRICT=1 (missing brand fonts then fail the build).
+        BENCH_FONTS_STRICT: ${BENCH_FONTS_STRICT:-0}
     # Optional: only with COMPOSE_PROFILES=browser (visual verify for agents).
     profiles: ["browser"]
     restart: unless-stopped

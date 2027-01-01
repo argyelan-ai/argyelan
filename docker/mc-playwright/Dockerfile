@@ -104,14 +104,16 @@ RUN python3 /app/check_browser.py
 
 # Bench-video branding fonts: fetched + inlined at build time (never
 # committed — Fontshare fonts must not be redistributed verbatim, see
-# templates/bench/fetch_fonts.py). The build FAILS when the fonts cannot be
-# fetched or a required family is missing (a remote url() would be a silently
-# missing font at render time — every video showed DejaVu Sans until
-# 2026-10). Offline build on purpose: --build-arg BENCH_FONTS_OPTIONAL=1
-# (system-font fallback for network errors or a missing family, still no CDN
-# reference). The grep is an independent second guard on the output.
-ARG BENCH_FONTS_OPTIONAL=0
-RUN BENCH_FONTS_OPTIONAL=$BENCH_FONTS_OPTIONAL python3 /app/templates/bench/fetch_fonts.py \
+# templates/bench/fetch_fonts.py). A font that cannot be fetched does not
+# stop a normal installation: each family is attempted separately, a missing
+# family is reported in one line (which font, why, and what looks different),
+# and the remaining families are still embedded. A remote url() is never
+# written. Where the exact brand fonts are required (the release build of
+# official branded bench videos), set --build-arg BENCH_FONTS_STRICT=1;
+# normal installs leave it 0. The grep is an independent second guard on the
+# output.
+ARG BENCH_FONTS_STRICT=0
+RUN BENCH_FONTS_STRICT=$BENCH_FONTS_STRICT python3 /app/templates/bench/fetch_fonts.py \
  && ! grep -Eq "url\(['\"]?(https?:)?//" /app/templates/bench/fonts/embedded-fonts.css
 
 ENV PYTHONUNBUFFERED=1

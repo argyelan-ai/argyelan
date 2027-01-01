@@ -6,6 +6,12 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Fix: the `mc-playwright` image build no longer fails when a brand font cannot
+  be fetched from Fontshare or Google Fonts. It warns in one line which family
+  is missing and what looks different, embeds the remaining families, and
+  never writes a CDN reference; every download is bounded in time and size.
+  `BENCH_FONTS_STRICT=1` keeps the build strict for the release build of
+  official branded bench videos (default 0).
 - Fix: the local speech-to-text server (`scripts/stt-server`) treated a short
   sentence in a long silence as silence, so 2.4 s of speech in 45 s or 2 s in
   10 minutes came back as empty text (loudness was read at the 95th percentile
