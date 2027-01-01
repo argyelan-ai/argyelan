@@ -219,7 +219,9 @@ def main() -> int:
             for name, target in formats:
                 started = time.monotonic()
                 rate, count = written(sentences, recordings, name, target)
-                check(f"{language} {name}: at most 5 % wrong words", rate <= 5,
+                # 52 words: one word is 2 %. The same image heard 1 to 4 of them
+                # differently from machine to machine; a broken one misses far more.
+                check(f"{language} {name}: at most 10 % wrong words", rate <= 10,
                       f"{rate:.1f} % {count}, {(time.monotonic() - started) / len(sentences):.1f}s each")
 
     # One short sentence in a long quiet room, in front of it and behind it.

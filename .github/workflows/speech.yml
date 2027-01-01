@@ -1,0 +1,84 @@
+name: Speech
+
+# Its own workflow because it builds an image and runs two real models on two
+# machines (about 10 minutes each): only for a change that can touch them.
+# Not in the merge queue: `paths` does not exist there, and a check has to
+# answer within minutes. A push to main runs it again.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docker/speech/**"
+      - "docker/shared/disk-preflight.sh"
+      - ".github/workflows/speech.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "docker/speech/**"
+      - "docker/shared/disk-preflight.sh"
+      - ".github/workflows/speech.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  # The speech service (docker/speech): unit tests with stand-in models, then
+  # the built image with real models and NO network. Not a required check.
+  # The recordings it writes down are made by its own Piper voices.
+  speech-service:
+    name: Speech service (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests
+        run: |
+          pip install --require-hashes -r docker/speech/requirements.lock
+          pip install pytest==9.0.3
+          pytest -q docker/speech/test_server.py
+
+      # fetch_models.py checks size and checksum of every file, cached or not.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/speech-models
+          key: speech-models-${{ hashFiles('docker/speech/models.json') }}
+      - name: Fetch the models
+        run: python3 docker/speech/fetch_models.py "$HOME/speech-models"
+
+      - name: Build the image
+        env:
+          BUILD_MIN_FREE_GB: "5"
+        run: |
+          . ./docker/shared/disk-preflight.sh
+          mc_disk_preflight
+          docker build -t mc-speech-test ./docker/speech
+
+      - name: Acceptance without a network
+        run: |
+          lscpu | sed -n "s/^Model name: */processor: /p"  # some hear a few words differently
+          docker run -d --name speech --network none --read-only \
+            -v "$HOME/speech-models:/models:ro" mc-speech-test
+          for _ in $(seq 1 30); do
+            docker exec speech python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8585/health', timeout=2)" 2>/dev/null && break
+            sleep 1
+          done
+          docker exec -i speech python - < docker/speech/smoke.py
+      - name: Nothing said and nothing phoned home in the log
+        run: |
+          docker logs speech > speech.log 2>&1
+          ! grep -iE "telemetry|meeting to Thursday|Treffen auf Donnerstag" speech.log  # lang-de-ok
+      - name: Service log
+        if: failure()
+        run: docker logs speech
