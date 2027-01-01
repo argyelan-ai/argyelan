@@ -726,6 +726,24 @@ class UnclearBody(BaseModel):
     cleared_at: datetime | None = Field(default=None, alias="clearedAt")
 
 
+#: A place in one of these states runs no turn (sleeping, off, or never
+#: started). Its journal's last word may still look open; nothing is working.
+_PLACE_ASLEEP = frozenset({"new", "off", "paused", "failed", "disabled", "gone"})
+
+
+def _core_busy(doc: dict[str, Any]) -> bool:
+    """Whether the chat core's state document says the chat works or waits:
+    a running turn or helper, an open question, or a message that waits
+    (not one the agent never got: that holds nothing). A turn whose end was
+    never written is ``stale`` after ``STALE_AFTER`` and no longer works."""
+    if any(m.get("state") != "lost" for m in doc.get("queue") or []):
+        return True
+    place = doc.get("place")
+    if place is not None and place.get("state") in _PLACE_ASLEEP:
+        return False
+    return doc.get("working") == "yes" or (doc.get("turn") or {}).get("status") == "waiting"
+
+
 @router.post("/chats/{chat_id}/clear")
 async def clear_record_chat(
     chat_id: uuid.UUID,
@@ -740,9 +758,25 @@ async def clear_record_chat(
     restart. A chat that is working right now: 409 ``busy``."""
     _require_enabled()
     chat = await _visible_chat(session, current_user, chat_id)
-    states = await chat_turn_state.turn_states(session, [chat])
-    if (states.get(chat.id) or {}).get("state") == chat_turn_state.TURN_BUSY:
-        raise HTTPException(status_code=409, detail={"reason": "busy"})
+    if chat.place_id is not None and settings.places_per_chat:
+        from app.models.chat_place import ChatPlace
+        from app.services import places
+
+        place = await session.get(ChatPlace, chat.place_id)
+        if place is not None and place.state in ("on", "starting"):
+            # As the computer commands and the switch ask.
+            if await places.manager().busy(chat.place_id) is True:
+                raise HTTPException(status_code=409, detail={"reason": "busy"})
+    # A turn or a message that begins in this very moment is not caught: the
+    # clear only hides what is older, and it can be taken back.
+    if chat.core_since is not None or chat.place_id is not None:
+        doc = await core_read.state_of(session, chat)
+        if _core_busy(doc):
+            raise HTTPException(status_code=409, detail={"reason": "busy"})
+    else:
+        states = await chat_turn_state.turn_states(session, [chat])
+        if (states.get(chat.id) or {}).get("state") == chat_turn_state.TURN_BUSY:
+            raise HTTPException(status_code=409, detail={"reason": "busy"})
     try:
         previous = await chat_record.clear_chat(session, chat)
     except chat_record.ChatRecordError as exc:
