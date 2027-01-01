@@ -165,6 +165,15 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   those fields answer as before. An absent container or missing model gives
   the stable reason `not_set_up`, and a missing fallback name is not retried
   for a few seconds.
+- Devices for chats (`CHAT_DEVICES`, ADR-129): the place guard now lets a
+  chat's computer reach exactly the four device routes under
+  `/api/v1/chat-record/agent/me/place/devices` (list, run, run status, stop)
+  with a place token only and checks the run body (`{id, device, why, script}`
+  with canonical Base64 UTF-8 limits) before forwarding. Their contract
+  refusals (404/409/422/503, small strict JSON, rebuilt from fixed codes) and
+  `mc install`'s own refusals reach the chat instead of the generic error text.
+  The routes land in their own change; until then MC's 404 comes back through
+  the door. The audit line still carries neither `why` nor `script`.
 - Release gate: `release.yml` now waits for a maintainer's approval
   (environment `release` with a required reviewer) after the images are
   verified, signs every image by digest with cosign keyless, promotes exactly

@@ -123,6 +123,8 @@ Place token only; the four the place guard will let through. Under `/api/v1/chat
 | `GET /devices/runs/{run_id}` | state, exit code, output |
 | `POST /devices/runs/{run_id}/stop` | asks for its end |
 
+A body over the door's 8 KB limit or outside the body rule (including a decoded `why` over 200 bytes or `script` over 5600 bytes) is refused at the door with `egress_body_too_large` / `egress_body_invalid`, so `mc device` checks the length itself before it sends.
+
 **No window:** the server files the ask itself (reason and first command in full, both masked) and answers 409 `asked`. The chat then
 ends its turn. When the window was there and its time is over, the answer is `window_over`, and the ask is filed the
 same way. After "No", and after the person ended the window, the chat cannot ask again before a **person** wrote, and

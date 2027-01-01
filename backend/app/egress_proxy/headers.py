@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 
 from app.egress_proxy import codes
 from app.egress_proxy.binding import PLACEHOLDER_TOKEN, AuthHeader, Credential
+from app.egress_proxy.refusals import MAX_REFUSAL_BODY_BYTES, REFUSAL_SETS
 from app.egress_proxy.request_hygiene import Refusal
 
 USER_AGENT = "mc-egress-guard/1"
@@ -122,6 +123,8 @@ class ResponsePlan:
     headers: list[tuple[str, str]] = field(default_factory=list)
     replace_body: bytes | None = None
     reason: str = codes.OK
+    refusal: str | None = None  # set name whose small JSON body the server reads
+    refusal_length: int = 0
 
 
 def _fixed(status: int, reason: str, *, with_status: bool = False) -> ResponsePlan:
@@ -134,12 +137,44 @@ def _fixed(status: int, reason: str, *, with_status: bool = False) -> ResponsePl
     )
 
 
-def filter_response(status: int, headers: Sequence[tuple[str, str]]) -> ResponsePlan:
+def _kept_response_headers(headers: Sequence[tuple[str, str]]) -> list[tuple[str, str]] | None:
+    if not isinstance(headers, (list, tuple)):
+        return None
+    kept: list[tuple[str, str]] = []
+    for item in headers:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            return None
+        name, value = item
+        if not isinstance(name, str) or not isinstance(value, str):
+            return None
+        lname = name.lower()
+        if lname not in RESPONSE_HEADER_ALLOW:
+            continue
+        if not VALUE_RE.fullmatch(value):
+            return None
+        if lname == "transfer-encoding" and value.lower() != "chunked":
+            return None
+        if lname == "content-length" and not CONTENT_LENGTH_RE.fullmatch(value):
+            return None
+        if any(n == lname for n, _ in kept):
+            return None
+        kept.append((lname, value))
+    names = {n for n, _ in kept}
+    if {"content-length", "transfer-encoding"} <= names:
+        return None
+    return kept
+
+
+def filter_response(status: int, headers: Sequence[tuple[str, str]], *,
+                    refusals: str | None = None) -> ResponsePlan:
     """Upstream status + headers → what the sealed side gets.
 
     Only 2xx bodies pass. Every other answer keeps its status but gets a
     fixed body (code + status): an upstream error page may echo request
-    headers, and the request carried the injected credential.
+    headers, and the request carried the injected credential. A rule may
+    name a closed refusal set; then a small JSON answer with a declared
+    length (at most 4 KB, not chunked) is left for the server to read and
+    rebuild strictly from constants. Everything else stays the fixed text.
     """
     if not isinstance(status, int) or isinstance(status, bool) or status < 200 or status > 599:
         return _fixed(502, codes.UPSTREAM_PROTOCOL)
@@ -150,29 +185,23 @@ def filter_response(status: int, headers: Sequence[tuple[str, str]]) -> Response
     if status == 403:
         return _fixed(status, codes.UPSTREAM_FORBIDDEN, with_status=True)
     if status >= 400:
+        if refusals is not None:
+            spec = REFUSAL_SETS.get(refusals)
+            if spec is not None and status in spec.statuses:
+                kept = _kept_response_headers(headers)
+                if kept is not None:
+                    by_name = dict(kept)
+                    lengths = [v for n, v in kept if n == "content-length"]
+                    if ("transfer-encoding" not in by_name
+                            and is_json_content_type(by_name.get("content-type"))
+                            and len(lengths) == 1):
+                        length = int(lengths[0])
+                        if length <= MAX_REFUSAL_BODY_BYTES:
+                            return ResponsePlan(status=status, headers=kept,
+                                                reason=codes.UPSTREAM_ERROR,
+                                                refusal=refusals, refusal_length=length)
         return _fixed(status, codes.UPSTREAM_ERROR, with_status=True)
-    if not isinstance(headers, (list, tuple)):
-        return _fixed(502, codes.UPSTREAM_PROTOCOL)
-    kept: list[tuple[str, str]] = []
-    for item in headers:
-        if not isinstance(item, (list, tuple)) or len(item) != 2:
-            return _fixed(502, codes.UPSTREAM_PROTOCOL)
-        name, value = item
-        if not isinstance(name, str) or not isinstance(value, str):
-            return _fixed(502, codes.UPSTREAM_PROTOCOL)
-        lname = name.lower()
-        if lname not in RESPONSE_HEADER_ALLOW:
-            continue
-        if not VALUE_RE.fullmatch(value):
-            return _fixed(502, codes.UPSTREAM_PROTOCOL)
-        if lname == "transfer-encoding" and value.lower() != "chunked":
-            return _fixed(502, codes.UPSTREAM_PROTOCOL)
-        if lname == "content-length" and not CONTENT_LENGTH_RE.fullmatch(value):
-            return _fixed(502, codes.UPSTREAM_PROTOCOL)
-        if any(n == lname for n, _ in kept):
-            return _fixed(502, codes.UPSTREAM_PROTOCOL)
-        kept.append((lname, value))
-    names = {n for n, _ in kept}
-    if {"content-length", "transfer-encoding"} <= names:
+    kept = _kept_response_headers(headers)
+    if kept is None:
         return _fixed(502, codes.UPSTREAM_PROTOCOL)
     return ResponsePlan(status=status, headers=kept)

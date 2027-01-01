@@ -871,6 +871,10 @@ def test_mc_rules_are_exactly_the_place_token_routes():
         ("POST", "/api/v1/chat-record/agent/me/place/install"),
         ("GET", "/api/v1/chat-record/agent/me/place/install"),
         ("GET", "/api/v1/chat-record/agent/me/place/settings"),
+        ("GET", "/api/v1/chat-record/agent/me/place/devices"),
+        ("POST", "/api/v1/chat-record/agent/me/place/devices/run"),
+        ("GET", "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}"),
+        ("POST", "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}/stop"),
     }
     assert rules == expected
     from app import sealed_routes

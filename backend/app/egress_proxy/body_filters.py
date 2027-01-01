@@ -35,6 +35,7 @@ here (ADR-114, Consequences).
 from __future__ import annotations
 
 import base64
+import binascii
 import re
 import struct
 import unicodedata
@@ -749,6 +750,55 @@ def _mc_place_install(body: bytes, *, model: str = "") -> FilteredBody:
     return FilteredBody(body=dumps_canonical({"packages": names}), stream=False)
 
 
+# ADR-129 §8: a chat's computer runs a script on one of the person's devices.
+# ``id`` is the caller's run id; ``device`` is a host slug as the registry
+# holds it (1–64 URL-safe characters); ``why`` and ``script`` are standard
+# Base64 (canonical, padded) of UTF-8, at most 200 and 5600 bytes decoded.
+MAX_DEVICE_WHY_BYTES = 200
+MAX_DEVICE_SCRIPT_BYTES = 5600
+DEVICE_SLUG_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _device_base64_text(v: Any, limit: int) -> str:
+    if not isinstance(v, str) or not v.isascii() or len(v) % 4:
+        raise _invalid()
+    if len(v) > ((limit + 2) // 3) * 4:
+        raise _invalid()
+    try:
+        raw = base64.b64decode(v, validate=True)
+    except (binascii.Error, ValueError):
+        raise _invalid() from None
+    if base64.b64encode(raw).decode("ascii") != v:
+        raise _invalid()  # wrong padding, another alphabet or non-canonical bits
+    if len(raw) > limit:
+        raise _invalid()
+    try:
+        raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _invalid() from None
+    return v
+
+
+def _mc_place_device_run(body: bytes, *, model: str = "") -> FilteredBody:
+    """``POST …/agent/me/place/devices/run``: exactly ``{id, device, why,
+    script}`` with a UUID run id, a host slug and canonical Base64 UTF-8."""
+    doc = _mc_doc(body)
+    _only_keys(doc, {"id", "device", "why", "script"})
+    if set(doc) != {"id", "device", "why", "script"}:
+        raise _invalid()
+    run_id = doc["id"]
+    if not isinstance(run_id, str) or not _UUID_RE.fullmatch(run_id):
+        raise _invalid()
+    device = doc["device"]
+    if not isinstance(device, str) or not DEVICE_SLUG_RE.fullmatch(device):
+        raise _invalid()
+    why = _device_base64_text(doc["why"], MAX_DEVICE_WHY_BYTES)
+    script = _device_base64_text(doc["script"], MAX_DEVICE_SCRIPT_BYTES)
+    return FilteredBody(body=dumps_canonical({
+        "id": run_id.lower(), "device": device, "why": why, "script": script,
+    }), stream=False)
+
+
 BodyFilter = Callable[..., FilteredBody]
 
 BODY_FILTERS: dict[str, BodyFilter] = {
@@ -759,4 +809,5 @@ BODY_FILTERS: dict[str, BodyFilter] = {
     "mc.switch_result": _mc_switch_result,
     "mc.request": _mc_request,
     "mc.place_install": _mc_place_install,
+    "mc.place_device_run": _mc_place_device_run,
 }
