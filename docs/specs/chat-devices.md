@@ -53,7 +53,11 @@ Admin, with a login; an agent token or a place token gets 401 or 403.
 | `POST /api/v1/chat-record/chats/{chat}/devices/{id}/decline` | `{visit}`: "No" to this ask |
 
 In these routes `{id}` is the id of the host. A chat names a device by the **slug** of its host, which the database holds
-unique; `display_name` is for the person only. Two devices can have neither the same address nor the same host key
+unique; `display_name` is for the person only. A device a new `POST /devices` creates gets a slug of
+`[a-z0-9_-]{1,64}`: accented letters become plain ASCII (`büro-pc` → `buero-pc`, `é` → `e`), anything else a dash, <!-- lang-de-ok -->
+never empty, and a taken slug gets a number (`-2`, `-3`, …); `display_name` stays as the person wrote it. An existing
+host keeps its slug: when its slug does not match the door's `[A-Za-z0-9_-]{1,64}`, setting it up (`POST /devices` with
+`hostId` or `POST /devices/{id}/setup`) is refused with 409 `bad_slug`; it is never renamed silently. Two devices can have neither the same address nor the same host key
 (`device_known`): one machine is one device, or its lock and its one command at a time would mean nothing. Only an address
 is free again while its device is in `removing`, because another machine may have got it.
 
@@ -98,7 +102,8 @@ of a run*). When that fails, the window stays shut all the same and the person r
 only, bound to one device, 15 minutes, redeemed once in one atomic step. Every "no" is the same 404
 `setup_word_invalid`, whatever the reason; only who holds a word that counts hears more (`bad_host_key`,
 `device_known`), and has used it up. `hostKey` must be one `ssh-ed25519` public key line, body at most 4 KB. It never
-returns a credential and never takes an address. A device in `removing` has no word and takes none.
+returns a credential and never takes an address. It answers only `{"ok": true, "setup": …, "reach": …}`, no
+address, name or visits. A device in `removing` has no word and takes none.
 
 **From the key to `ready`**, the same for the report and for the pasted line: MC stores never the line it was given, but the key read from it
 (`parse_key`) and written out anew without its comment: type and key, one blank between them. Is it
@@ -174,6 +179,7 @@ beside `reason`.
 | `has_redaction` | 422 | the script carries a mask (`<redacted>`, any case): writing it back would destroy a secret |
 | `too_long` | 422 | `why` or `script` is over its limit |
 | `bad_request` | 422 | the request has another form than the contract |
+| `bad_slug` | 409 | an existing host's slug does not match `[A-Za-z0-9_-]{1,64}` (the door's pattern); it is refused at setup |
 | `https_needed` | 409 | MC has no HTTPS address, so there is no setup command |
 | `setup_word_invalid` | 404 | the one-time word does not count; never why |
 | `bad_host_key` | 422 | not one whole `ssh-ed25519` public key line |

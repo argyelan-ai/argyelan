@@ -3544,6 +3544,94 @@
         ]
       }
     },
+    "/api/v1/device-setup/report": {
+      "post": {
+        "operationId": "report_setup_api_v1_device_setup_report_post",
+        "summary": "Report Setup",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "operationId": "list_devices_api_v1_devices_get",
+        "summary": "List Devices",
+        "tags": [
+          "devices"
+        ]
+      },
+      "post": {
+        "operationId": "create_device_api_v1_devices_post",
+        "summary": "Create Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}": {
+      "delete": {
+        "operationId": "delete_device_api_v1_devices__device_id__delete",
+        "summary": "Delete Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/check": {
+      "post": {
+        "operationId": "check_device_api_v1_devices__device_id__check_post",
+        "summary": "Check Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/host-key": {
+      "put": {
+        "operationId": "set_host_key_api_v1_devices__device_id__host_key_put",
+        "summary": "Set Host Key",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/lock": {
+      "put": {
+        "operationId": "lock_device_api_v1_devices__device_id__lock_put",
+        "summary": "Lock Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/settle": {
+      "post": {
+        "operationId": "settle_device_api_v1_devices__device_id__settle_post",
+        "summary": "Settle Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/setup": {
+      "post": {
+        "operationId": "setup_device_api_v1_devices__device_id__setup_post",
+        "summary": "Setup Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/visits": {
+      "get": {
+        "operationId": "list_visits_api_v1_devices__device_id__visits_get",
+        "summary": "List Visits",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
     "/api/v1/docker-sessions/agents": {
       "get": {
         "operationId": "list_docker_session_agents_api_v1_docker_sessions_agents_get",

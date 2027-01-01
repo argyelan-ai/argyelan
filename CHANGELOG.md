@@ -11,6 +11,14 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   that is not confirmed, and the chat list counts an open ask as waiting. A
   whole `mc device run <slug> …` or `mc device list` tool step names its
   device for display.
+- Devices a chat may use (ADR-129), part 3: the admin routes under `/api/v1/devices`
+  add, list, check, lock, set up and remove a device's access; `POST /api/v1/device-setup/report`
+  redeems the one-time setup word once and pins the reported host key; MC's Ed25519
+  private half stays in the vault; removing access keeps trying in the background until
+  the key is off the device, and vault/host deletion answers `device_access_first`.
+  Device slugs are lowercase ASCII in the door's form (accents transliterated,
+  taken slugs numbered); existing hosts with slugs outside `[A-Za-z0-9_-]{1,64}`
+  are refused at setup with `bad_slug`. Behind `CHAT_DEVICES` (still off by default).
 - Fix: the local speech-to-text server (`scripts/stt-server`) treated a short
   sentence in a long silence as silence, so 2.4 s of speech in 45 s or 2 s in
   10 minutes came back as empty text (loudness was read at the 95th percentile

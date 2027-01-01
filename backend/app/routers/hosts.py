@@ -24,6 +24,7 @@ import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -624,6 +625,14 @@ async def delete_host(
     host = await _get_host(session, host_id)
     if not host:
         raise HTTPException(status_code=404, detail=f"Host '{host_id}' not found")
+    from app.models.chat_device import DeviceAccess
+
+    access = await session.get(DeviceAccess, host.id)
+    if access is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"reason": "device_access_first", "name": host.display_name},
+        )
     bound = (await session.exec(select(Runtime).where(Runtime.host_id == host.id))).all()
     if bound:
         slugs = ", ".join(sorted(rt.slug for rt in bound))
@@ -651,8 +660,21 @@ async def delete_host(
                 f"(PATCH /api/v1/runtimes/db/{{slug}}), then delete."
             ),
         )
-    await session.delete(host)
-    await session.commit()
+    host_pk = host.id
+    host_name = host.display_name
+    try:
+        await session.delete(host)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        from app.models.chat_device import DeviceAccess as _DeviceAccess
+
+        if await session.get(_DeviceAccess, host_pk) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={"reason": "device_access_first", "name": host_name},
+            ) from None
+        raise
     return None
 
 
