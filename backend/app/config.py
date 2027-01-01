@@ -653,6 +653,11 @@ class Settings(BaseSettings):
     # needs PLACES_PER_CHAT and CHAT_CORE_MODE=on. Off: none can be chosen
     # and none is shown; chats that have a project go on working in it.
     chat_projects: bool = False
+    # Devices a chat may use (ADR-129, docs/specs/chat-devices.md): MC runs a
+    # chat's script on a machine of the operator while its window is open. Env
+    # CHAT_DEVICES; needs PLACES_PER_CHAT and CHAT_CORE_MODE=on. Off: no device
+    # is offered and every window counts as shut; nothing else changes.
+    chat_devices: bool = False
     # Do the omp agents write a chat journal (docs/specs/chat-journal.md)?
     # Env OMP_ACP_CHAT_JOURNAL. The containers read the same line of .env
     # themselves (compose_renderer); MC needs the value for sealed places,
