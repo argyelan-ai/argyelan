@@ -143,6 +143,14 @@ def test_half_a_model_is_missing(monkeypatch, tmp_path):
     assert TestClient(server.app).get("/health").json()["stt"] == "model_missing"
 
 
+def test_unfinished_files_and_the_loader_state_are_ignored(monkeypatch, tmp_path):
+    server = load_server(monkeypatch, tmp_path)
+    put(tmp_path, "stt")
+    (tmp_path / "state.json").write_text("{}")
+    (tmp_path / "stt" / "vocabulary.txt").rename(tmp_path / "stt" / "vocabulary.txt.part")
+    assert TestClient(server.app).get("/health").json()["stt"] == "model_missing"
+
+
 def test_a_model_that_does_not_load_counts_as_missing_until_it_changes(monkeypatch, tmp_path):
     server = load_server(monkeypatch, tmp_path)
     put(tmp_path, "stt")

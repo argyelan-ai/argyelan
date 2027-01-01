@@ -145,7 +145,7 @@ class Part:
 def _whisper_files(directory: str):
     def files() -> list[Path]:
         root = MODEL_DIR / directory
-        vocabulary = sorted(root.glob("vocabulary.*"))
+        vocabulary = sorted(p for p in root.glob("vocabulary.*") if p.suffix != ".part")
         # Without tokenizer.json the library would fetch one from the network.
         wanted = [root / "model.bin", root / "config.json", root / "tokenizer.json", *vocabulary[:1]]
         return wanted if vocabulary and all(p.is_file() for p in wanted) else []
