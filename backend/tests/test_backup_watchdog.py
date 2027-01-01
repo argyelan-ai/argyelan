@@ -166,6 +166,39 @@ async def test_redis_failure_after_notice_still_reports_once(tmp_path, monkeypat
     assert len(emitted) == 1, emitted
 
 
+class BrokenReadSession:
+    """Like Postgres: after a failed statement nothing works until a rollback."""
+
+    def __init__(self):
+        self.broken = False
+
+    async def exec(self, _statement):
+        self.broken = True
+        raise RuntimeError("database error")
+
+    async def rollback(self):
+        self.broken = False
+
+
+@pytest.mark.asyncio
+async def test_failed_read_of_stored_notices_does_not_lose_the_notice(tmp_path, monkeypatch):
+    mc = tmp_path / ".mc"
+    mc.mkdir()
+    write_status(mc)
+    emitted = []
+
+    async def fake_emit(sess, event_type, title, severity="info", **kwargs):
+        if sess.broken:
+            raise RuntimeError("current transaction is aborted")
+        emitted.append(event_type)
+
+    monkeypatch.setattr(health_checks, "mc_home", lambda: mc)
+    monkeypatch.setattr(health_checks, "get_redis", AsyncMock(return_value=FakeRedis()))
+    monkeypatch.setattr(health_checks, "emit_event", fake_emit)
+    await health_checks.HealthChecksMixin()._check_backup_watchdog(BrokenReadSession())
+    assert emitted == ["system.backup_failed"]
+
+
 @pytest.mark.asyncio
 async def test_system_check_call_path_reports_backup(tmp_path, monkeypatch):
     mc = tmp_path / ".mc"
