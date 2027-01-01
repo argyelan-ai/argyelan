@@ -1,0 +1,6 @@
+faster-whisper==1.2.1
+av<17
+piper-tts==1.9.3
+fastapi==0.135.3
+uvicorn==0.46.0
+python-multipart==0.0.32
