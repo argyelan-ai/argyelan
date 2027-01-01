@@ -4,7 +4,7 @@
 **Date:** 2027-01-01
 **Scope:** Security · Backend/Services · Backend/DB · Frontend/Chat · extends ADR-121 (§4 the way out, §5 tokens) and ADR-048 (host registry); the place guard still dials no home address
 
-> **[O]** operator decision · **[T]** technical choice · **[A]** assumption, proven in the step named
+> **[O]** operator decision · **[L]** decision of the lead · **[T]** technical choice · **[A]** assumption, proven in the step named
 
 ## Context
 
@@ -22,20 +22,23 @@ way only.
 
 ## Decision
 
-1. **[O]** MC runs the command, not the chat. A chat names a device and hands over
-   a script; MC checks, connects with the key from the vault, runs it and keeps
-   the record. The key never enters a chat's computer, an answer or a log.
-2. **[O]** Access is a **time window** per chat and device: one hour, or today (at
-   least one hour). Nothing is open by default and nothing is open without an end.
-   Inside the window commands are not asked one by one.
-3. **[O]** A chat that has no window asks once, with its reason and its first
+1. **[O]** MC runs the command, not the chat, and no chat ever holds the key.
+   **[L]** A chat names a device and hands over a script; MC checks, connects with the
+   key from the vault, runs it and keeps the record. The key does not enter an answer
+   or a log either.
+2. **[O]** Access is a **time window**; the person answers with one hour, today or no.
+   **[L]** It holds per chat and device, and today is at least one hour. Nothing is open
+   by default and nothing is open without an end. Inside the window commands are not
+   asked one by one.
+3. **[L]** A chat that has no window asks once, with its reason and its first
    command in full, and ends its turn. The ask stays valid for 24 hours. The tap opens the
    window and sends the chat a message in the person's name, so it goes on by
    itself. An open ask never changes, and the tap names the ask it answers; one that is
    over opens nothing. After a "No", and after the person ended the window, the chat
    cannot ask again before the person has written; messages MC sends in the person's
-   name do not count.
-4. **[O]** When the time is over, a running command finishes (at most ten minutes)
+   name do not count. A yes to an ask for more time lengthens the open window; there is
+   never a second one.
+4. **[L]** When the time is over, a running command finishes (at most ten minutes)
    and the next one is refused. **End**, **Lock out all chats**, **Remove**, **Stop** in
    the chat and deleting the chat also end the running command. A lock holds until it is
    lifted.
@@ -54,7 +57,7 @@ way only.
 6. **[T]** A device is a row of the host registry with a separate access row
    (address, account, key, state). The SSH fields of the registry stay empty for it,
    so no model lifecycle code can reach a person's machine, and a host that is woken
-   over the network stays one. A chat names a device by the unique slug of its host. One
+   over the network stays one. A chat names a device by the unique slug of its host. **[L]** One
    machine is one device: address and host key exist once.
 7. **[T]** The executor takes the key of the access row only. No key is an error,
    never a fallback. **The device's host key is never learned from a connection, not at
@@ -77,7 +80,7 @@ way only.
 11. **[T]** Deleting a chat closes its window; restoring it opens none. After a
     restored backup every window is closed. Removing access deletes the key on the
     device and in the vault; while the device cannot be reached MC goes on trying, and
-    the view says so. **[O]** The device is off the list then and its record with it;
+    the view says so. **[L]** The device is off the list then and its record with it;
     setting it up again brings both back. Deleting a chat for good takes its texts from
     the record at once. A downgrade is refused while a device has access.
 
