@@ -285,6 +285,23 @@ def test_a_state_that_cannot_be_replaced_is_written_in_place(tmp_path, source, m
     assert (state(tmp_path)["phase"], state(tmp_path)["why"]) == ("failed", "space")
 
 
+def test_what_it_has_read_goes_to_the_disk_on_the_way(tmp_path, source, monkeypatch):
+    # Measured: 1.6 GB over a fast line, and the memory limit of the container
+    # was full of bytes waiting for the disk; the kernel killed it every time.
+    monkeypatch.setattr(sl, "UNSYNCED", 200_000)
+    monkeypatch.setattr(sl, "CHUNK", 65536)
+    sizes, real = [], os.fsync
+
+    def fsync(fd):
+        sizes.append(os.fstat(fd).st_size)
+        real(fd)
+
+    monkeypatch.setattr(sl.os, "fsync", fsync)
+    assert sl.load(tmp_path, "small", source.files("small")) == 0
+    steps = [s for s in sizes if 200_000 <= s <= len(MODEL)]
+    assert len(steps) >= 4 and all(b - a <= 200_000 + 65536 for a, b in zip(steps, steps[1:]))
+
+
 def test_anything_unexpected_still_ends_as_failed(tmp_path, source, monkeypatch):
     monkeypatch.setattr(sl, "free_bytes", lambda _: 1 / 0)
     assert sl.load(tmp_path, "small", source.files("small")) == 1

@@ -44,6 +44,9 @@ EXIT = {"offline": 10, "space": 11, "checksum": 12, "busy": 13}
 WAITS = (1, 2, 5, 10, 15)
 TIMEOUT = 30
 CHUNK = 1 << 20
+#: Bytes that may wait in memory for the disk. Without this a fast line fills
+#: the container's memory limit with them and the kernel kills the loader.
+UNSYNCED = 32 << 20
 FULL = (errno.ENOSPC, errno.EDQUOT)
 
 
@@ -145,11 +148,15 @@ class Loader:
             except OSError as e:
                 raise DiskError(e) from e
             with out:
+                synced = have
                 while have < f["size"] and (block := answer.read1(min(CHUNK, f["size"] - have))):
                     try:
                         write_all(out, block)
                         have += len(block)
                         self.have[target] = have
+                        if have - synced >= UNSYNCED:
+                            os.fsync(out.fileno())
+                            synced = have
                         self.progress()
                     except OSError as e:
                         raise DiskError(e) from e
