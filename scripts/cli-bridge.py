@@ -1173,7 +1173,7 @@ class Handler(BaseHTTPRequestHandler):
             binary = self.path[len("/host-cli/"):-len("/version")]
             allowed = {b for b, _ in _HOST_CLI_TOOLS.values()}
             if binary not in allowed:
-                self._json({"error": f"unbekanntes host-cli binary: {binary}"}, status=400)
+                self._json({"error": f"unknown host CLI binary: {binary}"}, status=400)
                 return
             version = _host_cli_version(binary)
             if version is None:
@@ -1399,7 +1399,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             tool = body.get("tool", "")
             if tool not in _HOST_CLI_TOOLS:
-                self._json({"error": f"unbekanntes host-cli tool: {tool}"}, status=400)
+                self._json({"error": f"unknown host CLI tool: {tool}"}, status=400)
                 return
             error = _start_host_cli_update(tool)
             if error:
