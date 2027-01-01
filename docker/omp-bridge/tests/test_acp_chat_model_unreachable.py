@@ -1043,7 +1043,8 @@ def test_asking_the_model_again_is_said_once(tmp_path, monkeypatch, report, wait
 def test_what_the_model_was_writing_is_gone_when_it_is_asked_again(tmp_path):
     """And nothing a report says about it makes the journal a broken one."""
     gate = threading.Event()
-    sess = make_session(tmp_path, FakeClient(session_result=SESSION_RESULT, turns=[{"chunks": ["ok"], "gate": gate}]), journal=True)
+    # The model says nothing: a word of its own, from its own thread, ends the writing too.
+    sess = make_session(tmp_path, FakeClient(session_result=SESSION_RESULT, turns=[{"gate": gate}]), journal=True)
     sess.start()
     sess.prompt(PROMPT, origin=OPERATOR)
     about = {"session": sess._session_id, "run": "r1"}

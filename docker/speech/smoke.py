@@ -211,8 +211,8 @@ def main() -> int:
 
     # Judged over the three containers of a language together, each spoken anew:
     # 156 words. With 52 one misheard sentence made a run red by chance; over 45
-    # runs the three together had at most 7 wrong, the tiny model has 11 or more
-    # in German.
+    # runs the three together had at most 7 wrong, the tiny model 8 or more in
+    # German. It is close on both sides: a better test needs more sentences.
     for language, categories in SENTENCES.items():
         for category, sentences in categories.items():
             wrong = total = 0
