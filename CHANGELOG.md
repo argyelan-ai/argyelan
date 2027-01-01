@@ -22,6 +22,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   chat computer stays waiting and the start is tried again; before, the message
   was marked as lost. A failed backup is also still reported when reading the
   earlier notices fails.
+- New: a speech service as its own container (`docker/speech`): dictation with
+  faster-whisper and reading aloud with Piper, one German and one English
+  voice, on Intel/AMD and ARM, without a network and without a Mac. It answers
+  like the Mac services under `scripts/`. Nothing starts or downloads it yet;
+  compose, the model download and the settings follow.
 - Fix: changing a runtime's address (scheme, host or port) no longer sends its
   stored API key to the new one. `PATCH /api/v1/runtimes/db/{slug}` unbinds the
   key, answers `api_key_unbound: true` and writes a warning to the activity
