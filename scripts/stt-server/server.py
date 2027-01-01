@@ -53,6 +53,14 @@ PORT = 8585
 # Longest recording accepted, measured on the converted audio (16 kHz mono
 # 16-bit = 32000 bytes per second), so it holds for every input format.
 MAX_SECONDS = int(os.environ.get("STT_MAX_SECONDS", "600"))
+# Speech detection on 30 ms frames: judge windows of 3 s (50% overlap) so the
+# room noise floor is local, and require a 150 ms run above it; a click (a few
+# frames) or a steady fan does not count.
+WINDOW_FRAMES = 100  # 3 s
+WINDOW_STEP = 50  # 1.5 s
+MIN_RUN_FRAMES = 5  # 150 ms: a short word such as "Stop" must count; a dull thump may too
+MIN_CONTRAST_DB = 5.0
+MIN_LEVEL_DB = -60.0
 
 app = FastAPI(title="MC local STT", docs_url=None, redoc_url=None)
 _model = None
@@ -79,9 +87,11 @@ def _load_model():
 
 
 def nobody_speaks(samples) -> bool:
-    """Silence or steady noise (16 kHz floats in -1..1). Whisper answers such
-    a recording with an invented phrase ("Thank you."), so it is not asked.
-    Speech is loud and quiet in turns; a fan or a silent room is not."""
+    """Silence, steady noise or a click (16 kHz floats in -1..1): Whisper
+    answers such a recording with an invented phrase ("Thank you."), so it is
+    not asked. Speech is loud and quiet in turns, for even a short sentence in
+    a long silence: in windows of a few seconds a short run of loud frames
+    counts, while a click (a few frames) and a steady fan do not."""
     import numpy as np
 
     frame = 480  # 30 ms
@@ -90,8 +100,21 @@ def nobody_speaks(samples) -> bool:
         return True
     power = np.mean(np.square(np.asarray(samples[: n * frame], dtype="float64").reshape(n, frame)), axis=1)
     level = 10 * np.log10(power + 1e-12)
-    loud, quiet = np.percentile(level, 95), np.percentile(level, 10)
-    return bool(loud < -60 or loud - quiet < 5)
+    if n > WINDOW_FRAMES:
+        starts = list(range(0, n - WINDOW_FRAMES + 1, WINDOW_STEP))
+        if starts[-1] != n - WINDOW_FRAMES:
+            starts.append(n - WINDOW_FRAMES)
+    else:
+        starts = [0]
+    for start in starts:
+        window = level[start : start + WINDOW_FRAMES]
+        quiet = np.percentile(window, 10)
+        run = 0
+        for loud in (window > quiet + MIN_CONTRAST_DB) & (window > MIN_LEVEL_DB):
+            run = run + 1 if loud else 0
+            if run >= MIN_RUN_FRAMES:
+                return False
+    return True
 
 
 def choose_language(probabilities: dict[str, float], languages: list[str]) -> str | None:
