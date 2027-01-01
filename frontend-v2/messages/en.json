@@ -7213,7 +7213,9 @@
       "lostBusy": "{name} is busy right now. What was recognised is in the field.",
       "lostLimit": "The longest dictation time is reached. What was recognised is in the field.",
       "lostUnconfirmed": "{name} did not confirm the last words. What was recognised is in the field, and the recording is kept.",
-      "interruptedLive": "Recording interrupted. What was recognised is in the field."
+      "interruptedLive": "Recording interrupted. What was recognised is in the field.",
+      "homeOff": "Local dictation is off. Your recording is kept.",
+      "viaCloud": "This time via the cloud"
     },
     "todo": {
       "progress": "{done} of {total} done",
@@ -7629,5 +7631,20 @@
     "loadFailed": "Not loaded",
     "retry": "Try again",
     "open": "To Insights"
+  },
+  "speechSetup": {
+    "key": "ElevenLabs key",
+    "info": {
+      "open": "More about dictation",
+      "title": "Via the cloud",
+      "text": "Your recording goes to ElevenLabs. You need an account there and pay by time. Argyelan never switches to the cloud by itself."
+    },
+    "once": {
+      "title": "This time via the cloud",
+      "lead": "Costs money. Your recording goes over the internet.",
+      "write": "Write recording",
+      "back": "Back",
+      "notSaved": "The key was not saved."
+    }
   }
 }

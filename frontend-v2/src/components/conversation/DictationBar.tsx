@@ -5,16 +5,16 @@
  * while it records, writes or keeps a recording, the words of its buttons and
  * the one line above the field. The logic is `useDictation`.
  */
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { IconAlertCircle, IconMicrophone, IconMicrophoneOff } from "@tabler/icons-react";
+import { IconAlertCircle, IconCloud, IconMicrophone, IconMicrophoneOff } from "@tabler/icons-react";
 import { Button } from "@/components/foundation/Button";
 import { LiveDot, Spinner } from "@/components/foundation/Indicators";
 import { useNow } from "@/hooks/useNow";
 import { cn } from "@/lib/utils";
 import { clock } from "./format";
 import { LineButton } from "./LineButton";
-import { PAUSE_LIMIT_MS, type Dictation, type Line, type Why } from "./useDictation";
+import { PAUSE_LIMIT_MS, type Dictation, type Recording, type Line, type Why } from "./useDictation";
 
 const STROKE = 1.75;
 /** A line that is a problem is yellow; the others only say what happened. */
@@ -50,6 +50,15 @@ function Elapsed({ since }: { since: number }) {
   return <span className="text-sm tabular-nums">{clock(Math.max(0, now - since))}</span>;
 }
 
+function CloudName({ name }: { name: string }) {
+  const t = useTranslations("conversation.dictation");
+  return (
+    <span data-testid="dictation-recogniser" className="shrink-0 rounded-full px-2 py-0.5 text-xs text-ui-muted-foreground hairline">
+      {t.has(`recogniser.${name}`) ? t(`recogniser.${name}`) : name}
+    </span>
+  );
+}
+
 /** What stands between the words and the buttons of the field. */
 export function DictationRow({ dict }: { dict: Dictation }) {
   const t = useTranslations("conversation.dictation");
@@ -60,11 +69,7 @@ export function DictationRow({ dict }: { dict: Dictation }) {
         <LiveDot className="size-1.5" />
         <Elapsed since={s.startedAt} />
         {/* A cloud recogniser is named while it listens: the sound leaves the house. */}
-        {s.where === "cloud" && s.provider ? (
-          <span data-testid="dictation-recogniser" className="shrink-0 rounded-full px-2 py-0.5 text-xs text-ui-muted-foreground hairline">
-            {t.has(`recogniser.${s.provider}`) ? t(`recogniser.${s.provider}`) : s.provider}
-          </span>
-        ) : null}
+        {s.where === "cloud" && s.provider ? <CloudName name={s.provider} /> : null}
         <Levels dict={dict} />
       </div>
     );
@@ -73,6 +78,7 @@ export function DictationRow({ dict }: { dict: Dictation }) {
       <div data-region="dictation" className="flex items-center gap-2 px-4 pb-1 text-sm text-ui-muted-foreground">
         <Spinner />
         {t("writing")}
+        {s.via ? <CloudName name={s.via} /> : null}
       </div>
     );
   if (s.kind === "kept")
@@ -132,7 +138,15 @@ const KEPT: Record<Why, string> = { failed: "failed", network: "offline", too_lo
 /** A live connection that ended with a reason of its own. */
 const LOST: Record<string, string> = { key_refused: "lostKey", quota_used_up: "lostQuota", service_busy: "lostBusy", time_limit: "lostLimit", unconfirmed: "lostUnconfirmed" };
 
-function keptKey(s: Extract<Dictation["state"], { kind: "kept" }>): string {
+type Kept = Extract<Dictation["state"], { kind: "kept" }>;
+/** What the cloud, asked this once, said no with. */
+const VIA: Record<string, string> = { key_missing: "keyMissing", key_refused: "keyRefused", quota_used_up: "quota", service_unreachable: "unreachable", service_busy: "busy" };
+/** The recogniser at home is off (or the cloud, asked instead, refused): the
+ *  cloud is offered for this one recording. */
+const offersCloud = (s: Kept) => s.why === "failed" && (!!s.via || (!!s.home && s.reason === "service_off"));
+
+function keptKey(s: Kept): string {
+  if (offersCloud(s)) return s.via ? (VIA[s.reason ?? ""] ?? "failed") : "homeOff";
   if (s.why === "lost") return LOST[s.reason ?? ""] ?? "lost";
   // Interrupted while live: the words are in the field already.
   if (s.why === "interrupted" && s.piece) return "interruptedLive";
@@ -140,11 +154,11 @@ function keptKey(s: Extract<Dictation["state"], { kind: "kept" }>): string {
 }
 
 /** The one line above the field: what happened, and the one tap that goes with it. */
-export function DictationLine({ dict, row }: { dict: Dictation; row: string }) {
+export function DictationLine({ dict, row, viaCloud }: { dict: Dictation; row: string; /** The way to the cloud for a recording the recogniser at home did not take. */ viaCloud: { ask: (recording: Recording) => void; info: ReactNode } }) {
   const t = useTranslations("conversation.dictation");
   const s = dict.state;
   const kept = s.kind === "kept" ? keptKey(s) : null;
-  const n = dict.recogniser ?? "";
+  const n = (s.kind === "kept" && s.via) || (dict.recogniser ?? "");
   const recogniserName = n && t.has(`recogniser.${n}`) ? t(`recogniser.${n}`) : n;
   const key = kept ?? (dict.line ? WORDS[dict.line] : null);
   if (!key) return null;
@@ -155,6 +169,15 @@ export function DictationLine({ dict, row }: { dict: Dictation; row: string }) {
       <div role="status" className={cn("flex min-h-8 flex-wrap items-center gap-x-2 px-2 pt-0.5 pb-2 text-xs md:px-1", warn ? "text-ui-warn" : "text-ui-muted-foreground")}>
         {warn ? <IconAlertCircle aria-hidden className="size-3.5 shrink-0" stroke={STROKE} /> : null}
         <span className="min-w-0 flex-1 basis-40">{t(key, { minutes: dict.limitMinutes ?? 10, seconds: PAUSE_LIMIT_MS / 1000, name: recogniserName })}</span>
+        {s.kind === "kept" && offersCloud(s) ? (
+          <span className="mt-1 flex basis-full items-center gap-1">
+            <LineButton variant="outline" className="touch:min-h-[44px]" onClick={() => viaCloud.ask(s.recording)}>
+              <IconCloud aria-hidden stroke={STROKE} />
+              {t("viaCloud")}
+            </LineButton>
+            {viaCloud.info}
+          </span>
+        ) : null}
         {button ? <LineButton onClick={dict.toggle}>{t(button)}</LineButton> : null}
       </div>
     </div>
