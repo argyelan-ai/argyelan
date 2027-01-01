@@ -67,11 +67,19 @@ set -euo pipefail
 #
 # Restore order — nothing is changed before the archive has been checked:
 #   1. check the archive pair (gzip integrity, pg_dump header and footer, tar)
-#   2. save the current state as a "pre-restore" backup
-#   3. stop backend and mc-worker
-#   4. drop and recreate the database, load the dump in one transaction
-#   5. extract the ~/.mc archive, put .env back (if one was saved and the
-#      passphrase is given), start the services again
+#   2. preflight (no service stopped): ask the database for its state, name
+#      leftovers of earlier runs (never delete them), require 2 x the larger
+#      of live database and unpacked dump + 1 GB free where data and pg_wal are
+#   3. save the current state as a "pre-restore" backup
+#   4. stop backend and mc-worker
+#   5. create a new database beside the live one, load the dump there, swap the
+#      names in one transaction; ask the database which state it is in after a
+#      failure (waiting bounded for it and for a swap still running)
+#   6. a failed swap is put back after the kept .env and old password are put
+#      back; ~/.mc cannot be put back automatically and its safety command is
+#      printed; leftovers of this or earlier runs are only named
+#   7. start the services, wait for backend health, and only then drop this
+#      run's old database (or keep it named when no service was started)
 # ============================================================
 
 umask 077
@@ -94,6 +102,27 @@ PRE_RESTORE_KEEP=3
 PREUPDATE_KEEP=3
 PREUPDATE_MAX_DAYS=14
 STOP_SERVICES=(backend mc-worker)
+RESTORE_ACTIVE=0
+RESTORE_STEP=""
+RESTORE_HANDLED=0
+RESTORE_STOPPED=""
+RESTORE_STAGE_DB=""
+RESTORE_OLD_DB=""
+RESTORE_OLD_EXISTS=0
+RESTORE_SAFETY_FILE=""
+RESTORE_DB_STATE="unknown"
+RESTORE_SNAPSHOT=""
+RESTORE_ENV_CHANGED=0
+RESTORE_ENV_KEPT=""
+RESTORE_ENV_PRE_EXISTED=0
+RESTORE_ENV_PRE_REGULAR=0
+RESTORE_PASSWORD_CHANGED=0
+RESTORE_OLD_PASSWORD=""
+RESTORE_MC_TOUCHED=0
+DB_OLD_EXISTS=0
+DB_LIVE_BYTES=0
+DB_DATA_DIR=""
+DB_WAL_DIR=""
 ENV_FILE="$REPO_DIR/.env"
 ENV_MARKER="MC-ENV-BACKUP v1"
 ENC_ARGS=(-aes-256-cbc -pbkdf2 -iter 600000 -md sha256)
@@ -166,7 +195,8 @@ PROJECT_NAME="$(compose_project_name)"
 # instead of letting compose guess again from the current directory.
 dc() { docker compose -p "$PROJECT_NAME" "$@"; }
 
-die() { echo "ERROR: $*" >&2; exit 1; }
+RESTORE_CAUSE=""  # what went wrong, for the last line of a failed restore
+die() { RESTORE_CAUSE="$*"; echo "ERROR: $*" >&2; exit 1; }
 
 # Half-written files are removed on any exit, so a failed run never leaves
 # something that looks like a finished backup.
@@ -281,6 +311,10 @@ status_success() {
 }
 
 cleanup_on_exit() {
+    local rc=$?
+    if [[ "$RESTORE_ACTIVE" == 1 && "$rc" != 0 && "$RESTORE_HANDLED" != 1 ]]; then
+        restore_fail_report || true
+    fi
     cleanup_partials
     if [[ "$DATA_RUN_ACTIVE" == "1" && "$STATUS_NAMED" != "1" ]]; then
         status_fail unknown
@@ -672,6 +706,375 @@ running_services() {
     return 0
 }
 
+# Shell-quote a path for a command printed to the person.
+shell_quote() { printf '%q' "$1"; }
+
+# Escape a database name for a POSIX regular expression (PostgreSQL ~).
+escape_ere() {
+    local s="$1" out="" ch i
+    for (( i = 0; i < ${#s}; i++ )); do
+        ch="${s:i:1}"
+        case "$ch" in
+            '.'|'^'|'$'|'*'|'+'|'?'|'('|')'|'['|']'|'{'|'}'|'|'|'_'|'\') out="${out}\\${ch}" ;;
+            *) out="${out}${ch}" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+bytes_to_mb() { awk -v b="${1:-0}" 'BEGIN { printf "%.1f", b / 1048576 }'; }
+
+# Every command printed to the person is a single, working shell line.
+# Identifiers are double-quoted inside single-quoted SQL; literals use $$...$$.
+db_drop_command() {
+    printf "docker compose -p %s exec -T db psql -U %s -d postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE IF EXISTS \"%s\" WITH (FORCE);'" \
+        "$PROJECT_NAME" "$DB_USER" "$1"
+}
+
+inspect_dbs_command() {
+    local list="" n
+    for n in "$@"; do
+        [[ -n "$list" ]] && list="$list, "
+        list="${list}\$\$${n}\$\$"
+    done
+    printf "docker compose -p %s exec -T db psql -U %s -d postgres -c 'SELECT datname, pg_database_size(datname) FROM pg_database WHERE datname IN (%s) ORDER BY datname;'" \
+        "$PROJECT_NAME" "$DB_USER" "$list"
+}
+
+swap_back_command() {
+    printf "docker compose -p %s exec -T db psql -U %s -d postgres -v ON_ERROR_STOP=1 --single-transaction" \
+        "$PROJECT_NAME" "$DB_USER"
+    printf " -c 'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (\$\$%s\$\$, \$\$%s\$\$, \$\$%s\$\$) AND pid <> pg_backend_pid();'" "$DB_NAME" "$RESTORE_STAGE_DB" "$RESTORE_OLD_DB"
+    printf " -c 'ALTER DATABASE \"%s\" RENAME TO \"%s\";'" "$DB_NAME" "$RESTORE_STAGE_DB"
+    if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+        printf " -c 'ALTER DATABASE \"%s\" RENAME TO \"%s\";'" "$RESTORE_OLD_DB" "$DB_NAME"
+        printf " -c 'ALTER DATABASE \"%s\" ALLOW_CONNECTIONS true;'" "$DB_NAME"
+    fi
+    printf '\n'
+}
+
+mc_restore_command() {
+    printf '(umask 022; tar -xpzf %s -C %s --exclude=%s --exclude=%s)' \
+        "$(shell_quote "$1")" "$(shell_quote "$HOME")" \
+        "$(shell_quote ".mc/backup-status")" "$(shell_quote ".mc/backup-status.tmp.*")"
+}
+
+# Ask the database whether the swap happened. Three answers: yes, no, unknown.
+db_snapshot_query() {
+    dc exec -T db psql -U "$DB_USER" -d postgres -tA -F '|' -v ON_ERROR_STOP=1 \
+        -c "SELECT datname, pg_database_size(oid) FROM pg_database WHERE datname IN ('$DB_NAME', '$RESTORE_STAGE_DB', '$RESTORE_OLD_DB') ORDER BY datname;" 2>/dev/null
+}
+
+snapshot_size() {
+    local want="$1" name size
+    while IFS='|' read -r name size; do
+        if [[ "$name" == "$want" ]]; then
+            printf '%s' "${size:-}"
+            return 0
+        fi
+    done <<<"$RESTORE_SNAPSHOT"
+    return 1
+}
+
+snapshot_has() { snapshot_size "$1" >/dev/null; }
+
+db_can_answer() {
+    dc exec -T db psql -U "$DB_USER" -d postgres -tAc "SELECT 1" >/dev/null 2>&1
+}
+
+wait_for_db() {
+    local timeout="${MC_RESTORE_DB_WAIT:-30}" i=0
+    while :; do
+        db_can_answer && return 0
+        (( i >= timeout )) && return 1
+        sleep 1
+        i=$((i + 1))
+    done
+}
+
+wait_for_swap_end() {
+    local timeout="${MC_RESTORE_DB_WAIT:-30}" start=$SECONDS n
+    while :; do
+        n="$(dc exec -T db psql -U "$DB_USER" -d postgres -tAc \
+            "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state IN ('active', 'idle in transaction', 'idle in transaction (aborted)') AND (query ILIKE '%ALTER DATABASE%' OR query ILIKE '%pg_terminate_backend%');" \
+            2>/dev/null | tr -d '[:space:]')" || return 1
+        [[ "$n" =~ ^[0-9]+$ ]] || return 1
+        (( n == 0 )) && return 0
+        (( SECONDS - start >= timeout )) && return 1
+        sleep 1
+    done
+}
+
+ask_swap_state() {
+    local out name rest has_db=0 has_stage=0 has_old=0
+    RESTORE_DB_STATE="unknown"
+    wait_for_db || return 1
+    wait_for_swap_end || return 1
+    out="$(db_snapshot_query)" || return 1
+    RESTORE_SNAPSHOT="$out"
+    while IFS='|' read -r name rest; do
+        [[ -n "$name" ]] || continue
+        if [[ "$name" == "$DB_NAME" ]]; then has_db=1
+        elif [[ "$name" == "$RESTORE_STAGE_DB" ]]; then has_stage=1
+        elif [[ "$name" == "$RESTORE_OLD_DB" ]]; then has_old=1
+        fi
+    done <<<"$out"
+    if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+        if (( has_old == 1 && has_db == 1 && has_stage == 0 )); then
+            RESTORE_DB_STATE="yes"
+        elif (( has_db == 1 && has_old == 0 )); then
+            RESTORE_DB_STATE="no"
+        fi
+    else
+        if (( has_db == 1 && has_stage == 0 )); then
+            RESTORE_DB_STATE="yes"
+        elif (( has_db == 0 )); then
+            RESTORE_DB_STATE="no"
+        fi
+    fi
+    return 0
+}
+
+# Put the swapped names back (old live again, new back under its staging name).
+restore_swap_back() {
+    local args=(-U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 --single-transaction)
+    args+=(-c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN ('$DB_NAME', '$RESTORE_STAGE_DB', '$RESTORE_OLD_DB') AND pid <> pg_backend_pid();")
+    args+=(-c "ALTER DATABASE \"$DB_NAME\" RENAME TO \"$RESTORE_STAGE_DB\";")
+    if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+        args+=(-c "ALTER DATABASE \"$RESTORE_OLD_DB\" RENAME TO \"$DB_NAME\";")
+        args+=(-c "ALTER DATABASE \"$DB_NAME\" ALLOW_CONNECTIONS true;")
+    fi
+    dc exec -T db psql "${args[@]}" >/dev/null 2>&1
+}
+
+restore_env_rollback() {
+    [[ "$RESTORE_ENV_CHANGED" == 1 ]] || return 0
+    if [[ "$RESTORE_ENV_PRE_REGULAR" == 1 && -n "$RESTORE_ENV_KEPT" && -f "$RESTORE_ENV_KEPT" ]]; then
+        if [[ -f "$ENV_FILE" ]]; then
+            cat -- "$RESTORE_ENV_KEPT" > "$ENV_FILE" || return 1
+        else
+            cp -p -- "$RESTORE_ENV_KEPT" "$ENV_FILE" || return 1
+        fi
+        chmod 600 "$ENV_FILE" 2>/dev/null || true
+    elif [[ "$RESTORE_ENV_PRE_EXISTED" == 0 ]]; then
+        rm -f -- "$ENV_FILE" || return 1
+    fi
+    return 0
+}
+
+restore_password_rollback() {
+    [[ "$RESTORE_PASSWORD_CHANGED" == 1 && -n "$RESTORE_OLD_PASSWORD" ]] || return 0
+    printf "ALTER ROLE %s PASSWORD '%s';\n" "$DB_USER" "${RESTORE_OLD_PASSWORD//\'/\'\'}" \
+        | dc exec -T db psql -U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 >/dev/null
+}
+
+restore_start_advice() {
+    if [[ "${MC_RESTORE_FROM_UPDATE:-}" == 1 ]]; then
+        return 0  # the update engine says itself what comes next
+    elif [[ -n "$RESTORE_STOPPED" ]]; then
+        printf ' — start them again with: docker compose -p %s start %s' \
+            "$PROJECT_NAME" "$(tr '\n' ' ' <<<"$RESTORE_STOPPED" | sed 's/ $//')"
+    else
+        printf ' — start the stack with: docker compose -p %s up -d' "$PROJECT_NAME"
+    fi
+}
+
+restore_keep_old_note() {
+    [[ "$RESTORE_OLD_EXISTS" == 1 && -n "$RESTORE_OLD_DB" ]] || return 0
+    echo "The previous database is kept as $RESTORE_OLD_DB; once the services are up, remove it with: $(db_drop_command "$RESTORE_OLD_DB")"
+}
+
+restore_old_leftovers_note() {
+    local escaped pattern out name size
+    escaped="$(escape_ere "$DB_NAME")"
+    pattern="^${escaped}_(restore|old)_[0-9]{8}_[0-9]{6}_[0-9]+\$"
+    out="$(dc exec -T db psql -U "$DB_USER" -d postgres -tA -F '|' -v ON_ERROR_STOP=1 \
+        -c "SELECT datname, pg_database_size(oid) FROM pg_database WHERE datname ~ '$pattern' ORDER BY datname;" 2>/dev/null)" || return 1
+    while IFS='|' read -r name size; do
+        [[ -n "$name" ]] || continue
+        if [[ "$name" == "${DB_NAME}_old_"* ]]; then
+            echo "Leftover database from an earlier run: $name ($(bytes_to_mb "$size") MB); it may hold the only copy of the old data. It is NOT removed."
+        else
+            echo "Leftover database from an earlier run: $name ($(bytes_to_mb "$size") MB); it is NOT removed."
+        fi
+        echo "  Remove it with: $(db_drop_command "$name")"
+    done <<<"$out"
+    return 0
+}
+
+restore_mc_note() {
+    local sdata
+    [[ "$RESTORE_MC_TOUCHED" == 1 ]] || return 0
+    if [[ -n "$RESTORE_SAFETY_FILE" ]]; then
+        sdata="$(data_archive_for "$RESTORE_SAFETY_FILE")"
+        if [[ -f "$sdata" ]]; then
+            echo "~/.mc was already overwritten and cannot be put back by this script; restore it from the safety copy with: $(mc_restore_command "$sdata")" >&2
+        else
+            echo "~/.mc was already overwritten and cannot be put back by this script; the safety copy has no ~/.mc archive." >&2
+        fi
+    else
+        echo "~/.mc was already overwritten and cannot be put back by this script; there is no safety copy (--no-safety-copy)." >&2
+    fi
+    return 0
+}
+
+read_db_state() {
+    local out
+    DB_OLD_EXISTS=0; DB_LIVE_BYTES=0; DB_DATA_DIR=""; DB_WAL_DIR=""
+    out="$(dc exec -T db psql -U "$DB_USER" -d postgres -tA -F '|' -v ON_ERROR_STOP=1 \
+        -c "SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_database WHERE datname = '$DB_NAME') THEN 1 ELSE 0 END, CASE WHEN EXISTS (SELECT 1 FROM pg_database WHERE datname = '$DB_NAME') THEN pg_database_size('$DB_NAME') ELSE 0 END, current_setting('data_directory'), current_setting('data_directory') || '/pg_wal';" 2>/dev/null)" || return 1
+    IFS='|' read -r DB_OLD_EXISTS DB_LIVE_BYTES DB_DATA_DIR DB_WAL_DIR <<<"$out" || true
+    [[ "$DB_OLD_EXISTS" == 0 || "$DB_OLD_EXISTS" == 1 ]] || return 1
+    [[ "$DB_LIVE_BYTES" =~ ^[0-9]+$ ]] || return 1
+    [[ -n "$DB_DATA_DIR" && -n "$DB_WAL_DIR" ]] || return 1
+    return 0
+}
+
+# Report a failed restore. The last stderr line is always the reason/state.
+restore_fail_report() {
+    local state="" reason="" rolled_back=0 size="" inspect_cmd="" env_rb=0 pw_rb=0
+    local failed="RESTORE FAILED: ${RESTORE_CAUSE:-it stopped while $RESTORE_STEP}"
+    set +e
+    trap '' INT TERM HUP
+    [[ "$RESTORE_HANDLED" == 1 ]] && return 0
+    RESTORE_HANDLED=1
+    # Stop what this restore stopped before asking or swapping names back.
+    if [[ -n "$RESTORE_STOPPED" ]]; then
+        # shellcheck disable=SC2086
+        dc stop $RESTORE_STOPPED >/dev/null 2>&1
+    fi
+    if ask_swap_state; then state="$RESTORE_DB_STATE"; else state="unknown"; fi
+    if [[ "$state" == "yes" ]]; then
+        if ! restore_env_rollback; then env_rb=1; fi
+        if ! restore_password_rollback; then pw_rb=1; fi
+        if restore_swap_back; then
+            if ask_swap_state; then state="$RESTORE_DB_STATE"; else state="unknown"; fi
+            [[ "$state" == "no" ]] && rolled_back=1
+        else
+            if ask_swap_state; then state="$RESTORE_DB_STATE"; else state="unknown"; fi
+        fi
+    fi
+    if [[ "$env_rb" == 1 ]]; then
+        echo "The kept .env could not be put back; .env may still be the restored one." >&2
+    fi
+    if [[ "$pw_rb" == 1 ]]; then
+        echo "The old database password could not be put back." >&2
+    fi
+    restore_mc_note
+    # The failed copy of this run, if the snapshot just asked says it exists.
+    if snapshot_has "$RESTORE_STAGE_DB" && [[ "$RESTORE_STAGE_DB" != "$DB_NAME" ]]; then
+        size="$(snapshot_size "$RESTORE_STAGE_DB" || true)"
+        echo "The failed restore copy is kept as database $RESTORE_STAGE_DB ($(bytes_to_mb "$size") MB); remove it later with: $(db_drop_command "$RESTORE_STAGE_DB")" >&2
+    fi
+    if [[ "$state" == "yes" ]]; then
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            size="$(snapshot_size "$RESTORE_OLD_DB" || true)"
+            if [[ -n "$size" ]]; then
+                echo "The old database $RESTORE_OLD_DB is kept ($(bytes_to_mb "$size") MB); the new data is live in $DB_NAME." >&2
+            fi
+            echo "Put the old database back with: $(swap_back_command)" >&2
+            reason="$failed; the swap is still in place; swap it back with the command above, where $DB_NAME is new and $RESTORE_OLD_DB is the old database."
+        else
+            echo "Remove the new database with: $(db_drop_command "$DB_NAME")" >&2
+            reason="$failed; the swap is still in place; $DB_NAME is the new database and no old database existed."
+        fi
+    elif [[ "$state" == "unknown" ]]; then
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            inspect_cmd="$(inspect_dbs_command "$DB_NAME" "$RESTORE_OLD_DB" "$RESTORE_STAGE_DB")"
+            echo "The database could not be asked whether the swap happened; check $DB_NAME, $RESTORE_OLD_DB and $RESTORE_STAGE_DB." >&2
+        else
+            inspect_cmd="$(inspect_dbs_command "$DB_NAME" "$RESTORE_STAGE_DB")"
+            echo "The database could not be asked whether the swap happened; check $DB_NAME and $RESTORE_STAGE_DB." >&2
+        fi
+        echo "See which is which with: $inspect_cmd" >&2
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            echo "If $RESTORE_OLD_DB exists, the swap happened and it holds your old data." >&2
+        fi
+        if [[ "$RESTORE_ENV_CHANGED" == 1 ]]; then
+            echo ".env is already the one from the backup, and the database may have its password.${RESTORE_ENV_KEPT:+ The previous .env is $RESTORE_ENV_KEPT.}" >&2
+        fi
+        reason="$failed; it is unknown whether the swap happened; run the command above to see which database holds which data before starting anything."
+    elif [[ "$rolled_back" == 1 ]]; then
+        reason="$failed; the swap was put back; database $DB_NAME is the old database again and the services are stopped$(restore_start_advice)"
+    else
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            reason="$failed; the swap did not happen; database $DB_NAME is still the old database and the services are stopped$(restore_start_advice)"
+        else
+            reason="$failed; the swap did not happen; there is no database named $DB_NAME and the services are stopped$(restore_start_advice)"
+        fi
+    fi
+    echo "$reason" >&2
+    return 0
+}
+
+backend_health_state() {
+    local id status
+    id="$(dc ps -q backend 2>/dev/null | head -n 1)"
+    [[ -n "$id" ]] || { printf 'missing'; return 0; }
+    status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null)" || { printf ''; return 0; }
+    status="${status%%$'\n'*}"
+    status="${status%%|*}"
+    printf '%s' "$status" | tr -d '[:space:]'
+}
+
+wait_for_backend_healthy() {
+    local timeout="${MC_RESTORE_HEALTH_TIMEOUT:-300}" start=$SECONDS state
+    while :; do
+        state="$(backend_health_state)"
+        case "$state" in
+            healthy) return 0 ;;
+            unhealthy|exited|dead|created|missing) return 1 ;;
+            running)
+                while (( SECONDS - start < 10 )); do sleep 1; done
+                state="$(backend_health_state)"
+                [[ "$state" == "running" || "$state" == "healthy" ]] && return 0
+                return 1 ;;
+            *)
+                (( SECONDS - start >= timeout )) && return 1
+                sleep 1 ;;
+        esac
+    done
+}
+
+# The services started but the backend did not become healthy: keep the old
+# database, do not swap back (the backend may be migrating).
+restore_healthy_fail_report() {
+    local state="" reason="" inspect_cmd="" size=""
+    set +e
+    trap '' INT TERM HUP
+    if ask_swap_state; then state="$RESTORE_DB_STATE"; else state="unknown"; fi
+    if [[ "$state" == "yes" ]]; then
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            size="$(snapshot_size "$RESTORE_OLD_DB" || true)"
+            if [[ -n "$size" ]]; then
+                echo "The previous database is kept as $RESTORE_OLD_DB ($(bytes_to_mb "$size") MB); remove it later with: $(db_drop_command "$RESTORE_OLD_DB")" >&2
+            fi
+            echo "A long migration may still be running: look at the backend first. Put the old database back with: $(swap_back_command)" >&2
+            reason="RESTORE FAILED: the backend was not seen healthy; the new database is live in $DB_NAME and the old one is kept as $RESTORE_OLD_DB — check the backend before removing it."
+        else
+            reason="RESTORE FAILED: the backend was not seen healthy; the new database is live in $DB_NAME and there was no old database."
+        fi
+    elif [[ "$state" == "unknown" ]]; then
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            inspect_cmd="$(inspect_dbs_command "$DB_NAME" "$RESTORE_OLD_DB" "$RESTORE_STAGE_DB")"
+            echo "The database could not be asked whether the swap happened; check $DB_NAME, $RESTORE_OLD_DB and $RESTORE_STAGE_DB." >&2
+        else
+            inspect_cmd="$(inspect_dbs_command "$DB_NAME" "$RESTORE_STAGE_DB")"
+            echo "The database could not be asked whether the swap happened; check $DB_NAME and $RESTORE_STAGE_DB." >&2
+        fi
+        echo "See which is which with: $inspect_cmd" >&2
+        reason="RESTORE FAILED: the backend was not seen healthy and it is unknown whether the swap happened; run the command above before starting anything."
+    else
+        if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+            reason="RESTORE FAILED: the backend was not seen healthy and the swap did not happen; database $DB_NAME is still the old database."
+        else
+            reason="RESTORE FAILED: the backend was not seen healthy and the swap did not happen; there is no database named $DB_NAME."
+        fi
+    fi
+    echo "$reason" >&2
+    return 0
+}
+
 cmd_restore() {
     local file="" yes=0 safety=1 keep_env=0 arg
     for arg in "$@"; do
@@ -727,7 +1130,7 @@ cmd_restore() {
     fi
 
     echo
-    echo "WARNING: this replaces the current database (drop + recreate)."
+    echo "WARNING: this replaces the current database."
     echo "  Database: $file"
     if [[ -f "$data" ]]; then
         echo "  MC data:  $data  (extracted over ~/.mc)"
@@ -757,7 +1160,35 @@ cmd_restore() {
         fi
     fi
 
-    # 2. Safety copy of the current state.
+    # 2. Preflight database: state, old leftovers, free space (no service stopped).
+    if ! read_db_state; then
+        die "could not read the database state (is the db container running?) — nothing changed."
+    fi
+    RESTORE_OLD_EXISTS="$DB_OLD_EXISTS"
+    if ! restore_old_leftovers_note; then
+        die "could not list earlier restore databases — nothing changed."
+    fi
+    local dump_bytes free_data_kb free_wal_kb free_kb need_bytes max_bytes free_mb need_mb
+    if ! dump_bytes="$(gzip -dc "$file" | wc -c | tr -d '[:space:]')" || ! [[ "$dump_bytes" =~ ^[0-9]+$ ]]; then
+        die "could not read the unpacked dump size — nothing changed."
+    fi
+    max_bytes="$DB_LIVE_BYTES"
+    (( dump_bytes > max_bytes )) && max_bytes="$dump_bytes"
+    need_bytes=$(( 2 * max_bytes + 1073741824 ))
+    free_data_kb="$(dc exec -T db df -Pk "$DB_DATA_DIR" 2>/dev/null | awk 'NR==2 {print $4}')" || free_data_kb=""
+    free_wal_kb="$(dc exec -T db df -Pk "$DB_WAL_DIR" 2>/dev/null | awk 'NR==2 {print $4}')" || free_wal_kb=""
+    if ! [[ "$free_data_kb" =~ ^[0-9]+$ && "$free_wal_kb" =~ ^[0-9]+$ ]]; then
+        die "could not read free space at $DB_DATA_DIR and $DB_WAL_DIR — nothing changed."
+    fi
+    free_kb="$free_data_kb"
+    (( free_wal_kb < free_kb )) && free_kb="$free_wal_kb"
+    if (( free_kb * 1024 < need_bytes )); then
+        free_mb="$(awk -v k="$free_kb" 'BEGIN { printf "%.1f", k/1024 }')"
+        need_mb="$(awk -v b="$need_bytes" 'BEGIN { printf "%.1f", b/1048576 }')"
+        die "not enough free space in the database volume (data directory and pg_wal): ${free_mb} MB free, ${need_mb} MB needed (2 x the larger of live database and unpacked dump, plus 1 GB) — nothing changed."
+    fi
+
+    # 3. Safety copy of the current state.
     local safety_file=""
     if [[ "$safety" == 1 ]]; then
         echo "Saving the current state..."
@@ -767,31 +1198,75 @@ cmd_restore() {
         rotate 'mc_data_pre-restore_*.tar.gz' "$PRE_RESTORE_KEEP" "pre-restore data copies"
         rotate 'mc_env_pre-restore_*.env.enc' "$PRE_RESTORE_KEEP" "pre-restore .env copies"
     fi
+    RESTORE_SAFETY_FILE="$safety_file"
 
-    # 3. Stop everything that writes to the database.
-    local stopped
+    # 4. Stop everything that writes to the database.
+    local stopped stage_db old_db stamp
     stopped="$(running_services)"
-    local back_cmd="./backup.sh restore ${safety_file:-<an older backup>}"
-    trap 'echo; echo "RESTORE FAILED. Services stay stopped on purpose." >&2; echo "To go back to the state before this restore: $back_cmd" >&2' ERR
+    stamp="$(date +%Y%m%d_%H%M%S)_$$"
+    stage_db="${DB_NAME}_restore_${stamp}"
+    old_db="${DB_NAME}_old_${stamp}"
+    RESTORE_STAGE_DB="$stage_db"
+    RESTORE_OLD_DB="$old_db"
+    RESTORE_STOPPED="$stopped"
+    RESTORE_ACTIVE=1
+    RESTORE_HANDLED=0
+    RESTORE_DB_STATE="unknown"
+    RESTORE_SNAPSHOT=""
+    RESTORE_ENV_CHANGED=0
+    RESTORE_ENV_KEPT=""
+    RESTORE_ENV_PRE_EXISTED=0
+    RESTORE_ENV_PRE_REGULAR=0
+    RESTORE_PASSWORD_CHANGED=0
+    RESTORE_OLD_PASSWORD=""
+    RESTORE_MC_TOUCHED=0
+    RESTORE_CAUSE=""
+    RESTORE_STEP="stopping the services"
+    trap 'RESTORE_CAUSE="interrupted while $RESTORE_STEP"; exit 130' INT
+    trap 'RESTORE_CAUSE="ended while $RESTORE_STEP"; exit 143' TERM
+    trap 'RESTORE_CAUSE="the terminal was closed while $RESTORE_STEP"; exit 129' HUP
     if [[ -n "$stopped" ]]; then
         echo "Stopping $(tr '\n' ' ' <<<"$stopped")..."
         # shellcheck disable=SC2086
         dc stop $stopped >/dev/null
     fi
 
-    # 4. Recreate the database and load the dump in one transaction.
-    echo "Recreating the database..."
-    dc exec -T db psql -U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 \
-        -c "DROP DATABASE IF EXISTS $DB_NAME WITH (FORCE);" \
-        -c "CREATE DATABASE $DB_NAME OWNER $DB_USER;"
-    echo "Loading the dump..."
-    gzip -dc "$file" | dc exec -T db psql -U "$DB_USER" -d "$DB_NAME" \
-        --quiet -v ON_ERROR_STOP=1 --single-transaction >/dev/null
+    # 5. Load into a new database beside the live one, then swap the names.
+    echo "Creating restore database $stage_db ..."
+    if ! dc exec -T db psql -U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 \
+            -c "CREATE DATABASE \"$stage_db\" OWNER \"$DB_USER\";" >/dev/null; then
+        die "could not create the restore database $stage_db"
+    fi
+
+    RESTORE_STEP="loading the dump"
+    echo "Loading the dump into $stage_db ..."
+    if ! gzip -dc "$file" | dc exec -T db psql -U "$DB_USER" -d "$stage_db" \
+            --quiet -v ON_ERROR_STOP=1 --single-transaction >/dev/null; then
+        die "loading the dump failed"
+    fi
+
+    RESTORE_STEP="swapping the databases"
+    echo "Swapping the databases..."
+    local swap_args=(-U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 --single-transaction)
+    if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+        swap_args+=(-c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$DB_NAME' AND pid <> pg_backend_pid();")
+        swap_args+=(-c "ALTER DATABASE \"$DB_NAME\" ALLOW_CONNECTIONS false;")
+        swap_args+=(-c "ALTER DATABASE \"$DB_NAME\" RENAME TO \"$old_db\";")
+    fi
+    swap_args+=(-c "ALTER DATABASE \"$stage_db\" RENAME TO \"$DB_NAME\";")
+    if [[ "$RESTORE_OLD_EXISTS" == 1 ]]; then
+        swap_args+=(-c "ALTER DATABASE \"$old_db\" ALLOW_CONNECTIONS true;")
+    fi
+    if ! dc exec -T db psql "${swap_args[@]}" >/dev/null; then
+        die "swapping the database names failed"
+    fi
     echo "Database restored from: $file"
 
-    # 5. ~/.mc, then start again.
+    # 6. ~/.mc.
     if [[ -f "$data" ]]; then
         echo "Restoring MC data to ~/.mc ..."
+        RESTORE_MC_TOUCHED=1
+        RESTORE_STEP="unpacking ~/.mc"
         # Modes come from the archive, not from this script's umask 077:
         # agents and other containers read shared files in ~/.mc.
         (umask 022; tar -xpzf "$data" -C "$HOME" \
@@ -805,10 +1280,15 @@ cmd_restore() {
         if [[ "$new_env" != "$current_env" ]]; then
             local kept old_pw new_pw
             kept="$REPO_DIR/.env.backup-pre-restore-$(date +%Y-%m-%d_%H-%M-%S)"
-            if [[ -f "$ENV_FILE" ]]; then
+            RESTORE_ENV_PRE_EXISTED=0; [[ -e "$ENV_FILE" ]] && RESTORE_ENV_PRE_EXISTED=1
+            RESTORE_ENV_PRE_REGULAR=0; [[ -f "$ENV_FILE" ]] && RESTORE_ENV_PRE_REGULAR=1
+            if [[ "$RESTORE_ENV_PRE_REGULAR" == 1 ]]; then
                 cp -p -- "$ENV_FILE" "$kept"
                 chmod 600 "$kept"
+                RESTORE_ENV_KEPT="$kept"
             fi
+            RESTORE_ENV_CHANGED=1
+            RESTORE_STEP="putting .env and its password back"
             # Rewrite in place (same inode): containers bind-mount .env.
             printf '%s\n' "$new_env" > "$ENV_FILE"
             chmod 600 "$ENV_FILE"
@@ -819,6 +1299,8 @@ cmd_restore() {
             old_pw="$(env_value DB_PASSWORD "$current_env")"
             new_pw="$(env_value DB_PASSWORD "$new_env")"
             if [[ -n "$new_pw" && "$new_pw" != "$old_pw" ]]; then
+                RESTORE_OLD_PASSWORD="$old_pw"
+                RESTORE_PASSWORD_CHANGED=1
                 printf "ALTER ROLE %s PASSWORD '%s';\n" "$DB_USER" "${new_pw//\'/\'\'}" \
                     | dc exec -T db psql -U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 >/dev/null
                 echo "Database password updated to the restored DB_PASSWORD."
@@ -828,18 +1310,51 @@ cmd_restore() {
             echo ".env in the backup is the same as the current one — unchanged."
         fi
     fi
-    trap - ERR
     if [[ "$env_changed" == 1 ]]; then
+        RESTORE_ACTIVE=0
+        trap - INT TERM HUP
         [[ -n "$safety_file" ]] && echo "Previous state kept in: $safety_file"
+        restore_keep_old_note
         echo
-        echo "The running containers still carry the old .env values."
-        echo "Start everything with the restored .env:  docker compose up -d"
+        if [[ "${MC_RESTORE_FROM_UPDATE:-}" != 1 ]]; then
+            echo "The running containers still carry the old .env values."
+            echo "Start everything with the restored .env:  docker compose up -d"
+        fi
         exit 0
     fi
+    local services_started=0
     if [[ -n "$stopped" ]]; then
         echo "Starting $(tr '\n' ' ' <<<"$stopped")..."
+        RESTORE_STEP="starting the services"
         # shellcheck disable=SC2086
         dc start $stopped >/dev/null
+        services_started=1
+    fi
+    if [[ "$services_started" == 1 ]] && grep -qx -- backend <<<"$stopped"; then
+        # From here on the new data is in use: whoever stops waiting gets the
+        # same words as a backend that is not healthy, and nothing is undone.
+        RESTORE_ACTIVE=0
+        trap 'restore_healthy_fail_report; exit 130' INT
+        trap 'restore_healthy_fail_report; exit 143' TERM
+        trap 'restore_healthy_fail_report; exit 129' HUP
+        if ! wait_for_backend_healthy; then
+            trap - INT TERM HUP
+            restore_healthy_fail_report
+            exit 1
+        fi
+    fi
+    RESTORE_ACTIVE=0
+    trap - INT TERM HUP
+    if [[ "$RESTORE_OLD_EXISTS" == 1 && -n "$old_db" ]]; then
+        if [[ "$services_started" == 1 ]]; then
+            echo "Removing the previous database $old_db (the services are healthy)..."
+            if ! dc exec -T db psql -U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 \
+                    -c "DROP DATABASE IF EXISTS \"$old_db\" WITH (FORCE);" >/dev/null; then
+                echo "NOTE: the previous database is still kept as $old_db; remove it with: $(db_drop_command "$old_db")" >&2
+            fi
+        else
+            restore_keep_old_note
+        fi
     fi
     [[ -n "$safety_file" ]] && echo "Previous state kept in: $safety_file"
     echo "Done."

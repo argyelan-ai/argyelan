@@ -101,7 +101,10 @@ and they have their own rule: the newest **3**, none older than **14 days**
 If an update fails after the database was migrated, the engine restores its
 own pre-update backup (`./backup.sh restore <file> --yes --no-safety-copy
 --keep-env`) and then starts the previous version. `--keep-env` leaves `.env`
-alone; the engine writes its own copy back.
+alone; the engine writes its own copy back. The engine stops the services
+first, so the restore leaves its old-database copy in place: the engine
+prints that kept-database line, shows the last error line on failure, and does
+not print `up -d` advice (it starts the services itself).
 
 ### The `.env` and your passphrase
 
@@ -178,44 +181,82 @@ tail -20 "$(./backup.sh dir)/backup.log"           # did the last run succeed?
 ./backup.sh restore --yes                   # no question (for scripts)
 ```
 
-What it does, in this order — **your data is not touched before step 4**:
+What it does, in this order — **your data is not touched before step 6**:
 
 1. **Check.** Picks the newest backup whose dump *and* data archive pass the
    check (damaged ones are skipped and named), or checks the file you gave
-   (damaged → it stops: "nothing changed"). If the backup has an encrypted
-   `.env` and you give the passphrase, it is decrypted now — a wrong
-   passphrase stops here too.
+   (damaged → it stops: "nothing changed"). The last line of the dump is
+   checked before anything else. If the backup has an encrypted `.env` and
+   you give the passphrase, it is decrypted now — a wrong passphrase stops
+   here too.
 2. **Ask.** Shows what will be restored and asks once (`--yes` skips this).
-3. **Safety copy.** Saves the current state as
+3. **Preflight, before any service is stopped.** Asks the database for its
+   state, names leftovers of earlier runs (with size and `DROP DATABASE`
+   command — they are never deleted by the script), and requires **2 × the
+   larger of the live database and the unpacked dump, plus 1 GB** free where
+   both the data directory and `pg_wal` are. The script refuses to go on if
+   the space cannot be read or is not enough.
+   The dump is text and holds no indexes: a database with very large indexes
+   can need more than that.
+4. **Safety copy.** Saves the current state as
    `mc_backup_pre-restore_<time>` (+ data, + `.env` if a passphrase is given)
    in the backup folder. The last 3 are kept; the daily rotation never
    touches them. Skip only when this copy itself cannot be made:
    `--no-safety-copy`.
-4. **Stop** `backend` and `mc-worker`, so nothing writes during the restore.
-5. **Database:** drop, create, load the dump in **one transaction** — no
-   half-loaded database. If loading fails, the database stays empty and the
-   script points you to the safety copy.
-6. **`~/.mc`:** extracts the data archive over `$HOME`. It overwrites files
+5. **Stop** `backend` and `mc-worker`, so nothing writes during the restore.
+   The `db` container keeps running.
+6. **New database beside the old one.** Creates
+   `mission_control_restore_<time>_<pid>` owned by `mc` and loads the dump
+   into it in one transaction. The live `mission_control` database is not
+   touched while this runs.
+7. **Swap.** Renames the old database aside
+   (`mission_control_old_<time>_<pid>`) and the new one to
+   `mission_control` in one transaction. Open connections to the old name
+   are closed first; the services are already stopped.
+8. **`~/.mc`:** extracts the data archive over `$HOME`. It overwrites files
    from the archive; files created since the backup stay (not a clean slate).
    File modes come from the archive, so files other containers read stay
    readable for them.
-7. **`.env`** (only with the passphrase): the current one is kept as
+9. **`.env`** (only with the passphrase): the current one is kept as
    `.env.backup-pre-restore-<time>`, the restored one is written in place,
    and the database password is set to the restored `DB_PASSWORD`.
-8. **Start** the services again. If `.env` was replaced, the script does not
-   start them itself; it prints `docker compose up -d`, because running
-   containers still carry the old values.
+10. **Start** the services again and wait for the backend to become healthy
+    (bounded; without a health check it must stay running for 10 s). Only
+    then does the script announce and drop its own old database. If it does
+    not become healthy, the old database is kept (not swapped back, because
+    the backend may be migrating) and the script says so. If `.env` was
+    replaced, the script does not start them itself; it prints
+    `docker compose up -d`, because running containers still carry the old
+    values, and keeps the old database named until you have started them.
 
-`--keep-env` skips step 7: the current `.env` stays as it is, whatever the
+`--keep-env` skips step 9: the current `.env` stays as it is, whatever the
 backup holds.
 
-If a step after 3 fails, the script stops with the services stopped on
-purpose and prints the command that brings back the state from before:
-`./backup.sh restore <pre-restore file>`.
+If a step after 5 fails, the script stops with the services stopped on
+purpose and asks the database whether the swap happened. After waiting for
+a running swap to finish, the answer is used: before the swap the old
+database is live; after it the swap names are put back (after the kept
+`.env` and old password are put back, if this run changed them). `~/.mc`
+cannot be put back automatically; the script prints the command that
+restores it from the safety copy, or says there is no safety copy. The last
+error line is always the reason and state; if the database cannot be asked,
+the script says the state is unknown, names the databases, and prints a
+command that shows which is which.
+
+The failed restore copy is kept as a named `mission_control_restore_…`
+database with its size and `DROP DATABASE` command. Leftovers of earlier
+runs (exact names `mission_control_restore_<time>_<pid>` or
+`mission_control_old_<time>_<pid>`) are only named, never deleted; an
+`_old_` one may hold the only copy of the old data. The script deletes by
+itself only its own old database after a healthy restore. Every command it
+prints is safe to paste into a shell.
+
+The `db` container must be running — the script uses `docker compose exec db`.
+Backups made by older versions of the script are the same plain `pg_dump`
+format (no `--clean`) and still load into the empty new database.
 
 Notes:
 
-- The `db` container must be running — the script uses `docker compose exec db`.
 - Schema version: the restored database is at the dump's migration state. A
   newer backend upgrades it on start; migrations are forward-only, so take a
   backup *before* every update ([Updating](updating.md)).

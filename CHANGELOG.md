@@ -117,6 +117,14 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   the name shown in the app.
 - Fix: when a chat message could not be sent, its text is put back into the
   field, in front of anything typed since. Before, it was lost outside a new chat.
+- Fix: `backup.sh restore` no longer leaves half a database when loading fails.
+  The dump goes into a new database beside the live one, and the names are
+  swapped in one transaction once it is complete. The old database goes only
+  when the backend is healthy again; databases of earlier tries are named,
+  never deleted. Free space is checked before a service stops. When a step
+  fails, the script asks the database what state it is in, puts it, `.env` and
+  the password back, and says what it could not put back. Old backups load as
+  before; `--rollback` of an update shows the reason of a failed restore.
 - The repository is now `argyelan-ai/argyelan` (was `argyelan-ai/mission-control`),
   see ADR-116. GitHub redirects old links, clones and the install command.
   Installs on v0.3.1 no longer show the "new version" banner; update them with

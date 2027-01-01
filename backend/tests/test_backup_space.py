@@ -49,9 +49,33 @@ if [[ "${1:-}" == "compose" ]]; then
                     exit 0
                     ;;
                 psql)
+                    args="$*"
+                    case "$args" in
+                        *"--single-transaction"*)
+                            cat > /dev/null
+                            printf '\n'
+                            exit 0
+                            ;;
+                        *"current_setting('data_directory')"*)
+                            echo "1|4096|/var/lib/postgresql/data|/var/lib/postgresql/data/pg_wal"
+                            exit 0
+                            ;;
+                        *"datname ~"*)
+                            exit 0
+                            ;;
+                        *"datname IN ("*)
+                            echo "mission_control|4096"
+                            exit 0
+                            ;;
+                    esac
                     # Like the real one: read the whole dump, or gzip dies of a closed pipe.
                     cat > /dev/null
                     printf '\n'
+                    exit 0
+                    ;;
+                df)
+                    echo 'Filesystem 1024-blocks Used Available Capacity Mounted'
+                    echo "/dev/fake 999999999 1 ${FAKE_FREE_KB:-999999999} 99% /"
                     exit 0
                     ;;
             esac
