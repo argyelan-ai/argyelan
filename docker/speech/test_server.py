@@ -413,6 +413,20 @@ def test_an_unknown_file_never_reaches_the_decoder(ready, monkeypatch):
     assert post_audio(ready[2], SDP).status_code == 400
 
 
+def test_memory_is_returned_after_a_long_recording_only(monkeypatch, tmp_path):
+    server = load_server(monkeypatch, tmp_path, SPEECH_MAX_SECONDS="600")
+    put(tmp_path, "stt", "detect")
+    fake_models(server)
+    returned = []
+    server._give_memory_back = lambda: returned.append(1)
+    server.LONG_SECONDS = 3
+    client = TestClient(server.app)
+    post_audio(client, wav(2.0))
+    assert returned == []
+    post_audio(client, wav(4.0))
+    assert returned == [1]
+
+
 # ── a caller who gave up ────────────────────────────────────────────────
 class Slow(FakeWhisper):
     """A long recording: forty windows of 0.1 s."""

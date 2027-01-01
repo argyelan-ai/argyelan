@@ -303,17 +303,14 @@ def _language_of(model, samples) -> str | None:
     return language if language == LANGUAGES[0] else _heard(model, samples)
 
 
-def _give_memory_back(model) -> None:
-    """After a long recording gigabytes stay with the process. Loading the
-    weights again and trimming the heap returns them to the machine."""
+def _give_memory_back() -> None:
+    """After a long recording more than a gigabyte of freed memory stays with
+    the process (glibc keeps it). Trimming returns it to the machine."""
+    gc.collect()
     try:
-        if hasattr(model, "model"):
-            model.model.unload_model()
-            model.model.load_model()
-        gc.collect()
         ctypes.CDLL(None).malloc_trim(0)
-    except (AttributeError, OSError, RuntimeError) as e:  # no glibc, or no such model
-        logger.warning("memory not returned: %s", type(e).__name__)
+    except (AttributeError, OSError):  # not glibc
+        pass
 
 
 def transcribe_recording(data: bytes, requested: str, gone: threading.Event) -> tuple[str, str | None]:
@@ -339,7 +336,7 @@ def transcribe_recording(data: bytes, requested: str, gone: threading.Event) -> 
             return "".join(pieces).strip(), language
         finally:
             if len(samples) > LONG_SECONDS * 16000:
-                _give_memory_back(model)
+                _give_memory_back()
 
 
 # ── reading aloud ───────────────────────────────────────────────────────
