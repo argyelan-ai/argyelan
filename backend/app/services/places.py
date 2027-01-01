@@ -46,7 +46,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from app.config import settings
 from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat
-from app.services import docker_gateway, place_disk, place_guard_client, place_tokens
+from app.services import docker_gateway, place_disk, place_guard_client, place_pictures, place_tokens
 from app.services.heads.redact import mask_text
 from app.services.place_locks import Gone, MemoryLocks, PgLocks, locks_for  # noqa: F401  (re-exported)
 from app.services.place_template import SCREEN_KEEPER, SCREEN_USER, Template, check_place_inspect, place_env
@@ -315,6 +315,11 @@ def _remove_tree(path: Path) -> None:
         return
     if not shutil.rmtree.avoids_symlink_attacks:  # pragma: no cover - every supported platform has it
         raise OSError("rmtree would follow links here")
+    # A computer may have left folders in there that nobody can empty.
+    place_pictures.writable(path)
+    for root, folders, _ in os.walk(path):  # follows no link
+        for name in folders:
+            place_pictures.writable(os.path.join(root, name))  # before it is entered
     shutil.rmtree(path)
 
 
@@ -341,6 +346,7 @@ def _waits(wait: bool, gone: Gone | None) -> dict:
 class PlaceManager:
     def __init__(self, *, sessions: Callable[[], AsyncSession], locks, root: Path, keys_root: Path,
                  image: str, docker: Callable[[list[str]], Awaitable[Ran]] = gateway_docker,
+                 archive: place_pictures.Copy = place_pictures.docker_archive,
                  disk: Callable[[Path], str | None] = place_disk.start_problem,
                  daemon: Callable[[str], Awaitable[dict | None]] = daemon_state,
                  guard_send=place_guard_client.send_places, guard_served=place_guard_client.guard_places,
@@ -354,6 +360,7 @@ class PlaceManager:
             from app.redis_client import get_redis as redis
         self._sessions, self._locks, self._root, self._keys = sessions, locks, root, keys_root
         self._image, self._docker, self._daemon = image, docker, daemon
+        self._archive = archive
         self._disk, self._disk_said = disk, {}
         self._swap_limited: bool | None = None  # not asked yet
         self._send, self._served, self._redis = guard_send, guard_served, redis
@@ -648,6 +655,12 @@ class PlaceManager:
         if ran.returncode != 0 and not _no_such(ran):
             raise _Fail("remove_failed")
 
+    async def _pictures_kept(self, place_id: uuid.UUID) -> bool:
+        """Before its container is removed to be made new (``place_pictures``)."""
+        self.make_folders(place_id)
+        return await place_pictures.keep(self._archive, self.name(place_id), self.folder(place_id), PLACE_UID,
+                                         _remove_tree)
+
     def _template(self, place_id: uuid.UUID, github: bool, env: dict[str, str]) -> Template:
         key = self.key_file(place_id)
         return Template(place_id=place_id, name=self.name(place_id), image=self._image,
@@ -939,6 +952,8 @@ class PlaceManager:
         # Strict (without previous): a stopped place made with another allowed
         # memory limit is removed and made new with CHAT_PLACE_MEMORY_MB.
         if doc is not None and check_place_inspect(doc, t, image_id, swap_limited=await self._swap_must_be_limited(doc)):
+            if not await self._pictures_kept(place_id):
+                raise _Fail("pictures_not_kept")  # the old computer stays
             await self._remove(place_id)  # new image, another switch, or touched: renew
             doc = None
         renewed = doc is None and had_one
@@ -1098,6 +1113,8 @@ class PlaceManager:
             if problem := await self._start_disk_problem(place_id):
                 return Outcome("refused", problem)
         try:
+            if not await self._pictures_kept(place_id):
+                return Outcome("refused", "pictures_not_kept")  # nothing was changed
             await self._remove(place_id)
             if github is not None:
                 await self._switch_github(place_id, github)
@@ -1169,7 +1186,8 @@ class PlaceManager:
                 return Outcome("deferred")
             except _Fail as exc:
                 return Outcome("refused", exc.reason)
-            _remove_tree(self.folder(place_id) / "omp")
+            _remove_tree(self.folder(place_id) / "omp")  # the sessions and their pictures
+            _remove_tree(self.folder(place_id) / place_pictures.PART)
             for part in self.folder(place_id).glob("project-part-*"):  # a copy that broke off
                 await asyncio.to_thread(_remove_tree, part)
             _remove_tree(self.key_file(place_id).parent)

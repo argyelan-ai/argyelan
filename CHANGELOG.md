@@ -16,6 +16,13 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   feed. To keep the key, name `api_key_secret_id` in the same request. A change
   of the path alone keeps it. A key stored on an agent is not covered and still
   follows the agent to any runtime address.
+- Fix: pictures the model had seen in a chat were lost when the chat's computer
+  was made new (new image, another limit, the GitHub switch), and the model
+  then answered without them. They now stay with the chat, and are deleted with
+  it. Rebuild the omp image together with this update; pictures already lost
+  are not restored. Should one chat hold more than 2 GB of them on a computer
+  from before, or need longer than 300 s to copy, the rest is dropped and the
+  log says so.
 - Fix: with an own speech-to-text address (`STT_BASE_URL`) and an OpenAI key both
   configured, voice notes from the channels sent the OpenAI key to that address.
   It never leaves for an own address now. If that address was a service that
