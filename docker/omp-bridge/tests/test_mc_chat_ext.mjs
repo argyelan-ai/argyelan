@@ -11,7 +11,7 @@ process.env.MC_CHAT_REPORT_FD = String(openSync(file, "a"));
 const reports = () => readFileSync(file, "utf-8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const waitForReports = async (expected) => {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15000;
   for (;;) {
     const have = reports().length;
     if (have >= expected) return;

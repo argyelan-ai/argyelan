@@ -60,6 +60,7 @@ and optional profiles — runs on a Mac mini M4 while staying under a
 - **Voice and browser sidecars** are optional compose profiles
   (`COMPOSE_PROFILES=voice,browser`) and off by default; enable them only
   if you use them. Building the browser sidecar (`mc-playwright`) downloads
-  the bench-video fonts from Fontshare and Google Fonts and fails without
-  internet access — on an offline or firewalled host set
-  `BENCH_FONTS_OPTIONAL=1` in `.env` (bench videos then use system fonts).
+  the bench-video fonts from Fontshare and Google Fonts into the image. A font
+  that cannot be fetched does not stop the build: it warns which font is
+  missing and what looks different, and embeds the rest. With
+  `BENCH_FONTS_STRICT=1` in `.env` a missing font stops the build instead.

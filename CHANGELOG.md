@@ -104,6 +104,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   SHA-256 of GitHub is accepted. All messages of the update are English.
 - Handbook: how to run behind an HTTPS door such as `tailscale serve`, so the
   sign-in cookie is `Secure` and the microphone works.
+- Fix: the `mc-playwright` image build no longer fails when a font for the bench
+  videos cannot be fetched, as happened when its source did not answer. It says
+  in one line which font is missing and what looks different, and embeds the
+  others. Every download is bounded in time and size. `BENCH_FONTS_STRICT=1`
+  stops the build instead; `BENCH_FONTS_OPTIONAL` is gone and has no effect.
 - New sign-in page: the name, two fields, one button. A refused sign-in now
   shows a clear sentence in the language of the page instead of the raw server
   answer.
