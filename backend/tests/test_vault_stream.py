@@ -364,16 +364,17 @@ def _publish_after(
     server: fakeredis.aioredis.FakeServer,
     channel: str,
     payload: dict,
-    delay: float = 0.5,
 ) -> threading.Thread:
-    """Publish JSON *payload* to *channel* in a daemon thread after *delay* s."""
+    """Publish JSON *payload* to *channel* in a daemon thread, as soon as
+    somebody listens: before that it would be lost, and the client would only
+    ever see the heartbeat."""
 
     def _worker():
-        time.sleep(delay)
-
         async def _run():
             r = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
-            await r.publish(channel, json.dumps(payload))
+            deadline = time.monotonic() + 20
+            while await r.publish(channel, json.dumps(payload)) == 0 and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
             await r.aclose()
 
         asyncio.run(_run())
