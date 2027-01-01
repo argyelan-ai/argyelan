@@ -314,10 +314,10 @@ async def test_end_ends_a_running_one_and_only_that(box, target):
     await box.until(lambda living: {"sleep 7001", "sleep 7003"} <= set(living))
     pid, pid_started = numbers
 
-    assert await device_exec.end(target, pid, pid_started + 1) is True  # the number is another one's
+    assert await device_exec.end(target, pid, pid_started + 1000) is True  # the number is another one's
     assert {"sleep 7001", "sleep 7003", "starter"} <= set(await asyncio.to_thread(box.living))
 
-    assert await device_exec.end(target, pid, pid_started) is True
+    assert await device_exec.end(target, pid, pid_started + 50) is True  # half a second: still the same one
     assert (await run).word in ("stopped", "connection_lost")
     await box.until(lambda living: not living)
     assert await device_exec.end(target, pid, pid_started) is True  # gone
@@ -355,3 +355,9 @@ async def test_a_silent_network(target_on):
             assert time.monotonic() < until, "the device did not come back"
             await asyncio.sleep(0.5)
         await box.until(lambda living: not living)
+
+
+async def test_an_error_while_looking_is_not_an_end(box, target):
+    """Process 1 is root's: the account may look at it and not end it."""
+    begun = int(box.sh("cat /proc/1/stat").rpartition(")")[2].split()[19])
+    assert await device_exec.end(target, 1, begun) is False

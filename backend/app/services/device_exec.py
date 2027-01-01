@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import errno
+import functools
 import ipaddress
 import logging
 import re
@@ -36,6 +37,7 @@ import secrets
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -139,6 +141,33 @@ def _windows() -> Shell:
 register("windows", _windows())
 
 
+# ── the log of asyncssh ──────────────────────────────────────────────────────
+
+#: asyncssh logs address, account and command line of every connection on INFO.
+#: For ours only warnings pass. Its callbacks and tasks inherit this variable
+#: from the call that opened the connection; all other connections log as before.
+_ours: ContextVar[bool] = ContextVar("device_exec_connection", default=False)
+
+
+def _only_warnings_of_ours(record: logging.LogRecord) -> bool:
+    return record.levelno >= logging.WARNING or not _ours.get()
+
+
+logging.getLogger("asyncssh").addFilter(_only_warnings_of_ours)
+
+
+def _quietly(call):
+    @functools.wraps(call)
+    async def quiet(*args, **kwargs):
+        token = _ours.set(True)
+        try:
+            return await call(*args, **kwargs)
+        finally:
+            _ours.reset(token)
+
+    return quiet
+
+
 # ── the connection ───────────────────────────────────────────────────────────
 
 
@@ -225,12 +254,14 @@ def _address_class(address: str) -> str:
 # ── the three calls ──────────────────────────────────────────────────────────
 
 
+@_quietly
 async def check(target: Target) -> None:
     """Gets in and out again; raises :class:`NoKey` or :class:`Unreachable`."""
     _shell(target.system)
     await _close(await _connect(target))
 
 
+@_quietly
 async def run(
     target: Target,
     script: str,
@@ -335,15 +366,18 @@ async def _until_end(process, said: _Output, rest: bytes, limit_s: int, stop: as
         if hearing:
             hearing.cancel()
     if end is None:
-        return Ended("connection_lost", None, *said.told())
+        return Ended("connection_lost", None, *await asyncio.to_thread(said.told))
     word, exit_code = end
     if word == "no_script":  # the starter stopped waiting before the script came
         return Ended("not_sent")
-    return Ended(word, exit_code if word == "done" else None, *said.told())
+    return Ended(word, exit_code if word == "done" else None, *await asyncio.to_thread(said.told))
 
 
+@_quietly
 async def end(target: Target, pid: int, pid_started: int) -> bool:
-    """Ends a starter from a second connection. True: nothing of it runs any more."""
+    """Ends a starter from a second connection. True: nothing of it runs any more.
+
+    An error while looking proves nothing: every doubt is False."""
     shell = _shell(target.system)
     # Beyond 2^31 the device could not look the number up and would call it gone.
     if type(pid) is not int or type(pid_started) is not int or not 0 < pid < 2**31 or not 0 <= pid_started < 2**63:
@@ -358,8 +392,8 @@ async def end(target: Target, pid: int, pid_started: int) -> bool:
             heard = b""
             while len(heard) < 64 * KB and (chunk := await process.stdout.read(4 * KB)):
                 heard += chunk
-                if word := re.search(rb"^(gone|other|not ours|ended|not ended)\r?\n", heard, re.MULTILINE):
-                    return word[1] != b"not ended"
+                if word := re.search(rb"^(gone|other|ended|not ended|unsure)\r?\n", heard, re.MULTILINE):
+                    return word[1] in (b"gone", b"other", b"ended")
     except (OSError, asyncssh.Error):
         pass
     finally:
@@ -405,7 +439,7 @@ class _Output:
             self._missing = True
 
     def told(self) -> tuple[str, bool, int]:
-        """(output, cut, masked). Masks first, cuts second: a cut secret has no shape."""
+        """(output, cut, masked). Runs in a thread: masking 64 KB can take a while. Masks first, cuts second: a cut secret has no shape."""
         self._hold(self._open)
         self._open = b""
         if not self._missing:

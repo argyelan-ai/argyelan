@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import json
 import logging
+import threading
 import uuid
 from pathlib import Path
 
@@ -207,6 +209,21 @@ async def test_a_run_says_its_lines_in_order(device):
     work, script = device.received[0].split()
     assert base64.b64decode(work).decode("utf-16-le") == "the worker"
     assert base64.b64decode(script).decode() == 'echo "Grüße"'  # lang-de-ok
+
+
+async def test_masking_gets_64_kb_at_most_and_not_on_the_event_loop(device, monkeypatch):
+    seen = []
+
+    def mask(text):
+        seen.append((threading.get_ident(), len(text)))
+        return text
+
+    monkeypatch.setattr(device_exec, "mask_text", mask)
+    for size in (64 * 1024, 300_000):
+        device.talk = Device.runs(b"x" * size)
+        await go(device)
+    assert [n for _, n in seen] == [64 * 1024, 16 * 1024, 48 * 1024]
+    assert threading.get_ident() not in {thread for thread, _ in seen}
 
 
 async def test_every_run_has_a_new_word(device):
@@ -531,7 +548,7 @@ async def test_no_answer_is_off(address, monkeypatch):
 
 
 @pytest.mark.parametrize("word, nothing_runs", [
-    ("gone", True), ("other", True), ("not ours", True), ("ended", True), ("not ended", False), ("", False),
+    ("gone", True), ("other", True), ("ended", True), ("not ended", False), ("unsure", False), ("", False),
     ("it ended", False),
 ])
 async def test_end_believes_only_the_known_words(device, monkeypatch, word, nothing_runs):
@@ -589,6 +606,29 @@ async def test_nothing_of_script_output_word_or_key_is_logged(device, caplog):
               *pem(KEY).splitlines()[1:-1]]
     assert all(secret) and not [s for s in secret if s in told]
     assert "127.0.0.1" not in "".join(errors)
+
+
+async def test_asyncssh_does_not_log_who_and_where(caplog):
+    caplog.set_level(logging.DEBUG)
+    token = device_exec._ours.set(True)  # the server of this test logs through the same logger: keep it out
+    device = await Device().start()
+    device_exec._ours.reset(token)
+    try:
+        target = await target_of(device, account="the-weak-account")
+        await device_exec.check(target)
+        await device_exec.run(target, "whoami", 60, started=yes, stop=asyncio.Event())
+        device.fits = []
+        for call in (device_exec.check(target), device_exec.check(dataclasses.replace(target, host_key=public(KEY)))):
+            with pytest.raises(Unreachable):
+                await call
+        assert await device_exec.end(target, PID, PID_STARTED) is False
+        ours = [r.getMessage() for r in caplog.records]
+        assert ours and not [m for m in ours if "the-weak-account" in m or "127.0.0.1" in m or "start" in m]
+        # Everybody else's connections log as before.
+        logging.getLogger("asyncssh").info("somebody else's line")
+        assert "somebody else's line" in caplog.text
+    finally:
+        await device.stop()
 
 
 # ── the output ───────────────────────────────────────────────────────────────
@@ -713,6 +753,7 @@ def test_the_command_lines_fit_windows():
     with pytest.raises(ValueError):
         device_exec.register("big", Shell("x" * 8000, "", lambda pid, started: ""))
     source = base64.b64decode(windows.end(12, 34).split()[-1]).decode("utf-16-le")
+    assert "not ours" not in source and source.count("'unsure'") == 2
     assert source.startswith("$N=12;$T=34;\n$ProgressPreference")
 
 

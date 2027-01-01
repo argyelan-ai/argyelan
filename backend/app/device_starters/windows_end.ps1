@@ -1,8 +1,7 @@
 $ProgressPreference='SilentlyContinue'
-$p=Get-Process -Id $N -ErrorAction SilentlyContinue
-if(-not $p){'gone';exit 0}
-try{$s=$p.StartTime.ToUniversalTime().Ticks}catch{'not ours';exit 0}
-if($s -ne $T){'other';exit 0}
+try{$p=Get-Process -Id $N -ErrorAction Stop}catch{if("$($_.FullyQualifiedErrorId)" -like 'NoProcessFoundForGivenId,*'){'gone';exit 0};'unsure';exit 1}
+try{$s=$p.StartTime.ToUniversalTime().Ticks}catch{'unsure';exit 1}
+if([Math]::Abs($s-$T) -gt 10000000){'other';exit 0}
 try{$p.Kill()}catch{}
 if($p.WaitForExit(5000)){'ended';exit 0}
 'not ended';exit 1
