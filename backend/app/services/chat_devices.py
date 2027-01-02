@@ -406,19 +406,19 @@ async def _notify_changed(session: AsyncSession, chat_ids: Iterable[uuid.UUID | 
 
 
 async def end_use(session: AsyncSession, host_id: uuid.UUID, why: str, *, chat_id: uuid.UUID | None = None) -> None:
-    """Shuts open windows and asks and holds the running command on the tables.
-
-    The next part ends the command on the device and proves it; this part and
-    every caller use this one place, so no caller invents its own end. The
-    chats whose ask, window or hold changed are told in the same transaction,
-    in a fixed order of their ids.
-    """
+    """Shuts open windows and asks and holds the running command on the tables,
+    commits, then brings the command's end about and proves it (outside the
+    transaction). The chats whose ask, window or hold changed are told in the
+    same transaction, in a fixed order of their ids."""
     now = utcnow()
+    await session.flush()
+    access = await session.get(DeviceAccess, host_id)
+    target = _target_of(access) if access is not None and access.host_key else None
     visits = update(DeviceVisit).where(
         DeviceVisit.host_id == host_id,
         DeviceVisit.state.in_(("open", "asked")),
     )
-    runs = update(DeviceRun).where(DeviceRun.host_id == host_id, DeviceRun.state == "running")
+    runs = update(DeviceRun).where(DeviceRun.host_id == host_id)
     if chat_id is not None:
         visits = visits.where(DeviceVisit.chat_id == chat_id)
         runs = runs.where(DeviceRun.visit_id.in_(
@@ -428,15 +428,35 @@ async def end_use(session: AsyncSession, host_id: uuid.UUID, why: str, *, chat_i
     affected = set((await session.execute(
         visits.values(state="ended", ended_why=why, ended_at=now).returning(DeviceVisit.chat_id)
     )).scalars().all())
+    numbers = (DeviceRun.id, DeviceRun.visit_id, DeviceRun.pid, DeviceRun.pid_started, DeviceRun.reason)
+    # Lost before, and it may still run there: "stop it again" has to ask the device, too. Without a reason it is
+    # not lost: another end is proving it right now, and both may say "stopped".
+    unsure = (await session.execute(
+        runs.where(DeviceRun.state == "unknown", DeviceRun.holds.is_(True))
+        .values(stop_asked_at=now).returning(*numbers)
+    )).all()
     # No proof yet that the command ended: unknown keeps the device, with the stop asked.
-    stopped = (await session.execute(
-        runs.values(state="unknown", stop_asked_at=now).returning(DeviceRun.visit_id)
-    )).scalars().all()
-    if stopped:
-        affected |= set((await session.exec(
-            select(DeviceVisit.chat_id).where(DeviceVisit.id.in_(stopped))
-        )).all())
+    running = (await session.execute(
+        runs.where(DeviceRun.state == "running").values(state="unknown", stop_asked_at=now).returning(*numbers)
+    )).all()
+    stopped = [*running, *unsure]
+    run_chat: dict[uuid.UUID, uuid.UUID | None] = {}
+    for run_id, visit_id, _pid, _pid_started, _reason in stopped:
+        cid = (await session.exec(
+            select(DeviceVisit.chat_id).where(DeviceVisit.id == visit_id)
+        )).first()
+        run_chat[run_id] = cid
+        if cid is not None:
+            affected.add(cid)
     await _notify_changed(session, affected)
+    await session.commit()
+    if stopped:
+        from app.services import device_visits
+
+        await device_visits.after_end_use(
+            [(run_id, pid, pid_started) for run_id, _vid, pid, pid_started, _reason in stopped],
+            target, lost={row[0] for row in unsure if row[4] is not None},
+        )
 
 
 # ── the person's routes ──────────────────────────────────────────────────────
@@ -1033,8 +1053,12 @@ async def delete_device(session: AsyncSession, ident: object, *, forget: bool = 
             access.removing_since = utcnow()
             access.setup_hash = None
             access.setup_until = None
-            await end_use(session, host.id, "removed")
-            await session.commit()
+            try:
+                await end_use(session, host.id, "removed")
+                await session.commit()
+            except IntegrityError:
+                await session.rollback()
+                raise Refused("device_known") from None
         await _finalize_removal(session, host.id, ignore_holds=True)
         _forget_removal_schedule(host.id)
         host = await session.get(Host, host.id)
@@ -1046,8 +1070,8 @@ async def delete_device(session: AsyncSession, ident: object, *, forget: bool = 
         access.setup_hash = None
         access.setup_until = None
         access.updated_at = utcnow()
-        await end_use(session, host.id, "removed")
         try:
+            await end_use(session, host.id, "removed")
             await session.commit()
         except IntegrityError:
             await session.rollback()

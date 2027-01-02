@@ -328,6 +328,17 @@ async def lifespan(app: FastAPI):
     if settings.chat_devices and os.environ.get("MC_DEVICE_REMOVAL", "1") != "0":
         from app.services import chat_devices as _chat_devices
         app.state.device_removal_task = asyncio.create_task(_chat_devices.removal_loop())
+    # Visits, windows and runs (ADR-129): at every start recover running runs,
+    # and with the switch off close every open window and ask. One round
+    # follows beside the removal loop; the DB rows carry it over a restart.
+    app.state.device_visits_task = None
+    try:
+        from app.services import device_visits as _device_visits
+        await _device_visits.startup()
+        if settings.chat_devices and os.environ.get("MC_DEVICE_REMOVAL", "1") != "0":
+            app.state.device_visits_task = asyncio.create_task(_device_visits.round_loop())
+    except Exception as _e:  # noqa: BLE001 — never block boot
+        logger.warning("device visits startup failed: %s", type(_e).__name__)
     yield
     _control_task = getattr(app.state, "place_control_task", None)
     if _control_task is not None and not _control_task.done():
@@ -341,6 +352,13 @@ async def lifespan(app: FastAPI):
         _devices_task.cancel()
         try:
             await _devices_task
+        except (asyncio.CancelledError, Exception):
+            pass
+    _visits_task = getattr(app.state, "device_visits_task", None)
+    if _visits_task is not None and not _visits_task.done():
+        _visits_task.cancel()
+        try:
+            await _visits_task
         except (asyncio.CancelledError, Exception):
             pass
     # The screens of chats' computers (place_screen): every `docker exec`

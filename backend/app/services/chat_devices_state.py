@@ -149,5 +149,8 @@ async def changed(session: AsyncSession, chat_id: uuid.UUID) -> None:
     is what ``write.say_again`` does for a state change no journal says.)"""
     from app.services.chat_core import signal, write
 
+    # The caller's rows first, the chat last: a new row written only at the commit would be locked after the chat,
+    # and whoever ends a run locks the other way round.
+    await session.flush()
     await write.say_again(session, chat_id)
     signal.mark_changed(session, chat_id)
