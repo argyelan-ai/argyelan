@@ -6,13 +6,48 @@ file for a committed key. The list runs through BOTH ``redact_secrets``
 """
 from __future__ import annotations
 
+import json
 import logging
 import sys
+from pathlib import Path
 
 import pytest
 
 from app.log_redaction import SecretRedactingFilter, redact_secrets
 from app.services.heads import redact as R
+
+_WINDOWS_FIXTURE = (
+    Path(__file__).resolve().parents[2]
+    / "frontend-v2" / "src" / "__fixtures__" / "windows-secret-commands.json"
+)
+
+
+def _windows_cases() -> list[tuple[str, str, str]]:
+    data = json.loads(_WINDOWS_FIXTURE.read_text(encoding="utf-8"))
+    return [
+        (case["name"], "".join(case["in"]), "".join(case["out"]))
+        for case in data["cases"]
+    ]
+
+
+_WINDOWS_CASES = _windows_cases()
+
+
+@pytest.mark.parametrize("name, text, expected", _WINDOWS_CASES, ids=[c[0] for c in _WINDOWS_CASES])
+def test_windows_command_secrets_use_the_shared_table(name, text, expected):
+    for label, fn, shown in (
+        ("log", redact_secrets, "<REDACTED>"),
+        ("mask", R.mask_text, "<redacted>"),
+    ):
+        assert fn(text) == expected.replace("{HIDDEN}", shown), f"{label}: {name}"
+
+
+def test_windows_command_quick_check_never_skips_a_masked_form():
+    from app import secret_forms as forms
+
+    for name, text, expected in _WINDOWS_CASES:
+        if expected != text:
+            assert forms.may_contain_secret(text), name
 
 
 def _secret_forms() -> list[str]:

@@ -5,6 +5,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { MASK, maskSecrets, maskTree } from "./maskSecrets";
+import windowsSecretCommands from "@/__fixtures__/windows-secret-commands.json";
 
 const FAKE_GH = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4";
 const FAKE_SK = "sk-" + "fakeFAKEfake1234567890abcd";
@@ -86,6 +87,86 @@ describe("maskSecrets — leaves normal text alone (no false positives)", () => 
   it("is idempotent", () => {
     const once = maskSecrets("password=hunter2xyz token: abc");
     expect(maskSecrets(once)).toBe(once);
+  });
+});
+
+type WindowsCase = { name: string; in: string[]; out: string[] };
+
+describe("maskSecrets — Windows command secrets (shared table)", () => {
+  it.each(
+    (windowsSecretCommands.cases as WindowsCase[]).map((c) => [c.name, c.in, c.out] as const),
+  )("%s", (_name, input, output) => {
+    expect(maskSecrets(input.join(""))).toBe(output.join("").replaceAll("{HIDDEN}", MASK));
+  });
+});
+
+describe("maskSecrets — linear on a 64 KB line", () => {
+  const secret = ["P@55", "w0rd!"].join("");
+  const repeatTo = (unit: string, n: number) =>
+    unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const builders: [string, (n: number) => string][] = [
+    ["net user form", (n) => repeatTo(`net user alice ${secret}\n`, n)],
+    ["net user near miss", (n) => repeatTo("the net user count grew\n", n)],
+    ["net user switch near miss", (n) => repeatTo("net user alice /active:no\n", n)],
+    ["ConvertTo-SecureString form", (n) =>
+      repeatTo(`ConvertTo-SecureString '${secret}' -AsPlainText -Force\n`, n)],
+    ["ConvertTo-SecureString near miss", (n) =>
+      repeatTo("ConvertTo-SecureString $variable\n", n)],
+    ["ConvertTo-SecureString unclosed", (n) =>
+      "ConvertTo-SecureString '" + "a".repeat(Math.max(0, n - 24))],
+    ["only single quotes", (n) => "'".repeat(n)],
+    ["only double quotes", (n) => '"'.repeat(n)],
+    ["JSON in a CSV cell", (n) => repeatTo('{""id"":""7"",""name"":""x""}', n)],
+    ["quotes beside the command", (n) => "ConvertTo-SecureString $x\n" + "'".repeat(n)],
+    ["backtick quotes beside the command", (n) => "ConvertTo-SecureString $x\n" + '"`'.repeat(n / 2)],
+    ["cmdkey switches", (n) => repeatTo("cmdkey /", n)],
+    ["one cmdkey, many switches", (n) => "cmdkey" + " /a".repeat(n / 3)],
+    ["net user switches", (n) => "net user" + " /a".repeat(n / 3)],
+    ["ssh and nothing", (n) => repeatTo("ssh -a b c ", n)],
+    ["cmdkey form", (n) =>
+      repeatTo(`cmdkey /add:host /user:alice /pass:${secret}\n`, n)],
+    ["cmdkey near miss", (n) => repeatTo("cmdkey /add:host /user:alice\n", n)],
+    ["cmdkey unclosed quote", (n) =>
+      "cmdkey /add:host /user:alice /pass:\"" + "a".repeat(Math.max(0, n - 45))],
+  ];
+  const timeOf = (fn: () => void): number => {
+    let loops = 0;
+    let total = 0;
+    while (total < 4 && loops < 2000) {
+      const start = performance.now();
+      fn();
+      total += performance.now() - start;
+      loops += 1;
+    }
+    return total / Math.max(1, loops);
+  };
+  it.each(builders)("%s", (_name, build) => {
+    const short = build(16384);
+    const long = build(65536);
+    let shortTime = Infinity;
+    let longTime = Infinity;
+    for (let round = 0; round < 3; round += 1) {
+      shortTime = Math.min(shortTime, timeOf(() => maskSecrets(short)));
+      longTime = Math.min(longTime, timeOf(() => maskSecrets(long)));
+      if (longTime <= 8 * shortTime) break;
+    }
+    expect(longTime).toBeLessThanOrEqual(8 * shortTime);
+    expect(longTime).toBeLessThan(1000);
+  });
+});
+
+describe("maskSecrets — escaped quotes never double the work", () => {
+  // A few more pairs took minutes. Grown step by step, so a fault ends here and not never.
+  it.each([
+    ["account", [14, 18, 22, 26], (n: number) => "net user " + '\\"a"'.repeat(n)],
+    ["JSON", [3, 4, 5, 6], (n: number) => "net user " + '{\\"id\\":\\"7\\",\\"n\\":\\"x\\"},'.repeat(n)],
+    ["switch", [14, 18, 22, 26], (n: number) => "cmdkey /" + '\\"a"'.repeat(n)],
+  ] as const)("%s", (_name, steps, build) => {
+    for (const n of [...steps, 10_000]) {
+      const start = performance.now();
+      maskSecrets(build(n));
+      expect(performance.now() - start, `${n} times`).toBeLessThan(n < 100 ? 50 : 500);
+    }
   });
 });
 

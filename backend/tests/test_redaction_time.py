@@ -204,3 +204,49 @@ def test_pattern_time_grows_at_most_linearly(label, run, build):
         f"{short * 1000:.3f} ms -> {long * 1000:.3f} ms "
         f"(ratio {long / short:.2f}x)"
     )
+
+
+def test_windows_command_forms_are_linear_at_64k():
+    secret = "P@55" + "w0rd!"
+    repeat = lambda unit, n: (unit * ((n // len(unit)) + 1))[:n]
+    builders = [
+        ("net user", lambda n: repeat(f"net user alice {secret}\n", n)),
+        ("net user prose near miss", lambda n: repeat("the net user count grew\n", n)),
+        ("net user switch near miss", lambda n: repeat("net user alice /active:no\n", n)),
+        ("ConvertTo-SecureString", lambda n: repeat(
+            f"ConvertTo-SecureString '{secret}' -AsPlainText -Force\n", n)),
+        ("ConvertTo-SecureString near miss", lambda n: repeat(
+            "ConvertTo-SecureString $variable\n", n)),
+        ("ConvertTo-SecureString unclosed", lambda n: "ConvertTo-SecureString '" + "a" * max(0, n - 24)),
+        ("quotes that lead nowhere", lambda n: repeat("'a", n)),
+        ("only single quotes", lambda n: "'" * n),
+        ("only double quotes", lambda n: '"' * n),
+        ("JSON in a CSV cell", lambda n: repeat('{""id"":""7"",""name"":""x""}', n)),
+        ("quotes beside the command", lambda n: "ConvertTo-SecureString $x\n" + "'" * n),
+        ("backtick quotes beside the command", lambda n: "ConvertTo-SecureString $x\n" + '"`' * (n // 2)),
+        ("cmdkey switches", lambda n: repeat("cmdkey /", n)),
+        ("one cmdkey, many switches", lambda n: "cmdkey" + " /a" * (n // 3)),
+        ("net user switches", lambda n: "net user" + " /a" * (n // 3)),
+        ("ssh and nothing", lambda n: repeat("ssh -a b c ", n)),
+        ("doubled quotes", lambda n: "net user alice '" + "''" * (n // 2)),
+        ("backticks", lambda n: 'net user alice "' + "`" * n),
+        ("many slash c", lambda n: repeat("/c net user ", n)),
+        ("cmdkey", lambda n: repeat(f"cmdkey /add:host /user:alice /pass:{secret}\n", n)),
+        ("cmdkey near miss", lambda n: repeat("cmdkey /add:host /user:alice\n", n)),
+        ("cmdkey unclosed quote", lambda n: "cmdkey /add:host /user:alice /pass:\"" + "a" * max(0, n - 45)),
+    ]
+    for label, build in builders:
+        short_text = build(16384)
+        long_text = build(65536)
+        short = long = float("inf")
+        for done in range(1, _ROUNDS + 1):
+            short = min(short, _per_call(_mask_text, short_text))
+            long = min(long, _per_call(_mask_text, long_text))
+            if done >= 2 and long <= 8 * short:
+                break
+        assert long < 1.0, f"{label}: {long:.2f} s for one text of {len(long_text)}"
+        assert long <= 8 * short, (
+            f"{label}: len {len(short_text)} -> {len(long_text)} took "
+            f"{short * 1000:.3f} ms -> {long * 1000:.3f} ms "
+            f"(ratio {long / short:.2f}x)"
+        )

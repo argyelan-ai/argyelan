@@ -700,6 +700,137 @@ def test_restore_loads_staging_swaps_then_drops_old_after_start(env):
     assert _mission_control_dbs(env) == ["mission_control"]
 
 
+def _dump_after_sql(env, sql: str) -> Path:
+    r = _psql(env.pg, sql)
+    assert r.returncode == 0, r.stderr
+    dump = env.repo / f"devices-{uuid.uuid4().hex[:8]}.sql.gz"
+    dump.write_bytes(_pg_dump_gz(env))
+    return dump
+
+
+def test_restore_ends_open_and_asked_visits(env):
+    dump = _dump_after_sql(env, """
+        CREATE TABLE device_visits (
+            id uuid PRIMARY KEY,
+            state text NOT NULL,
+            ended_at timestamptz,
+            ended_why text,
+            CHECK (state IN ('asked', 'open', 'declined', 'ended', 'lapsed')),
+            CHECK (ended_why IS NULL OR ended_why IN ('time', 'person', 'locked', 'removed',
+                  'key_changed', 'chat_deleted', 'restored', 'unanswered', 'switched_off', 'lengthened')),
+            CHECK ((state IN ('asked', 'open')) = (ended_at IS NULL)),
+            CHECK (state <> 'ended' OR ended_why IS NOT NULL)
+        );
+        INSERT INTO device_visits VALUES
+            ('00000000-0000-0000-0000-000000000001', 'open', NULL, NULL),
+            ('00000000-0000-0000-0000-000000000002', 'asked', NULL, NULL),
+            ('00000000-0000-0000-0000-000000000003', 'declined', now(), NULL),
+            ('00000000-0000-0000-0000-000000000004', 'lapsed', now(), NULL),
+            ('00000000-0000-0000-0000-000000000005', 'ended', now(), 'person');
+    """)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _rows(env.pg) == 5
+    restored = _psql(env.pg,
+                     "select count(*) from device_visits "
+                     "where state = 'ended' and ended_why = 'restored' and ended_at is not null")
+    assert restored.stdout.strip() == "2", restored.stderr
+    unchanged = _psql(env.pg,
+                      "select count(*) from device_visits "
+                      "where (state = 'declined' or state = 'lapsed') and ended_why is null")
+    assert unchanged.stdout.strip() == "2", unchanged.stderr
+    old_end = _psql(env.pg,
+                    "select count(*) from device_visits "
+                    "where id = '00000000-0000-0000-0000-000000000005' and ended_why = 'person'")
+    assert old_end.stdout.strip() == "1", old_end.stderr
+
+
+def test_restore_marks_running_command_unknown_and_keeps_holds(env):
+    holds_until = "2030-01-01 00:00:00+00"
+    dump = _dump_after_sql(env, f"""
+        CREATE TABLE device_runs (
+            id uuid PRIMARY KEY,
+            state text NOT NULL,
+            holds boolean NOT NULL,
+            holds_until timestamptz NOT NULL,
+            reason text,
+            CHECK (state IN ('running', 'ok', 'failed', 'stopped', 'unknown')),
+            CHECK (state <> 'running' OR holds),
+            CHECK (state IN ('running', 'unknown') OR NOT holds)
+        );
+        INSERT INTO device_runs VALUES
+            ('00000000-0000-0000-0000-000000000001', 'running', true, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000002', 'ok', false, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000003', 'failed', false, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000004', 'stopped', false, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000005', 'unknown', true, '{holds_until}', NULL);
+    """)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _rows(env.pg) == 5
+    row = _psql(env.pg,
+                "select state, reason, holds, holds_until = timestamptz '2030-01-01 00:00:00+00' "
+                "from device_runs where id = '00000000-0000-0000-0000-000000000001'")
+    assert row.stdout.strip() == "unknown|restarted|t|t", row.stdout + row.stderr
+    others = _psql(env.pg,
+                   "select count(*) from device_runs "
+                   "where id <> '00000000-0000-0000-0000-000000000001' "
+                   "and ((state = 'ok' and not holds) or (state = 'failed' and not holds) "
+                   "or (state = 'stopped' and not holds) or (state = 'unknown' and holds))")
+    assert others.stdout.strip() == "4", others.stderr
+
+
+def test_restore_of_dump_without_device_tables_goes_on(env):
+    dump = _make_backup(env)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _rows(env.pg) == 5
+    absent = _psql(env.pg,
+                   "select to_regclass('device_visits') is null "
+                   "and to_regclass('device_runs') is null")
+    assert absent.stdout.strip() == "t", absent.stderr
+
+
+def test_error_while_ending_visits_stops_restore_with_live_database_untouched(env):
+    dump = _dump_after_sql(env, """
+        CREATE TABLE device_visits (
+            id uuid PRIMARY KEY,
+            state text NOT NULL,
+            ended_at timestamptz,
+            ended_why text
+        );
+        INSERT INTO device_visits VALUES
+            ('00000000-0000-0000-0000-000000000001', 'open', NULL, NULL);
+        CREATE FUNCTION refuse_update() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            RAISE EXCEPTION 'refuse_update';
+        END;
+        $$;
+        CREATE TRIGGER refuse_update BEFORE UPDATE ON device_visits
+            FOR EACH ROW EXECUTE FUNCTION refuse_update();
+    """)
+    _psql(env.pg, "insert into notes values (42, 'later')")
+
+    r = env.run("restore", str(dump), "--yes", "--no-safety-copy", stdin="")
+
+    assert r.returncode != 0
+    assert "RESTORE FAILED" in r.stderr
+    assert "swap did not happen" in r.stderr
+    assert _rows(env.pg) == 6
+    live = _psql(env.pg, "select state from device_visits "
+                         "where id = '00000000-0000-0000-0000-000000000001'")
+    assert live.stdout.strip() == "open", live.stdout + live.stderr
+
+
 def test_broken_gzip_stream_during_load_keeps_old_data_and_names_leftover(env, tmp_path):
     """The measured bug: gunzip dies while loading; psql commits a partial
     copy at EOF. That copy must be a side database, never the live one."""

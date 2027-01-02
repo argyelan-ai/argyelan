@@ -358,6 +358,67 @@ _JSON_KEY_SECRET = re.compile(
 #: taken for a credential; the authority ends at the first ``/``.
 _URL_USERINFO_SECRET = re.compile(r"(://[^/\s:@]+:)[^/@\s]+(@)")
 
+#: A quoted value of PowerShell or cmd. A quote inside is written twice, or
+#: behind a backtick in double quotes; without that its rest stayed readable.
+#: ``\"…\"`` is the same inside a JSON string or a quoted ``-Command``. Every
+#: repeat here and below has an end: from each start of a long line without a
+#: match it is read again, and without an end that was quadratic.
+_QUOTED = (
+    r"(?:\\\"(?P<eq>(?:[^\"\\\r\n]|\\[^\"\r\n]){1,256}+)\\\""
+    r"|\"(?P<dq>(?:[^\"\r\n`]|`.|\"\"){1,256}+)\""
+    r"|'(?P<sq>(?:[^'\r\n]|''){1,256}+)')"
+)
+_QUOTED_WORD = r"\\?\"[^\"\r\n]{1,128}\"|'[^'\r\n]{1,128}'"
+#: ``/add``, ``/user:"pc\alice"``
+_SWITCH = rf"(?:[ \t]+/(?:{_QUOTED_WORD}|[^\s;|&<>()\"']){{1,128}}+)"
+
+#: Windows ``net user <account> <password>``. Only at a command position (also
+#: behind ``cmd /c``, ``-Command``, ``--``, ``sudo``, ``powershell``, ``ssh <host>``
+#: and ``psexec <host>``), so an ordinary sentence ("the net user count grew")
+#: stays readable. Switches (`/add`, `/active:no`, …) may stand before the
+#: account, between account and password, or after it (left untouched). ``*``
+#: asks for a password and is not one.
+_NET_USER_PASSWORD = re.compile(
+    r"(?i)(?P<start>^|[\r\n;|&>(){}`$#:\"'\\\[]"
+    r"|(?<!\S)(?:/[ck]|--|-c(?:ommand)?|sudo|powershell(?:\.exe)?|pwsh"
+    r"|(?:ssh|psexec(?:\.exe)?)(?:[ \t]+-\S{1,128}+(?:[ \t]+[^\s-]\S{0,127}+)?){0,6}[ \t]+\S{1,128}+)(?=[ \t]))"
+    r"(?P<prefix>[ \t]*(?:net|net\.exe|net1(?:\.exe)?)[ \t]+user\b"
+    rf"{_SWITCH}{{0,12}}[ \t]+(?!/)(?:{_QUOTED_WORD}|[^\s;|&<>()\"'`]){{1,128}}+{_SWITCH}{{0,12}}[ \t]+)"
+    rf"(?:{_QUOTED}|(?P<plain>[^\s;/|&<>()\"'][^\s;|&<>]*))"
+)
+
+#: ``ConvertTo-SecureString '<text>'``, also with double quotes or none, with
+#: ``-String``, ``-AsPlainText`` and ``-Force`` in any order and any case. A
+#: variable or an expression (``ConvertTo-SecureString $variable``) stays.
+_CONVERT_TO_SECURE_STRING = re.compile(
+    r"(?i)(?P<prefix>\bConvertTo-SecureString\b"
+    r"(?:[ \t]+-(?:String|AsPlainText|Force)\b(?::\$true)?){0,6}[ \t:]+\(?)"
+    rf"(?:{_QUOTED}|(?<!\()(?P<plain>[^\s;|&<>()\"'$@\\`-][^\s;|&<>()]*))"
+)
+
+#: The text piped in: ``'<text>' | ConvertTo-SecureString -AsPlainText``.
+_PIPED_SECURE_STRING = re.compile(
+    rf"(?i)(?P<prefix>){_QUOTED}(?=[ \t]*\|[ \t]*ConvertTo-SecureString\b)"
+)
+
+#: ``cmdkey … /pass:<text>`` (also ``/p:``), quoted or unquoted; only the
+#: secret goes, the switches and the quotes stay. ``/password:`` and
+#: ``/compass:`` are not ``/pass:``.
+_CMDKEY_PASSWORD = re.compile(
+    rf"(?i)(?P<prefix>\bcmdkey(?:\.exe)?\b{_SWITCH}{{0,12}}?[ \t]+/(?:pass|p):)"
+    rf"(?:{_QUOTED}|(?P<plain>[^\s;|&<>\"'][^\s;|&<>]*))"
+)
+
+
+def _hide_windows(m: re.Match[str], marker: str) -> str:
+    """The command and the quotes stay, the value goes."""
+    found = m.groupdict()
+    head = (found.get("start") or "") + found["prefix"]
+    for name, quote in (("eq", '\\"'), ("dq", '"'), ("sq", "'")):
+        if found[name] is not None:
+            return f"{head}{quote}{marker}{quote}"
+    return m.group(0) if found["plain"] == "*" else f"{head}{marker}"
+
 
 def _form_private_keys(text: str, marker: str) -> str:
     return _redact_private_key_blocks(text, marker)
@@ -413,6 +474,23 @@ def _form_url_userinfo(text: str, marker: str) -> str:
     )
 
 
+def _form_net_user(text: str, marker: str) -> str:
+    return _NET_USER_PASSWORD.sub(lambda m: _hide_windows(m, marker), text)
+
+
+def _form_convert_secure_string(text: str, marker: str) -> str:
+    # The piped form can begin at any quote, so it may not run over every text.
+    if "convertto-securestring" not in text.casefold():
+        return text
+    for pattern in (_CONVERT_TO_SECURE_STRING, _PIPED_SECURE_STRING):
+        text = pattern.sub(lambda m: _hide_windows(m, marker), text)
+    return text
+
+
+def _form_cmdkey(text: str, marker: str) -> str:
+    return _CMDKEY_PASSWORD.sub(lambda m: _hide_windows(m, marker), text)
+
+
 def _make_log_form(
     pattern: re.Pattern[str],
     replacement: str | Callable[[re.Match[str]], str],
@@ -440,6 +518,9 @@ FORMS: tuple[tuple[str, Callable[[str, str], str]], ...] = (
     ("cli_flag_secret", _form_cli_flag),
     ("json_key_secret", _form_json_key),
     ("url_userinfo_secret", _form_url_userinfo),
+    ("net_user_password", _form_net_user),
+    ("convert_to_secure_string", _form_convert_secure_string),
+    ("cmdkey_password", _form_cmdkey),
 )
 
 
@@ -462,6 +543,7 @@ _NEW_MARKERS = (
     "age-secret-key-1", "hooks.slack.com/services/", "eyj",
     "token", "secret", "password", "api_key", "api-key", "apikey",
     "cookie:", "authorization:",
+    "net ", "net\t", "net.exe", "net1", "convertto-securestring", "cmdkey",
 )
 
 
