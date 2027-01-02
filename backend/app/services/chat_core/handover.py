@@ -56,6 +56,7 @@ from app.config import settings
 from app.models.chat_record import Chat, ChatEvent, ChatMove, ChatSession, ChatSetAside
 from app.services import chat_record
 from app.services.chat_core import compare, shadow, write
+from app.services.chat_core.revisions import MOVE as REVISION_MOVE
 from app.services.chat_core.journal import CARD_KINDS, CORE_KEYS, Cut, CutUnknown, Entry, keys_digest
 from app.services.chat_record_import import agent_snapshot
 from app.utils import utcnow
@@ -753,7 +754,8 @@ async def _planned(db: AsyncSession, chat_id: uuid.UUID, copy: _Copy, cleared: d
         # Asked for all the same: the copy as it is, and nothing beside it.
         return _Plan(ready=[r for r in rows if r["source_key"] not in standing], aside=sorted(standing - in_copy), standing=stood)
     aside = ChatSetAside.__table__
-    moved = select(ChatMove.id).where(ChatMove.chat_id == chat_id, ChatMove.direction != "back")
+    moved = select(ChatMove.id).where(
+        ChatMove.chat_id == chat_id, ChatMove.direction.not_in(("back", REVISION_MOVE)))
     if since is not None:
         moved = moved.where(ChatMove.at > since)
     gone = (await db.execute(select(aside.c.move_id, aside.c.source_key, aside.c.ts).where(
@@ -907,7 +909,7 @@ async def _since_the_last_way_back(db: AsyncSession, chat_id: uuid.UUID) -> tupl
     looked like when it moved since (``Cut.fingerprint``)."""
     since, then = None, {}
     for m in (await db.execute(select(ChatMove.direction, ChatMove.at, ChatMove.copies).where(
-            ChatMove.chat_id == chat_id).order_by(ChatMove.at))).all():
+            ChatMove.chat_id == chat_id, ChatMove.direction != REVISION_MOVE).order_by(ChatMove.at))).all():
         if m.direction == "back":
             since, then = m.at, {}
         else:
@@ -974,7 +976,7 @@ async def moves(chat_id: uuid.UUID | None = None) -> list[dict[str, Any]]:
     aside = ChatSetAside.__table__
     async with database.async_session_maker() as db:
         left = dict((await db.execute(select(aside.c.move_id, func.count()).group_by(aside.c.move_id))).all())
-        query = select(ChatMove).order_by(ChatMove.at.desc())
+        query = select(ChatMove).where(ChatMove.direction != REVISION_MOVE).order_by(ChatMove.at.desc())
         found = (await db.execute(query if chat_id is None else query.where(ChatMove.chat_id == chat_id))).scalars().all()
         return [{"move": str(m.id), "chat": str(m.chat_id), "direction": m.direction, "at": m.at.isoformat(timespec="seconds"),
                  **m.counts, "still_set_aside": left.get(m.id, 0)} for m in found]

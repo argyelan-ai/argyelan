@@ -234,6 +234,15 @@ def _request_closed(f: dict[str, Any], line: dict[str, Any]) -> None:
     f["requests"].pop(_text(line.get("key"), 300) or "", None)
 
 
+def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
+    """The path from the anchor on was abandoned: what waited there closes.
+    A Stop's note stays out of the new path, and cost stays (it was spent)."""
+    f["requests"] = {}
+    f["lastStop"] = None
+    for name in ("todo", "todos", "plan", "plans"):
+        f.pop(name, None)
+
+
 def _state(f: dict[str, Any], line: dict[str, Any]) -> None:
     held = f["settings"]
     for name in ("model", "effort", "mode", "title"):
@@ -294,6 +303,7 @@ _LINES = {
     "opened": _opened, "closed": _closed, "message": _message, "alive": _still_open,
     "turn_started": _turn_started, "turn_ended": _turn_ended, "entry": _entry, "helper": _helper, "stopped": _stopped,
     "request_opened": _request_opened, "request_closed": _request_closed, "state": _state, "compaction": _compaction,
+    "revised": _revised,
 }
 
 

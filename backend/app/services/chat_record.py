@@ -45,6 +45,7 @@ from app.models.chat_record import (
     Chat,
     ChatEvent,
     ChatMove,
+    ChatRevision,
     ChatSentAnswer,
     ChatSentMessage,
     ChatSession,
@@ -1178,6 +1179,7 @@ async def purge_chat(session: AsyncSession, chat: Chat) -> None:
     # What a move set aside is the chat's as well: deleted is gone.
     await session.execute(delete(ChatSetAside).where(ChatSetAside.chat_id == chat.id))
     await session.execute(delete(ChatMove).where(ChatMove.chat_id == chat.id))
+    await session.execute(delete(ChatRevision).where(ChatRevision.chat_id == chat.id))
     sessions = ChatSession.__table__
     has_sessions = (
         await session.execute(sa_select(func.count()).select_from(sessions).where(sessions.c.chat_id == chat.id))
@@ -1205,7 +1207,10 @@ async def forget_set_aside(session: AsyncSession, *, before: datetime) -> int:
     message whose words MC still has, the bare key stays: it alone says that
     the agent has begun it, and without it the message would wait again."""
     rows, sent = ChatSetAside.__table__, ChatSentMessage.__table__
-    old = sa_select(ChatMove.__table__.c.id).where(ChatMove.__table__.c.at < before)
+    # A revision's group goes only with its chat, never after this deadline.
+    revisions = sa_select(ChatRevision.__table__.c.revision_id)
+    old = sa_select(ChatMove.__table__.c.id).where(
+        ChatMove.__table__.c.at < before, ChatMove.__table__.c.id.not_in(revisions))
     begun = exists().where(sent.c.chat_id == rows.c.chat_id, rows.c.source_key == "msg:" + sent.c.message_id)
     await session.execute(delete(rows).where(rows.c.move_id.in_(old), ~begun))
     await session.execute(update(rows).where(rows.c.move_id.in_(old), rows.c.payload_hash.is_distinct_from(ONLY_THE_KEY)).values(
@@ -1218,7 +1223,8 @@ async def forget_set_aside(session: AsyncSession, *, before: datetime) -> int:
     standing = sa_select(moves.c.id).where(moves.c.direction != "back", ~exists().where(
         later.c.chat_id == moves.c.chat_id, later.c.direction == "back", later.c.at > moves.c.at))
     gone = await session.execute(delete(ChatMove).where(
-        ChatMove.at < before, ChatMove.id.not_in(left), ChatMove.id.not_in(standing)))
+        ChatMove.at < before, ChatMove.id.not_in(left), ChatMove.id.not_in(standing),
+        ChatMove.id.not_in(revisions)))
     await session.commit()
     return gone.rowcount
 
@@ -1379,8 +1385,10 @@ async def purge_cleared(session: AsyncSession, *, now: datetime | None = None, d
             if there:
                 await core_write.forget_before(session, chat_id, point)
         aside = ChatSetAside.__table__
+        revisions = sa_select(ChatRevision.__table__.c.revision_id)
         await session.execute(delete(aside).where(
-            aside.c.chat_id == chat_id, or_(aside.c.ts <= point, and_(aside.c.ts.is_(None), aside.c.created_at <= point))))
+            aside.c.chat_id == chat_id, aside.c.move_id.not_in(revisions),
+            or_(aside.c.ts <= point, and_(aside.c.ts.is_(None), aside.c.created_at <= point))))
         # The words MC sent go with their entries. One that was sent before
         # the clear and whose turn began after it keeps both.
         sent = ChatSentMessage.__table__
