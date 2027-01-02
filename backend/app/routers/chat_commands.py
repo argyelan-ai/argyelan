@@ -30,10 +30,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import database
 from app.auth import Role, require_role
+from app.config import settings
 from app.database import get_session, release_session
 from app.routers.chat_files import MAX_LIMIT, chat_folders, list_files
 from app.services import agent_chat_input as chat_input
-from app.services import chat_attachment_shelf, chat_messages, chat_record, chat_stops
+from app.services import chat_attachment_shelf, chat_messages, chat_record, chat_stops, device_visits
 from app.services.acp_chat_transport import AcpChatUnreachableError, headless_chat_kind, transport_for
 from app.services.chat_core import home, read
 from app.services.chat_place import Place, Refused, place_of, reaching, ready, refusal, waited_too_long
@@ -330,25 +331,65 @@ async def cancel(
     return said
 
 
+_device_stops: set[asyncio.Task] = set()
+
+
+async def _stop_devices(chat_id: uuid.UUID) -> bool:
+    """Whether a command of this chat ran on a device. A failure never fails the chat's own stop."""
+    try:
+        return await device_visits.stop_runs(chat_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("device stop of chat %s failed kind=%s", chat_id, type(exc).__name__)
+        return False
+
+
 async def _stop(place: Place, body: CancelBody) -> dict[str, Any]:
+    """The chat's stop, and beside it the commands it runs on devices (ADR-129): stopping the program ends only
+    ``mc`` in the chat's computer, not the command on the device. The windows stay open."""
+    if not settings.chat_devices:
+        async with _said_as_a_code(place):
+            return await _stop_chat(place, body)
+
+    def devices() -> asyncio.Task:
+        task = asyncio.create_task(_stop_devices(place.chat.id))
+        _device_stops.add(task)  # goes on when the answer does not wait any longer
+        task.add_done_callback(_device_stops.discard)
+        return task
+
+    async with _said_as_a_code(place):
+        # With a named turn nothing may be touched before it is known that this turn was stopped.
+        stopping = devices() if body.turn is None else None
+        try:
+            said = await _stop_chat(place, body)
+        except Refused as exc:
+            if stopping is None or exc.reason != "nothing_running" or not await stopping:
+                raise
+            return {"withdrawn": [], "kept": []}
+        if stopping is None and said.get("stopped") is not False:
+            stopping = devices()
+        if stopping is not None:
+            await asyncio.wait({stopping}, timeout=device_visits.END_WAIT_S)
+        return said
+
+
+async def _stop_chat(place: Place, body: CancelBody) -> dict[str, Any]:
     take_back = _ids(body.takeBack) if isinstance(body.takeBack, list) else body.takeBack
     others = None if body.others is None else _ids(body.others)
     ignored = sum(len(sent) - len(read_) for sent, read_ in ((body.takeBack, take_back), (body.others, others)) if isinstance(sent, list))
-    async with _said_as_a_code(place):
-        if headless_chat_kind(place.agent) is None:
-            if body.turn is not None:
-                raise Refused("unsupported")  # nobody can say which turn runs
-            await chat_input.send_keys(place.agent, ["Escape"], **place.chat_kw)
-            return {"withdrawn": [], "kept": []}
-        # A Stop never starts a place; it waits only for a hand over, never
-        # for an answer (the hold of a send ends when the daemon has it).
-        async with reaching(place, wake=False) as outcome:
-            if not ready(outcome):
-                if outcome.status != "asleep":
-                    raise refusal(outcome)
-                said = await chat_messages.stop_asleep(place, take_back, body.turn, others)
-                return {**said, **({"ignored": ignored} if ignored else {})}
-            return await _stop_running(place, body, take_back, others, ignored)
+    if headless_chat_kind(place.agent) is None:
+        if body.turn is not None:
+            raise Refused("unsupported")  # nobody can say which turn runs
+        await chat_input.send_keys(place.agent, ["Escape"], **place.chat_kw)
+        return {"withdrawn": [], "kept": []}
+    # A Stop never starts a place; it waits only for a hand over, never
+    # for an answer (the hold of a send ends when the daemon has it).
+    async with reaching(place, wake=False) as outcome:
+        if not ready(outcome):
+            if outcome.status != "asleep":
+                raise refusal(outcome)
+            said = await chat_messages.stop_asleep(place, take_back, body.turn, others)
+            return {**said, **({"ignored": ignored} if ignored else {})}
+        return await _stop_running(place, body, take_back, others, ignored)
 
 
 async def _stop_running(place: Place, body: CancelBody, take_back: bool | list[str], others: list[str] | None,

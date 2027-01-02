@@ -1070,6 +1070,9 @@ async def delete_chat(session: AsyncSession, chat: Chat) -> Chat:
         raise ChatRecordConflict("default_chat")
     if chat.deleted_at is not None:
         return chat
+    from app.services import device_visits
+
+    await device_visits.end_chat_deleted_in_session(session, [chat.id])
     now = utcnow()
     chat.deleted_at = now
     if chat.archived_at is None:
@@ -1094,6 +1097,10 @@ async def delete_chats_of_agent(session: AsyncSession, agent_id: uuid.UUID) -> i
         )
     ).all()
     now = utcnow()
+    if chats:
+        from app.services import device_visits
+
+        await device_visits.end_chat_deleted_in_session(session, [chat.id for chat in chats])
     for chat in chats:
         chat.deleted_at = now
         if chat.archived_at is None:
@@ -1143,15 +1150,22 @@ async def purge_chat(session: AsyncSession, chat: Chat) -> None:
     native sessions stay routed to it and are never re-imported into the
     agent's default chat. Does not commit; ``reference_cleanup.remove_files``
     after it takes the chat's files from the disk."""
+    if chat.deleted_at is None:
+        raise ChatRecordConflict("not_deleted")
+    if chat.purged_at is not None:
+        return
+    from app.services import chat_attachments, device_visits
+    from app.services.chat_core import shadow as core_shadow
+
+    # Before the chat row goes (its foreign key would hide chat_id), and in
+    # the module's lock order: devices first, then the chat row.
+    await device_visits.forget_chat_devices(session, chat.id)
     if await _held(session, chat) is None:
         return
     if chat.deleted_at is None:
         raise ChatRecordConflict("not_deleted")
     if chat.purged_at is not None:
         return
-    from app.services import chat_attachments
-    from app.services.chat_core import shadow as core_shadow
-
     await core_write.forget_chat(session, chat.id)
     async with core_shadow.also(session, chat.id) as there:
         if there:
@@ -1234,26 +1248,33 @@ async def purge_expired(session: AsyncSession, *, now: datetime | None = None, d
     from app.services import reference_cleanup
 
     cutoff = (now or utcnow()) - timedelta(days=days)
-    rows = (
+    # Ids only: a rollback below makes every loaded row unreadable.
+    ids = (
         await session.exec(
-            select(Chat).where(
+            select(Chat.id).where(
                 Chat.deleted_at.isnot(None), Chat.deleted_at < cutoff, Chat.purged_at.is_(None)
             )
         )
     ).all()
     purged = 0
-    for chat in rows:
-        # One commit per chat: never hold the locks of several chats. Asked
-        # again under its lock: one restored meanwhile keeps all of it, its
-        # place too.
-        fresh = await _held(session, chat)
+    for chat_id in ids:
+        # One commit per chat: never hold the locks of several chats. The
+        # row is read again under the purge's own lock, after its devices;
+        # one restored meanwhile keeps all of it, its place too.
+        fresh = (await session.exec(
+            select(Chat).where(Chat.id == chat_id).execution_options(populate_existing=True)
+        )).first()
         deleted = _aware(fresh.deleted_at) if fresh is not None else None
         if fresh is None or fresh.purged_at is not None or deleted is None or deleted >= cutoff:
             await session.commit()
             continue
+        place_id = fresh.place_id
+        try:
+            await purge_chat(session, fresh)
+        except ChatRecordConflict:
+            await session.rollback()
+            continue
         purged += 1
-        place_id = chat.place_id
-        await purge_chat(session, chat)
         await session.commit()
         await reference_cleanup.remove_files(session)
         if place_id is not None:

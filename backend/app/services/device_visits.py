@@ -17,13 +17,15 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import and_, case, delete, or_, update
+from sqlalchemy import and_, case, delete, event, or_, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.orm import Session, SessionTransaction
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -32,6 +34,7 @@ from app.database import release_session
 from app.config import settings
 from app.device_names import valid_slug
 from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit, RUN_LIMIT_S
+from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat, ChatSentMessage
 from app.models.credential import Credential
 from app.models.host import Host
@@ -296,13 +299,13 @@ async def _run_changed(session: AsyncSession, statement) -> bool:
     return True
 
 
-async def _write_run(statement) -> bool:
-    """``_run_changed`` in a session of its own, again when the database breaks it off: what the device said would
-    be lost for good, and the statement only hits the state it names."""
+async def _again(work: Callable[[AsyncSession], Awaitable[bool]]) -> bool:
+    """One write in a session of its own, again when the database breaks it off: what the device said would be lost
+    for good, and the write only hits the state it names."""
     for wait in (0.1, 0.4, 1.6, None):
         try:
             async with database.async_session_maker() as session:
-                return await _run_changed(session, statement)
+                return await work(session)
         except DBAPIError as exc:
             if wait is None:
                 raise
@@ -311,31 +314,62 @@ async def _write_run(statement) -> bool:
     return False
 
 
-async def _finish_run(run_id: uuid.UUID, ended: Ended) -> None:
-    """What the run's own connection said, in one atomic UPDATE. An end line counts also when somebody had asked
-    for the stop meanwhile (``unknown`` by then); nothing else ever makes an ``unknown`` run look like done."""
+async def _write_run(statement) -> bool:
+    return await _again(lambda session: _run_changed(session, statement))
+
+
+def _ended_values(ended: Ended, *, stop_asked: bool, purged: bool) -> dict[str, Any]:
     now, word = utcnow(), ended.word
     values: dict[str, Any] = {
-        "output": ended.output, "output_cut": bool(ended.cut), "masked": int(ended.masked),
+        "output": None if purged else ended.output,
+        "output_cut": bool(ended.cut),
+        "masked": int(ended.masked),
     }
     if word == "done":
         failed = ended.exit_code != 0
         values |= {"state": "failed" if failed else "ok", "reason": None,
                    "exit_code": ended.exit_code, "ended_at": now, "holds": False}
     elif word == "not_sent":
-        asked = DeviceRun.stop_asked_at.is_not(None)
-        values |= {"state": case((asked, "stopped"), else_="failed"),
-                   "reason": case((asked, "stopped"), else_="not_sent"),
+        word_after = "stopped" if stop_asked else "failed"
+        values |= {"state": word_after, "reason": "stopped" if stop_asked else "not_sent",
                    "exit_code": None, "ended_at": now, "holds": False}
     elif word in ("stopped", "time_limit", "no_job"):
         values |= {"state": "failed" if word == "no_job" else "stopped", "reason": _mask(word),
                    "exit_code": None, "ended_at": now, "holds": False}
     else:
         values |= {"state": "unknown", "reason": _mask(word)}
-    await _write_run(update(DeviceRun)
-                     .where(DeviceRun.id == run_id, DeviceRun.state.in_(("running", "unknown")))
-                     .values(**values))
-    logger.info("device run %s ended word=%s", run_id, word)
+    return values
+
+
+async def _apply_end(session: AsyncSession, run_id: uuid.UUID, ended: Ended) -> bool:
+    row = (await session.exec(
+        select(DeviceRun)
+        .where(DeviceRun.id == run_id, DeviceRun.state.in_(("running", "unknown")))
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )).first()
+    if row is None:
+        await session.rollback()
+        return False
+    visit = await session.get(DeviceVisit, row.visit_id)
+    chat = await session.get(Chat, visit.chat_id) if visit is not None and visit.chat_id is not None else None
+    purged = visit is None or visit.chat_id is None or chat is None or chat.purged_at is not None
+    values = _ended_values(ended, stop_asked=row.stop_asked_at is not None, purged=purged)
+    for name, value in values.items():
+        setattr(row, name, value)
+    if chat is not None:
+        await chat_devices_state.changed(session, chat.id)
+    await session.commit()
+    return True
+
+
+async def _finish_run(run_id: uuid.UUID, ended: Ended) -> None:
+    """What the run's own connection said, atomically on the locked run row.
+    An end line counts also when somebody had asked for the stop meanwhile
+    (``unknown`` by then); nothing else ever makes an ``unknown`` run look like
+    done. A chat deleted for good keeps no output that arrives afterwards."""
+    await _again(lambda session: _apply_end(session, run_id, ended))
+    logger.info("device run %s ended word=%s", run_id, ended.word)
 
 
 async def _look_once(run_id: uuid.UUID, target: Target, pid: int | None, pid_started: int | None) -> None:
@@ -386,18 +420,120 @@ async def _prove_stop(run_id: uuid.UUID, target: Target, pid: int, pid_started: 
     chat_devices.wake_removal()
 
 
-async def after_end_use(runs: list[tuple[uuid.UUID, int | None, int | None]],
-                        target: Target | None, *, lost: set[uuid.UUID] = frozenset()) -> None:
+@dataclass
+class _RunEnds:
+    #: run id, host id, pid, pid started
+    stopped: list[tuple[uuid.UUID, uuid.UUID | None, int | None, int | None]]
+    lost: set[uuid.UUID]
+    affected: set[uuid.UUID]
+    targets: dict[uuid.UUID | None, Target | None]
+
+
+async def _lock_ends(session: AsyncSession, *, now: datetime, why: str | None = None,
+                     end_visits: bool = False, host_id: uuid.UUID | None = None,
+                     chat_id: uuid.UUID | None = None, chat_ids: set[uuid.UUID] | None = None,
+                     run_id: uuid.UUID | None = None) -> _RunEnds:
+    """The one lock-ordered place that ends visits and/or marks runs to stop.
+    Order: device_access (host_id), device_visits (id), device_runs (id),
+    chats (id, through changed)."""
+    ids = set(chat_ids or ())
+    if chat_id is not None:
+        ids.add(chat_id)
+    host_ids: set[uuid.UUID] = {host_id} if host_id is not None else set()
+    if not host_ids:
+        hq = select(DeviceVisit.host_id).where(DeviceVisit.host_id.is_not(None))
+        if ids:
+            hq = hq.where(DeviceVisit.chat_id.in_(ids))
+        host_ids.update(h for h in (await session.exec(hq)).all() if h is not None)
+    accesses: dict[uuid.UUID, DeviceAccess] = {}
+    if host_ids:
+        rows = (await session.exec(
+            select(DeviceAccess).where(DeviceAccess.host_id.in_(sorted(host_ids)))
+            .order_by(DeviceAccess.host_id).with_for_update()
+            .execution_options(populate_existing=True)
+        )).all()
+        accesses = {a.host_id: a for a in rows}
+
+    # Only what can change: open ones, and those of a command that may still run.
+    visit_q = select(DeviceVisit).where(or_(
+        DeviceVisit.state.in_(("open", "asked")),
+        DeviceVisit.id.in_(select(DeviceRun.visit_id).where(
+            or_(DeviceRun.state == "running", DeviceRun.holds.is_(True)))),
+    ))
+    if ids:
+        visit_q = visit_q.where(DeviceVisit.chat_id.in_(ids))
+    if host_id is not None:
+        visit_q = visit_q.where(DeviceVisit.host_id == host_id)
+    visits = list((await session.exec(
+        visit_q.order_by(DeviceVisit.id).with_for_update()
+        .execution_options(populate_existing=True)
+    )).all())
+    visit_map = {v.id: v for v in visits}
+
+    affected: set[uuid.UUID] = set()
+    if end_visits:
+        for v in visits:
+            if v.state in ("open", "asked"):
+                v.state, v.ended_why, v.ended_at = "ended", why, now
+                if v.chat_id is not None:
+                    affected.add(v.chat_id)
+
+    run_q = select(DeviceRun)
+    if run_id is not None:
+        run_q = run_q.where(DeviceRun.id == run_id)
+    if ids:
+        run_q = run_q.where(DeviceRun.visit_id.in_(
+            select(DeviceVisit.id).where(DeviceVisit.chat_id.in_(ids))))
+    if host_id is not None:
+        run_q = run_q.where(DeviceRun.host_id == host_id)
+    if run_id is None and not ids and host_id is None:
+        runs = []
+    else:
+        run_q = run_q.where(or_(
+            DeviceRun.state == "running",
+            and_(DeviceRun.state == "unknown", DeviceRun.holds.is_(True)),
+        ))
+        runs = list((await session.exec(
+            run_q.order_by(DeviceRun.id).with_for_update()
+            .execution_options(populate_existing=True)
+        )).all())
+
+    stopped: list[tuple[uuid.UUID, uuid.UUID | None, int | None, int | None]] = []
+    lost: set[uuid.UUID] = set()
+    for run in runs:
+        visit = visit_map.get(run.visit_id)
+        run.stop_asked_at = now
+        if run.state == "running":
+            run.state = "unknown"
+        elif run.reason is not None:  # without one another end is proving it right now: both may say "stopped"
+            lost.add(run.id)
+        stopped.append((run.id, run.host_id, run.pid, run.pid_started))
+        if visit is not None and visit.chat_id is not None:
+            affected.add(visit.chat_id)
+
+    if affected:
+        from app.services import chat_devices_state as state
+
+        for cid in sorted(affected):
+            await state.changed(session, cid)
+    targets = {
+        hid: (chat_devices._target_of(access) if access is not None and access.host_key else None)
+        for hid, access in accesses.items()
+    }
+    return _RunEnds(stopped=stopped, lost=lost, affected=affected, targets=targets)
+
+
+async def _prove_ends(ends: _RunEnds) -> None:
     """Called outside the transaction after the end was committed: stop the
     tasks this process owns, wait at most END_WAIT_S, then end by a second
     connection. The caller never waits longer than END_WAIT_S. ``lost``: runs
     that were ``unknown`` before; seen gone, the device is free, and the word
     stays, because nobody knows how far the script came."""
-    if not runs:
+    if not ends.stopped:
         return
     deadline = time.monotonic() + END_WAIT_S
     active_tasks: list[asyncio.Task] = []
-    for run_id, _pid, _pid_started in runs:
+    for run_id, _host_id, _pid, _pid_started in ends.stopped:
         entry = _active.get(run_id)
         if entry is not None:
             entry.stop.set()
@@ -407,28 +543,137 @@ async def after_end_use(runs: list[tuple[uuid.UUID, int | None, int | None]],
         remaining = max(0.0, deadline - time.monotonic())
         if remaining > 0:
             await asyncio.wait(set(active_tasks), timeout=remaining)
-    if not active_tasks and all(pid is None and ps is None for _r, pid, ps in runs):
+    if not active_tasks and all(pid is None and ps is None for _r, _h, pid, ps in ends.stopped):
         chat_devices.wake_removal()
         return
-    ids = [rid for rid, _p, _s in runs]
-    remaining_runs: list[tuple[uuid.UUID, int, int]] = []
+    ids = [rid for rid, _h, _p, _s in ends.stopped]
+    remaining_runs: list[tuple[uuid.UUID, Target, int, int]] = []
     async with database.async_session_maker() as session:
         rows = list((await session.exec(
             select(DeviceRun).where(DeviceRun.id.in_(ids))
         )).all())
         for row in rows:
-            if row.state in ("running", "unknown") and row.holds and row.pid is not None \
-                    and row.pid_started is not None:
-                remaining_runs.append((row.id, row.pid, row.pid_started))
-    if target is None or not remaining_runs:
+            host_id = row.host_id
+            if host_id is None:
+                visit = await session.get(DeviceVisit, row.visit_id)
+                host_id = visit.host_id if visit is not None else None
+            target = ends.targets.get(host_id)
+            if target is not None and row.state in ("running", "unknown") and row.holds \
+                    and row.pid is not None and row.pid_started is not None:
+                remaining_runs.append((row.id, target, row.pid, row.pid_started))
+    if not remaining_runs:
         chat_devices.wake_removal()
         return
-    tasks = {_spawn((_look_once if rid in lost else _prove_stop)(rid, target, pid, ps))
-             for rid, pid, ps in remaining_runs}
+    tasks = {_spawn((_look_once if rid in ends.lost else _prove_stop)(rid, target, pid, ps))
+             for rid, target, pid, ps in remaining_runs}
     timeout = max(0.0, deadline - time.monotonic())
     if timeout > 0:
         await asyncio.wait(tasks, timeout=timeout)
     chat_devices.wake_removal()
+
+
+_PENDING_PROOF = "device_visits_pending_proof"
+
+
+def _queue_proof_after_commit(session: AsyncSession, ends: _RunEnds) -> None:
+    here = session.sync_session.get_nested_transaction() or session.sync_session.get_transaction()
+    session.info.setdefault(_PENDING_PROOF, []).append((here, ends))
+
+
+def _within(inner: SessionTransaction | None, outer: SessionTransaction | None) -> bool:
+    while inner is not None and inner is not outer:
+        inner = inner.parent
+    return inner is not None
+
+
+@event.listens_for(Session, "after_commit")
+def _prove_after_commit(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
+    root = session.get_transaction()
+    for here, ends in session.info.pop(_PENDING_PROOF, ()):
+        if _within(here, root):  # not of an earlier transaction that was closed without a commit
+            _spawn(_prove_ends(ends))
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _drop_proof_after_rollback(session: Session, over: SessionTransaction) -> None:
+    """Only what was asked inside the part that was taken back; the rest is still committed."""
+    if waiting := session.info.get(_PENDING_PROOF):
+        session.info[_PENDING_PROOF] = [item for item in waiting if not _within(item[0], over)]
+
+
+async def end_use_in_session(session: AsyncSession, host_id: uuid.UUID, why: str, *,
+                             chat_id: uuid.UUID | None = None) -> None:
+    """Shuts windows/asks on one device and marks its runs to stop, commits,
+    then proves their end outside the transaction."""
+    await session.flush()
+    ends = await _lock_ends(session, now=utcnow(), host_id=host_id, chat_id=chat_id,
+                            why=why, end_visits=True)
+    await session.commit()
+    if ends.stopped:
+        await _prove_ends(ends)
+
+
+async def stop_runs(chat: object, run: object = None) -> bool:
+    """Ends every running command of ``chat`` on every device (or one run),
+    keeping its windows open, and proves their end. True: at least one run was
+    marked to stop."""
+    chat_id = _chat_id(chat)
+    if run is not None and not isinstance(run, (str, uuid.UUID)) and hasattr(run, "id"):
+        run = run.id
+    run_id = _parse_uuid(run) if run is not None else None
+    async with database.async_session_maker() as session:
+        ends = await _lock_ends(session, now=utcnow(), chat_id=chat_id, run_id=run_id)
+        await session.commit()
+    if ends.stopped:
+        await _prove_ends(ends)
+    return bool(ends.stopped)
+
+
+async def end_chat_deleted_in_session(session: AsyncSession, chat_ids: object) -> None:
+    """For a chat hard/soft delete: ends its windows and asks with
+    ``chat_deleted`` in the caller's transaction and queues proof of its runs
+    after the commit, in the lock order access, visits, runs, chats."""
+    ids = {cid for cid in chat_ids if cid is not None}
+    if not ids:
+        return
+    ends = await _lock_ends(session, now=utcnow(), chat_ids=ids, why="chat_deleted", end_visits=True)
+    if ends.stopped:
+        _queue_proof_after_commit(session, ends)
+
+
+async def forget_chat_devices(session: AsyncSession, chat_id: uuid.UUID) -> None:
+    """Purge: clears why, commands, outputs and the chat's title from the
+    chat's visits and runs, before its row goes. Device, times, state and
+    how it ended stay. A run that still holds its device keeps its numbers."""
+    host_ids = set((await session.exec(
+        select(DeviceVisit.host_id).where(DeviceVisit.chat_id == chat_id, DeviceVisit.host_id.is_not(None))
+    )).all())
+    if host_ids:
+        (await session.exec(
+            select(DeviceAccess).where(DeviceAccess.host_id.in_(sorted(host_ids)))
+            .order_by(DeviceAccess.host_id).with_for_update()
+            .execution_options(populate_existing=True)
+        )).all()
+    visits = list((await session.exec(
+        select(DeviceVisit).where(DeviceVisit.chat_id == chat_id)
+        .order_by(DeviceVisit.id).with_for_update()
+        .execution_options(populate_existing=True)
+    )).all())
+    runs = list((await session.exec(
+        select(DeviceRun)
+        .where(DeviceRun.visit_id.in_(select(DeviceVisit.id).where(DeviceVisit.chat_id == chat_id)))
+        .order_by(DeviceRun.id).with_for_update()
+        .execution_options(populate_existing=True)
+    )).all())
+    for visit in visits:
+        visit.why = None
+        visit.command = None
+        visit.chat_title = None
+    for run in runs:
+        run.command = None
+        run.output = None
 
 
 # ── the run ─────────────────────────────────────────────────────────────────
@@ -561,6 +806,8 @@ async def ask_or_run(chat: object, run_id: object, device: object, why: object, 
 
     async with database.async_session_maker() as session:
         chat_row = await session.get(Chat, chat_id)
+        if chat_row is not None and chat_row.deleted_at is not None:
+            raise Refused("device_unknown", 404)
         # 4 device_unknown
         host = await _host_by_slug(session, device)
         if host.devices_hidden:
@@ -636,7 +883,7 @@ async def ask_or_run(chat: object, run_id: object, device: object, why: object, 
                 # Someone filed the ask first: the open ask never changes.
                 current = (await session.exec(
                     select(DeviceVisit).where(
-                        DeviceVisit.host_id == host.id, DeviceVisit.chat_id == chat_id,
+                        DeviceVisit.host_id == host_id, DeviceVisit.chat_id == chat_id,
                         DeviceVisit.ask_until.is_not(None),
                     ).order_by(DeviceVisit.created_at.desc())
                 )).first()
@@ -865,7 +1112,10 @@ async def allow(chat: object, device: object, visit: object, span: object, tz: o
 
         try:
             if changed:
-                await chat_devices_state.changed(session, chat_id)
+                await chat_devices_state.changed(session, chat_id)  # locks the chat
+                if (await session.exec(select(Chat.deleted_at).where(Chat.id == chat_id))).first() is not None:
+                    await session.rollback()
+                    raise Refused("visit_over")
             await session.commit()
         except IntegrityError:
             await session.rollback()
@@ -916,6 +1166,8 @@ async def _tell_visit(visit_id: uuid.UUID, *, tz: ZoneInfo | None = None) -> boo
     """Tells the chat once while the window is open; then sets told_at only
     when that worked. No person known: nothing said, told_at set, one line."""
     now = utcnow()
+    has_place = False
+    row_image = None
     async with database.async_session_maker() as session:
         visit = await session.get(DeviceVisit, visit_id)
         if visit is None or visit.told_at is not None:
@@ -949,12 +1201,34 @@ async def _tell_visit(visit_id: uuid.UUID, *, tz: ZoneInfo | None = None) -> boo
             name, user_id = visit.host_name, str(person)
             message_id = str(uuid.uuid5(visit.id, "open"))
             place_id, chat_id = chat.place_id, chat.id
+            if place_id is not None:
+                place_row = await session.get(ChatPlace, place_id)
+                if place_row is not None:
+                    has_place, row_image = True, place_row.image
             if tz is None:
                 text_key, when = "open_now", None
             else:
                 text_key, when = "open", ensure_aware(until).astimezone(tz).strftime("%H:%M")
 
     if person is not None:
+        if has_place:
+            from app.services import places
+
+            manager = places.manager()
+            try:
+                current = await manager._image_id()
+                if not isinstance(current, str) or not current:
+                    return False
+                if row_image != current:
+                    # Never in a running turn: refused busy leaves told_at
+                    # empty for the round to try after the turn.
+                    outcome = await manager.turn_off(place_id, wait=False, switched=True)
+                    if outcome.status not in ("done", "gone"):
+                        logger.info("device visit %s place off=%s waited", visit_id, outcome.status)
+                        return False
+            except Exception as exc:  # noqa: BLE001 — the round tries again
+                logger.warning("device visit %s image check failed kind=%s", visit_id, type(exc).__name__)
+                return False
         try:
             lang = await place_control.language_of(user_id)
             template = place_control.TEXTS[text_key].get(lang, place_control.TEXTS[text_key]["en"])
@@ -988,12 +1262,15 @@ async def _tell_visit(visit_id: uuid.UUID, *, tz: ZoneInfo | None = None) -> boo
 async def _orphans() -> None:
     """Runs that still say ``running`` although no task of this process (the only one that runs any) has them: the
     database was away when their end was to be written. Without a process number nothing was ever sent, and the
-    device is free; with one nobody saw the end, and the device is asked once."""
+    device is free; with one nobody saw the end, and the device is asked once. Somebody may have asked for the
+    stop before this round: then the word is ``unknown`` without a reason (a restored backup gives one, and there
+    a missing number proves nothing)."""
+    stopped_unsent = and_(DeviceRun.state == "unknown", DeviceRun.reason.is_(None), DeviceRun.pid.is_(None))
     async with database.async_session_maker() as session:
         rows = (await session.exec(
             select(DeviceRun, DeviceAccess)
             .outerjoin(DeviceAccess, DeviceAccess.host_id == DeviceRun.host_id)
-            .where(DeviceRun.state == "running", DeviceRun.holds.is_(True),
+            .where(or_(DeviceRun.state == "running", stopped_unsent), DeviceRun.holds.is_(True),
                    DeviceRun.started_at <= utcnow() - timedelta(seconds=ORPHAN_S))
         )).all()
         found = [(run.id, run.pid, run.pid_started,
@@ -1006,12 +1283,15 @@ async def _orphans() -> None:
         if pid is None:
             await _write_run(still.where(DeviceRun.pid.is_(None))
                              .values(state="failed", reason="not_sent", holds=False, ended_at=utcnow()))
+            await _write_run(update(DeviceRun).where(DeviceRun.id == run_id, stopped_unsent, DeviceRun.holds.is_(True))
+                             .values(state="stopped", reason="stopped", holds=False, ended_at=utcnow()))
         elif await _write_run(still.values(state="unknown", reason="connection_lost")) and target is not None:
             _spawn(_look_once(run_id, target, pid, pid_started))
         logger.warning("device run %s had no task any more", run_id)
 
 
-async def _lapse(session: AsyncSession, condition, why: str, now: datetime) -> set[uuid.UUID]:
+async def _lapse(session: AsyncSession, condition, why: str, now: datetime,
+                 state: str = "lapsed") -> set[uuid.UUID]:
     """Closes what is over; returns the chats. In the order of the ids, and a
     row somebody holds waits for the next round."""
     ids = list((await session.exec(
@@ -1019,7 +1299,7 @@ async def _lapse(session: AsyncSession, condition, why: str, now: datetime) -> s
     )).all())
     rows = (await session.execute(
         update(DeviceVisit).where(DeviceVisit.id.in_(ids), condition)
-        .values(state="lapsed", ended_at=now, ended_why=why)
+        .values(state=state, ended_at=now, ended_why=why)
         .execution_options(synchronize_session=False).returning(DeviceVisit.chat_id)
     )).all() if ids else []
     return {row[0] for row in rows if row[0] is not None}
@@ -1034,6 +1314,11 @@ async def round_once() -> None:
         affected = await _lapse(session, and_(DeviceVisit.state == "open", DeviceVisit.until <= now), "time", now)
         affected |= await _lapse(session, and_(DeviceVisit.state == "asked", DeviceVisit.ask_until <= now),
                                  "unanswered", now)
+        # A yes to a chat nobody had let in yet can cross with its deleting: neither sees the other.
+        affected |= await _lapse(session, and_(
+            DeviceVisit.state.in_(("open", "asked")),
+            DeviceVisit.chat_id.in_(select(Chat.id).where(Chat.deleted_at.is_not(None))),
+        ), "chat_deleted", now, state="ended")
         over = (await session.execute(
             update(DeviceRun)
             .where(DeviceRun.holds.is_(True), DeviceRun.holds_until <= now)

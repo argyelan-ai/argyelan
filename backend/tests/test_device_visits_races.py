@@ -17,7 +17,7 @@ from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit
 from app.models.chat_record import Chat
 from app.models.credential import Credential
 from app.models.host import Host
-from app.services import chat_devices, chat_devices_state, device_exec, device_visits
+from app.services import chat_devices, chat_devices_state, chat_record, device_exec, device_visits
 from app.services.device_exec import Ended
 from app.services.encryption import encrypt
 from tests.conftest import test_engine
@@ -313,3 +313,116 @@ async def test_a_run_ends_while_its_chat_sends_the_next_one_postgres(monkeypatch
             for left in (await s.exec(select(DeviceRun).where(DeviceRun.holds.is_(True)))).all():
                 await s.delete(left)
             await s.commit()
+
+
+async def _gate_changed_after_lock(monkeypatch):
+    original = chat_devices_state.changed
+    calls = []
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    async def changed(session, chat_id):
+        if not calls:
+            calls.append(chat_id)
+            started.set()
+            await gate.wait()
+        await original(session, chat_id)
+
+    monkeypatch.setattr(chat_devices_state, "changed", changed)
+    return started, gate
+
+
+async def test_stop_and_the_end_of_a_run_at_once_postgres(monkeypatch):
+    host, chat, visit = await _world()
+    rid = uuid.uuid4()
+    async with _s() as s:
+        s.add(DeviceRun(id=rid, visit_id=visit.id, host_id=host.id, command="c", limit_s=600, state="running",
+                        holds=True, holds_until=NOW + timedelta(minutes=11), started_at=NOW))
+        await s.commit()
+    started, gate = await _gate_changed_after_lock(monkeypatch)
+
+    async def run_end():
+        await device_visits._finish_run(rid, Ended("done", 0, "out"))
+        return True
+
+    async def stop():
+        return await device_visits.stop_runs(chat)
+
+    end = asyncio.create_task(run_end())
+    await asyncio.wait_for(started.wait(), 1)
+    stop_task = asyncio.create_task(stop())
+    await asyncio.sleep(0.02)
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(end, stop_task), 1)
+    row = (await _rows(DeviceRun))[0]
+    assert (row.state, row.output, row.holds) == ("ok", "out", False)
+    assert (await _rows(DeviceVisit))[0].state == "open"
+
+
+async def test_delete_and_a_yes_at_once_postgres(monkeypatch):
+    host, chat, visit = await _world(open_window=False)
+    ask = await _ask(chat, host)
+    started, gate = await _gate_changed_after_lock(monkeypatch)
+
+    async def tap():
+        try:
+            await device_visits.allow(chat, host.slug, ask.id, "hour", "UTC")
+        except device_visits.Refused as exc:
+            assert exc.reason == "visit_over"
+
+    async def delete():
+        async with _s() as s:
+            row = await s.get(Chat, chat.id)
+            await chat_record.delete_chat(s, row)
+            await s.commit()
+
+    yes = asyncio.create_task(tap())
+    await asyncio.wait_for(started.wait(), 1)
+    gone = asyncio.create_task(delete())
+    await asyncio.sleep(0.02)
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(yes, gone), 1)
+    visits = await _rows(DeviceVisit)
+    assert visits and all(v.state == "ended" and v.ended_why == "chat_deleted" for v in visits)
+    assert not [v for v in visits if v.state in ("open", "asked")]
+
+
+async def test_purge_while_a_run_ends_postgres(monkeypatch):
+    host, chat, visit = await _world()
+    ask = await _ask(chat, host)
+    async with _s() as s:
+        row = await s.get(DeviceVisit, ask.id)
+        row.state, row.ended_at, row.ended_why = "ended", NOW, "chat_deleted"
+        chat_row = await s.get(Chat, chat.id)
+        chat_row.deleted_at = NOW
+        send = DeviceRun(id=uuid.uuid4(), visit_id=ask.id, host_id=host.id, command="secret",
+                         limit_s=600, state="running", holds=True, holds_until=NOW + timedelta(minutes=11),
+                         pid=11, pid_started=12, started_at=NOW, output="old")
+        s.add(send)
+        await s.commit()
+    rid = send.id
+    started, gate = await _gate_changed_after_lock(monkeypatch)
+
+    async def finish():
+        await device_visits._finish_run(rid, Ended("done", 0, "late"))
+
+    async def purge():
+        async with _s() as s:
+            row = await s.get(Chat, chat.id)
+            await chat_record.purge_chat(s, row)
+            await s.commit()
+
+    done = asyncio.create_task(finish())
+    await asyncio.wait_for(started.wait(), 1)
+    gone = asyncio.create_task(purge())
+    await asyncio.sleep(0.02)
+    gate.set()
+    await asyncio.wait_for(asyncio.gather(done, gone), 1)
+    kept = (await _rows(DeviceRun))[0]
+    assert kept.id == rid
+    assert kept.command is None and kept.output is None
+    assert (kept.state, kept.holds) == ("ok", False)
+    assert (kept.pid, kept.pid_started) == (11, 12)
+    visited = await _rows(DeviceVisit)
+    assert visited and all(v.chat_id is None and v.why is None and v.command is None and v.chat_title is None
+                          for v in visited)

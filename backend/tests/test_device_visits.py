@@ -19,11 +19,12 @@ from sqlmodel import select
 
 from app.config import settings
 from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit
+from app.models.chat_place import ChatPlace
 from app.models.chat_record import Chat, ChatSentMessage
 from app.models.credential import Credential
 from app.models.host import Host
 from app.models.user import User
-from app.services import chat_devices, chat_devices_state, device_exec, device_visits, place_control
+from app.services import chat_devices, chat_devices_state, chat_record, device_exec, device_visits, place_control, places
 from sqlmodel.ext.asyncio.session import AsyncSession
 from app.services.device_exec import Ended, Target
 from app.services.encryption import encrypt
@@ -1626,3 +1627,239 @@ async def test_end_use_proof_uses_async_session_maker(monkeypatch):
     async with AsyncSession(test_engine, expire_on_commit=False) as s:
         await chat_devices.end_use(s, host.id, "locked")
     assert calls, "the proof must open its session through database.async_session_maker"
+
+
+# ── stop_runs, deleting, purging and an old computer ───────────────────────
+
+
+async def test_stop_runs_ends_every_run_of_the_chat_and_keeps_the_windows(monkeypatch):
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    host2 = await _host("pc2")
+    await _access(host2)
+    window = await _open(chat, host)
+    window2 = await _open(chat, host2)
+    rid = uuid.uuid4()
+    rid2 = uuid.uuid4()
+    run = await _run_row(host, window, id=rid, state="running", holds=True)
+    run2 = await _run_row(host2, window2, id=rid2, state="running", holds=True)
+    host3 = await _host("pc3")
+    await _access(host3)
+    other = await _chat()
+    other_window = await _open(other, host3)
+    other_run = await _run_row(host3, other_window, id=uuid.uuid4(), state="running", holds=True)
+
+    assert await device_visits.stop_runs(chat) is True
+    assert (await _row(DeviceVisit, window.id)).state == "open"
+    assert (await _row(DeviceVisit, window2.id)).state == "open"
+    for run_id in (rid, rid2):
+        row = await _row(DeviceRun, run_id)
+        assert (row.state, row.holds) == ("unknown", True)
+        assert row.stop_asked_at is not None
+    untouched = await _row(DeviceRun, other_run.id)
+    assert untouched.state == "running" and untouched.stop_asked_at is None
+
+    # One run named: only that one is asked to stop.
+    async with _s() as s:
+        row = await s.get(DeviceRun, rid)
+        row.holds, row.state = False, "ok"
+        await s.commit()
+    rid3 = uuid.uuid4()
+    run3 = await _run_row(host, window, id=rid3, state="running", holds=True)
+    assert await device_visits.stop_runs(chat, run=rid3) is True
+    assert (await _row(DeviceRun, rid3)).state == "unknown"
+    assert (await _row(DeviceRun, rid2)).state == "unknown"
+
+
+async def test_stop_runs_says_false_when_nothing_runs():
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    window = await _open(chat, host)
+    await _run_row(host, window, id=uuid.uuid4(), state="ok", holds=False)
+    assert await device_visits.stop_runs(chat) is False
+
+
+async def test_delete_chat_ends_its_windows_and_asks_and_stops_its_running_commands(monkeypatch):
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    window = await _open(chat, host)
+    ask = await _ask(chat, host)
+    rid = uuid.uuid4()
+    run = await _run_row(host, window, id=rid, state="running", holds=True, pid=301, pid_started=302)
+    ended = []
+
+    async def end_true(target, pid, pid_started):
+        ended.append((pid, pid_started))
+        return True
+
+    monkeypatch.setattr(device_exec, "end", end_true)
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        await chat_record.delete_chat(s, row)
+        await s.commit()
+    await asyncio.gather(*list(device_visits._background))
+    assert (await _row(DeviceVisit, window.id)).state == "ended"
+    assert (await _row(DeviceVisit, window.id)).ended_why == "chat_deleted"
+    assert (await _row(DeviceVisit, ask.id)).ended_why == "chat_deleted"
+    stopped = await _row(DeviceRun, rid)
+    assert ended == [(301, 302)] and (stopped.state, stopped.holds) == ("stopped", False)
+
+    # Restoring the chat opens none of its windows and asks again.
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        await chat_record.restore_chat(s, row)
+        await s.commit()
+    assert (await _row(DeviceVisit, window.id)).state == "ended"
+    assert (await _row(DeviceVisit, ask.id)).state == "ended"
+    assert await device_visits.stop_runs(chat) is False
+
+
+async def test_purge_takes_the_texts_and_the_title_and_keeps_the_record(monkeypatch):
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    ask = await _ask(chat, host)
+    await _allow(chat, host.slug, ask.id, "hour", "UTC")
+    window = await _row(DeviceVisit, ask.id)
+    rid = uuid.uuid4()
+    run = await _run_row(host, window, id=rid, state="unknown", holds=True, pid=401, pid_started=402,
+                         command="secret command", output="secret output")
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        await chat_record.delete_chat(s, row)
+        await s.commit()
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        await chat_record.purge_chat(s, row)
+        await s.commit()
+    visit = await _row(DeviceVisit, window.id)
+    assert visit is not None
+    assert visit.why is None and visit.command is None and visit.chat_title is None
+    assert visit.state == "ended" and visit.ended_why == "chat_deleted"
+    assert visit.opened_at is not None and visit.until is not None
+    kept = await _row(DeviceRun, rid)
+    assert kept.command is None and kept.output is None
+    assert (kept.state, kept.holds, kept.pid, kept.pid_started) == ("unknown", True, 401, 402)
+    assert kept.started_at is not None and kept.created_at is not None
+
+
+async def test_purge_before_a_run_ends_keeps_the_late_output_out(monkeypatch):
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    ask = await _ask(chat, host)
+    rid = uuid.uuid4()
+    run = await _run_row(host, ask, id=rid, state="running", holds=True, pid=501, pid_started=502,
+                         command="secret command")
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        await chat_record.delete_chat(s, row)
+        await s.commit()
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        await chat_record.purge_chat(s, row)
+        await s.commit()
+    await device_visits._finish_run(rid, Ended("done", 0, "late output"))
+    kept = await _row(DeviceRun, rid)
+    assert (kept.state, kept.holds, kept.output, kept.command) == ("ok", False, None, None)
+    assert (kept.pid, kept.pid_started) == (501, 502)
+
+
+async def test_archiving_the_chat_leaves_device_windows_and_runs_alone():
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    window = await _open(chat, host)
+    run = await _run_row(host, window, id=uuid.uuid4(), state="running", holds=True)
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        await chat_record.update_chat(s, row, archived=True)
+        await s.commit()
+    kept = await _row(DeviceVisit, window.id)
+    assert (kept.state, ensure_aware(kept.until)) == ("open", ensure_aware(window.until))
+    live = await _row(DeviceRun, run.id)
+    assert (live.state, live.holds) == ("running", True)
+
+
+async def test_a_yes_switches_an_old_computer_off_before_the_message(monkeypatch):
+    owner = await _user()
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        row.owner_user_id, row.place_id = owner.id, uuid.uuid4()
+        chat.place_id = row.place_id
+        s.add(ChatPlace(id=row.place_id, state="on", image="old"))
+        await s.commit()
+    events = []
+
+    class Manager:
+        async def _image_id(self):
+            return "new"
+
+        async def turn_off(self, place_id, **kw):
+            events.append(("off", place_id, kw))
+            return places.Outcome("done")
+
+    async def fake_say(**kw):
+        events.append(("say", kw["message_id"]))
+
+    async def fake_lang(_user_id):
+        return "en"
+
+    monkeypatch.setattr(places, "manager", lambda: Manager())
+    monkeypatch.setattr(place_control, "say_as_person", fake_say)
+    monkeypatch.setattr(place_control, "language_of", fake_lang)
+    vid = uuid.uuid4()
+    await _allow(chat, host.slug, vid, "hour", "UTC", user_id=owner.id)
+    await asyncio.gather(*list(device_visits._background))
+    assert events[0][0] == "off" and events[0][1] == chat.place_id
+    assert events[0][2].get("wait") is False
+    assert events[1] == ("say", str(uuid.uuid5(vid, "open")))
+    assert (await _row(DeviceVisit, vid)).told_at is not None
+
+
+async def test_an_old_computer_with_a_turn_running_is_switched_off_by_the_round(monkeypatch):
+    owner = await _user()
+    chat = await _chat()
+    host = await _host()
+    await _access(host)
+    async with _s() as s:
+        row = await s.get(Chat, chat.id)
+        row.owner_user_id, row.place_id = owner.id, uuid.uuid4()
+        chat.place_id = row.place_id
+        s.add(ChatPlace(id=row.place_id, state="on", image="old"))
+        await s.commit()
+    calls = []
+    busy = {"on": True}
+
+    class Manager:
+        async def _image_id(self):
+            return "new"
+
+        async def turn_off(self, place_id, **kw):
+            calls.append("off")
+            return places.Outcome("refused", "busy") if busy["on"] else places.Outcome("done")
+
+    async def fake_say(**kw):
+        calls.append("say")
+
+    async def fake_lang(_user_id):
+        return "en"
+
+    monkeypatch.setattr(places, "manager", lambda: Manager())
+    monkeypatch.setattr(place_control, "say_as_person", fake_say)
+    monkeypatch.setattr(place_control, "language_of", fake_lang)
+    vid = uuid.uuid4()
+    await _allow(chat, host.slug, vid, "hour", "UTC", user_id=owner.id)
+    await asyncio.gather(*list(device_visits._background))
+    assert calls == ["off"]
+    assert (await _row(DeviceVisit, vid)).told_at is None
+    busy["on"] = False
+    await device_visits.round_once()
+    assert calls == ["off", "off", "say"]
+    assert (await _row(DeviceVisit, vid)).told_at is not None
