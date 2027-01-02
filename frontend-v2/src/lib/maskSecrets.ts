@@ -76,9 +76,11 @@ const QUOTED =
   String.raw`\\"((?:[^"\\\r\n]|\\[^"\r\n]){1,256})\\"` +
   "|\"((?:[^\"\\r\\n`]|`.|\"\"){1,256})\"" +
   String.raw`|'((?:[^'\r\n]|''){1,256})'(?!')`;
+// Beside a single character this needs `(?!\")`: read both ways, each pair of a
+// long JSON string would double the work.
 const QUOTED_WORD = String.raw`\\?"[^"\r\n]{1,128}"|'[^'\r\n]{1,128}'`;
 /** `/add`, `/user:"pc\alice"` */
-const SWITCH = String.raw`(?:[ \t]+\/(?:${QUOTED_WORD}|[^\s;|&<>()"']){1,128}(?![^\s;|&<>()"']))`;
+const SWITCH = String.raw`(?:[ \t]+\/(?:${QUOTED_WORD}|(?!\\")[^\s;|&<>()"']){1,128}(?![^\s;|&<>()"']))`;
 
 /** Windows `net user <account> <password>` at a command position; optional
  *  switches before the account, between account and password or after the
@@ -89,7 +91,7 @@ const NET_USER_PASSWORD = new RegExp(
     String.raw`|(?:ssh|psexec(?:\.exe)?)(?:[ \t]+-\S{1,128}(?!\S)(?:[ \t]+[^\s-]\S{0,127}(?!\S))?){0,6}[ \t]+\S{1,128})(?=[ \t]))` +
     String.raw`([ \t]*(?:net|net\.exe|net1(?:\.exe)?)[ \t]+user\b` +
     `${SWITCH}{0,12}` + String.raw`[ \t]+(?!\/)` +
-    `(?:${QUOTED_WORD}|` + "[^\\s;|&<>()\"'`]){1,128}" + `${SWITCH}{0,12}` + String.raw`[ \t]+)` +
+    `(?:${QUOTED_WORD}|` + "(?!\\\\\")[^\\s;|&<>()\"'`]){1,128}" + `${SWITCH}{0,12}` + String.raw`[ \t]+)` +
     `(?:${QUOTED}|` + String.raw`([^\s;/|&<>()"'][^\s;|&<>]*))`,
   "gi",
 );

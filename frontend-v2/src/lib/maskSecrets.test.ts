@@ -155,6 +155,21 @@ describe("maskSecrets — linear on a 64 KB line", () => {
   });
 });
 
+describe("maskSecrets — escaped quotes never double the work", () => {
+  // A few more pairs took minutes. Grown step by step, so a fault ends here and not never.
+  it.each([
+    ["account", [14, 18, 22], (n: number) => "net user " + '\\"a"'.repeat(n)],
+    ["JSON", [3, 4, 5, 6], (n: number) => "net user " + '{\\"id\\":\\"7\\",\\"n\\":\\"x\\"},'.repeat(n)],
+    ["switch", [14, 18, 22], (n: number) => "cmdkey /" + '\\"a"'.repeat(n)],
+  ] as const)("%s", (_name, steps, build) => {
+    for (const n of [...steps, 10_000]) {
+      const start = performance.now();
+      maskSecrets(build(n));
+      expect(performance.now() - start, `${n} times`).toBeLessThan(n < 100 ? 5 : 500);
+    }
+  });
+});
+
 describe("maskTree", () => {
   it("masks a secret-named key's value whole and the shapes in every other string", () => {
     const out = maskTree({
