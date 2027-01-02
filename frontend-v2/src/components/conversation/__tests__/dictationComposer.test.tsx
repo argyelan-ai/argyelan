@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../../../../messages/en.json";
 import de from "../../../../messages/de.json";
-import { FakeServer, stamp } from "@/lib/chatCore/__tests__/fakeServer";
+import { FakeServer, stamp, turn } from "@/lib/chatCore/__tests__/fakeServer";
 import { Unreachable, type Transport } from "@/lib/chatCore/transport";
 import { SPEECH_PREFS_KEY } from "@/lib/speechPrefs";
 import type { Platform } from "../useDictation";
@@ -171,6 +171,30 @@ describe("the microphone in the field", () => {
     await tick();
     expect(screen.queryByRole("button", { name: d.done })).toBeNull();
     expect(rig.released).toBe(1);
+  });
+
+  it("a discarded recording forgets the first Esc", async () => {
+    const cancel = vi.fn(async (_: Parameters<Transport["cancel"]>[0]) => undefined);
+    server.write("t", turn("running"), { turn: "T" });
+    transport = server.transport({ cancel });
+    await show();
+    const hint = en.conversation.composer.escAgain;
+    fireEvent.keyDown(window, { key: "Escape" });
+    await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    await press(d.mic);
+    fireEvent.keyDown(window, { key: "Escape" });
+    await tick();
+    expect(screen.queryByRole("button", { name: d.done })).toBeNull();
+    expect(screen.queryByText(hint)).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(hint)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await tick();
+    expect(cancel).toHaveBeenCalledTimes(1);
   });
 
   it("passes the chosen spoken language and leaves automatic open", async () => {
