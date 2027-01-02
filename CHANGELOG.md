@@ -6,6 +6,7 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
 
 ## [Unreleased]
 
+- Devices a chat may use (`CHAT_DEVICES`, off by default) now have Settings › Devices and `mc device` in a chat's computer. A PC is set up once from the page, every chat asks before it works there, and you can end access, lock it or remove the PC at any time. Restoring a backup closes every open access and marks a running command as unclear.
 - Chat devices (behind `CHAT_DEVICES`, still off): a chat's state document now
   carries `devices` while it has an open ask, an open window or a command end
   that is not confirmed, and the chat list counts an open ask as waiting. A

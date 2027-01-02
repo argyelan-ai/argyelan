@@ -38,6 +38,13 @@ Measured on 23 December 2026, three runs in a throwaway box of the agents' image
 | `0` | `on` | Nothing to read. Every chat stays with today's record |
 | `1` | `on` | **Chat by chat.** A chat that began in the core or was handed over is in the real record. Every other one goes on in the shadow, as with `shadow`. See "Move one chat" below |
 
+## Switches beside the core
+
+`PLACES_PER_CHAT`, `CHAT_PROJECTS` and `CHAT_DEVICES` sit in `.env` beside these lines and are off by
+default. `CHAT_PROJECTS` needs `PLACES_PER_CHAT=true` and `CHAT_CORE_MODE=on`. `CHAT_DEVICES` needs
+the same two; it has Settings › Devices, the admin routes and `mc device` in a chat's computer, and its
+contract is [chat-devices.md](../specs/chat-devices.md).
+
 ## Switch it on
 
 The order matters: first the writers, then the reader, **right after each other, while no agent works**. When the

@@ -146,6 +146,43 @@ The first line of the output is `MC-ENV-BACKUP v1`; the rest is the `.env`.
 | **Files in the repo checkout** — `docker/docker-compose.agents.yml` (your agent fleet), `docker-compose.override.yml`, `caddy/Caddyfile.local`, `caddy/certs/` | Host-specific config lives next to the code, not in `~/.mc`. | Copy these by hand when you move (see below). |
 | **Docker images** | Pulled again on the next start. | Nothing to do. |
 
+## Devices a chat may use
+
+This covers the `CHAT_DEVICES` feature. It is off by default: `CHAT_DEVICES`
+is off and needs `PLACES_PER_CHAT` and `CHAT_CORE_MODE=on`. Settings › Devices
+sets a PC up and takes it away. See
+[Devices a chat may use](../concepts/devices-a-chat-may-use.md).
+
+**What a backup holds.** The database dump (the whole `mission_control`
+database) holds the device tables `device_access`,
+`device_visits` and `device_runs` from migration 0255, together with MC's
+private key for each device. The key is stored encrypted in the credentials
+vault (`credentials.encrypted_data`, Fernet with `SECRETS_ENCRYPTION_KEY`);
+`device_access.credential_id` points to its row. The `.env` copy in a backup
+is encrypted with your passphrase; without it a restore
+cannot decrypt those keys on another machine.
+
+**Restore.** Before it swaps the database, `backup.sh` runs this in the
+restored dump: every `device_visits` row in state `asked` or `open` becomes
+`ended` with `ended_why = 'restored'` and `ended_at = now()`; every
+`device_runs` row in state `running` becomes `unknown` with
+`reason = 'restarted'`. It does this only when the device tables exist in that
+dump (`to_regclass`). So no window or ask is open after a restore, and a
+command that was running is `unknown` and never repeated
+([chat-devices.md](../../specs/chat-devices.md), "What ends a running
+command"). What you changed after the backup is undone as well: a device you
+locked or removed since is unlocked or listed again. No chat gets in without a
+new yes.
+
+**Going back to a version without devices.** `alembic downgrade` refuses while
+a device has access, because MC would forget where its keys are; its downgrade
+drops the three device tables and their records. The app's own way back does
+not ask: it restores the backup from before the update, and every access made
+since is lost without a word. MC's private keys go with it, so the key line
+left on a device opens nothing for MC any more. A later backup that somebody
+kept still holds the key, encrypted. The account and the line stay on the
+device until somebody removes them there. So remove the devices first.
+
 ## Schedule it (daily 03:00)
 
 ```bash
