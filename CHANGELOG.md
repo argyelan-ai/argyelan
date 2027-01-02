@@ -79,6 +79,8 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   the unknown field with 400 or 422 is asked once more without it and then
   remembered per address for the process; a truly refused text still fails
   after at most that one retry.
+- A password in a Windows command (`net user`, `ConvertTo-SecureString`, `cmdkey`)
+  is hidden in a chat's steps and in the log, like other secrets.
 - Dictation waits longer before giving up: the local provider 120 s instead of
   60 s, the browser 130 s instead of 90 s, and Next.js' rewrite proxy default
   of 30 s is raised to 300 s. A timed-out recording stays.

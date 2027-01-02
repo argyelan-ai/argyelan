@@ -358,6 +358,46 @@ _JSON_KEY_SECRET = re.compile(
 #: taken for a credential; the authority ends at the first ``/``.
 _URL_USERINFO_SECRET = re.compile(r"(://[^/\s:@]+:)[^/@\s]+(@)")
 
+#: A quoted value of PowerShell or cmd. A quote inside is written twice, or
+#: behind a backtick in double quotes; without that its rest stayed readable.
+_QUOTED = r"(?:\"(?P<dq>(?:[^\"\r\n`]|`.|\"\")+)\"|'(?P<sq>(?:[^'\r\n]|'')+)')"
+
+#: Windows ``net user <account> <password>``. Only at a command position (also
+#: behind ``cmd /c``, ``-Command`` and ``--``), so an ordinary sentence ("the
+#: net user count grew") stays readable. Switches (`/add`, `/active:no`, …) may
+#: stand before the account, between account and password, or after it (left
+#: untouched). ``*`` asks for a password and is not one.
+_NET_USER_PASSWORD = re.compile(
+    r"(?i)(?P<start>^|[\r\n;|&>(){}`$#:\"'\\\[]|(?<!\S)(?:/[ck]|--|-c(?:ommand)?)(?=[ \t]))"
+    r"(?P<prefix>[ \t]*(?:net|net\.exe|net1(?:\.exe)?)[ \t]+user\b"
+    r"(?:[ \t]+/[^\s;|&<>()\"']+)*[ \t]+[^\s/;|&<>()\"'][^\s;|&<>()\"']*"
+    r"(?:[ \t]+/[^\s;|&<>()\"']+)*[ \t]+)"
+    rf"(?:{_QUOTED}|(?P<plain>[^\s;/|&<>()\"'][^\s;|&<>]*))"
+)
+
+#: ``ConvertTo-SecureString '<text>'`` / ``"<text>"``, with ``-String``,
+#: ``-AsPlainText`` and ``-Force`` in any order and any case. A variable
+#: (``ConvertTo-SecureString $variable``) stays readable.
+_CONVERT_TO_SECURE_STRING = re.compile(
+    r"(?i)(?P<prefix>\bConvertTo-SecureString\b"
+    r"(?:[ \t]+-(?:String|AsPlainText|Force)\b)*[ \t:]+\(?)"
+    rf"{_QUOTED}"
+)
+
+#: The text piped in: ``'<text>' | ConvertTo-SecureString -AsPlainText``.
+_PIPED_SECURE_STRING = re.compile(
+    rf"(?i)(?P<prefix>){_QUOTED}(?=[ \t]*\|[ \t]*ConvertTo-SecureString\b)"
+)
+
+#: ``cmdkey … /pass:<text>`` (also ``/p:``), quoted or unquoted; only the
+#: secret goes, the switches and the quotes stay. ``/password:`` and
+#: ``/compass:`` are not ``/pass:``.
+_CMDKEY_PASSWORD = re.compile(
+    r"(?i)(?P<prefix>\bcmdkey(?:\.exe)?\b"
+    r"(?:[ \t]+/[^\s;|&<>()\"']*)*?[ \t]+/(?:pass|p):)"
+    rf"(?:{_QUOTED}|(?P<plain>[^\s;|&<>\"'][^\s;|&<>]*))"
+)
+
 
 def _form_private_keys(text: str, marker: str) -> str:
     return _redact_private_key_blocks(text, marker)
@@ -413,6 +453,39 @@ def _form_url_userinfo(text: str, marker: str) -> str:
     )
 
 
+def _form_net_user(text: str, marker: str) -> str:
+    def replace(m: re.Match[str]) -> str:
+        if m.group("plain") is not None and m.group("plain") == "*":
+            return m.group(0)
+        if m.group("dq") is not None:
+            return f'{m.group("start")}{m.group("prefix")}"{marker}"'
+        if m.group("sq") is not None:
+            return f"{m.group('start')}{m.group('prefix')}'{marker}'"
+        return f"{m.group('start')}{m.group('prefix')}{marker}"
+
+    return _NET_USER_PASSWORD.sub(replace, text)
+
+
+def _form_convert_secure_string(text: str, marker: str) -> str:
+    def replace(m: re.Match[str]) -> str:
+        if m.group("dq") is not None:
+            return f'{m.group("prefix")}"{marker}"'
+        return f"{m.group('prefix')}'{marker}'"
+
+    return _PIPED_SECURE_STRING.sub(replace, _CONVERT_TO_SECURE_STRING.sub(replace, text))
+
+
+def _form_cmdkey(text: str, marker: str) -> str:
+    def replace(m: re.Match[str]) -> str:
+        if m.group("dq") is not None:
+            return f'{m.group("prefix")}"{marker}"'
+        if m.group("sq") is not None:
+            return f"{m.group('prefix')}'{marker}'"
+        return f"{m.group('prefix')}{marker}"
+
+    return _CMDKEY_PASSWORD.sub(replace, text)
+
+
 def _make_log_form(
     pattern: re.Pattern[str],
     replacement: str | Callable[[re.Match[str]], str],
@@ -440,6 +513,9 @@ FORMS: tuple[tuple[str, Callable[[str, str], str]], ...] = (
     ("cli_flag_secret", _form_cli_flag),
     ("json_key_secret", _form_json_key),
     ("url_userinfo_secret", _form_url_userinfo),
+    ("net_user_password", _form_net_user),
+    ("convert_to_secure_string", _form_convert_secure_string),
+    ("cmdkey_password", _form_cmdkey),
 )
 
 
@@ -462,6 +538,7 @@ _NEW_MARKERS = (
     "age-secret-key-1", "hooks.slack.com/services/", "eyj",
     "token", "secret", "password", "api_key", "api-key", "apikey",
     "cookie:", "authorization:",
+    "net ", "net\t", "net.exe", "net1", "convertto-securestring", "cmdkey",
 )
 
 

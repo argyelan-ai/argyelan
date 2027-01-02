@@ -1245,6 +1245,24 @@ cmd_restore() {
         die "loading the dump failed"
     fi
 
+    RESTORE_STEP="closing device visits and commands"
+    echo "Closing device visits and commands in $stage_db ..."
+    local close_sql="
+DO \$device_reset\$
+BEGIN
+    IF to_regclass('device_visits') IS NOT NULL THEN
+        EXECUTE 'UPDATE device_visits SET state = ''ended'', ended_why = ''restored'', ended_at = now() WHERE state IN (''asked'', ''open'')';
+    END IF;
+    IF to_regclass('device_runs') IS NOT NULL THEN
+        EXECUTE 'UPDATE device_runs SET state = ''unknown'' WHERE state = ''running''';
+    END IF;
+END
+\$device_reset\$;"
+    if ! dc exec -T db psql -U "$DB_USER" -d "$stage_db" \
+            --quiet -v ON_ERROR_STOP=1 --single-transaction -c "$close_sql" >/dev/null; then
+        die "closing device visits and commands failed"
+    fi
+
     RESTORE_STEP="swapping the databases"
     echo "Swapping the databases..."
     local swap_args=(-U "$DB_USER" -d postgres --quiet -v ON_ERROR_STOP=1 --single-transaction)

@@ -68,6 +68,26 @@ const QUOTED_KEY_SECRET =
 const QUOTED_ASSIGN_SECRET =
   /(\b(?:[A-Za-z][A-Za-z0-9_]*)?(?:api_key|secret_access_key|token|secret|password|passwd)\s*=\s*)(["'])(?:(?!\2).)*\2/gi;
 
+/** Windows `net user <account> <password>` at a command position; optional
+ *  switches before the account, between account and password or after the
+ *  password stay readable. `*` asks for a password and is not one. */
+const NET_USER_PASSWORD =
+  /(^|[\r\n;|&>(){}`$#:"'\\[]|(?<!\S)(?:\/[ck]|--|-c(?:ommand)?)(?=[ \t]))([ \t]*(?:net|net\.exe|net1(?:\.exe)?)[ \t]+user\b(?:[ \t]+\/[^\s;|&<>()"']+)*[ \t]+[^\s/;|&<>()"'][^\s;|&<>()"']*(?:[ \t]+\/[^\s;|&<>()"']+)*[ \t]+)(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)'|([^\s;/|&<>()"'][^\s;|&<>]*))/gi;
+
+/** `ConvertTo-SecureString '<text>'` / `"<text>"` with `-String`,
+ *  `-AsPlainText` and `-Force` in any order and any case. Variables stay. */
+const CONVERT_TO_SECURE_STRING =
+  /(\bConvertTo-SecureString\b(?:[ \t]+-(?:String|AsPlainText|Force)\b)*[ \t:]+\(?)(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)')/gi;
+
+/** The text piped in: `'<text>' | ConvertTo-SecureString -AsPlainText`. */
+const PIPED_SECURE_STRING =
+  /()(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)')(?=[ \t]*\|[ \t]*ConvertTo-SecureString\b)/gi;
+
+/** `cmdkey … /pass:<text>` (also `/p:`), quoted or unquoted; the command,
+ *  switches and quotes stay. `/password:` and `/compass:` are not `/pass:`. */
+const CMDKEY_PASSWORD =
+  /(\bcmdkey(?:\.exe)?\b(?:[ \t]+\/[^\s;|&<>()"']*)*?[ \t]+\/(?:pass|p):)(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)'|([^\s;|&<>"'][^\s;|&<>]*))/gi;
+
 export function maskSecrets(text: string): string {
   if (!text) return text;
   let out = text.replace(PRIVATE_KEY_BLOCK, MASK);
@@ -77,6 +97,35 @@ export function maskSecrets(text: string): string {
     out = out.replace(re, (m: string, prefix: string) => (m.endsWith(MASK) ? m : `${prefix}${MASK}`));
   }
   out = out.replace(BARE_TOKENS, MASK);
+  out = out.replace(
+    NET_USER_PASSWORD,
+    (
+      m: string,
+      start: string,
+      prefix: string,
+      dq: string | undefined,
+      sq: string | undefined,
+      plain: string | undefined,
+    ) => {
+      if (plain === "*") return m;
+      if (dq !== undefined) return `${start}${prefix}"${MASK}"`;
+      if (sq !== undefined) return `${start}${prefix}'${MASK}'`;
+      return `${start}${prefix}${MASK}`;
+    },
+  );
+  for (const re of [CONVERT_TO_SECURE_STRING, PIPED_SECURE_STRING]) {
+    out = out.replace(re, (_m: string, prefix: string, dq: string | undefined) =>
+      dq !== undefined ? `${prefix}"${MASK}"` : `${prefix}'${MASK}'`,
+    );
+  }
+  out = out.replace(
+    CMDKEY_PASSWORD,
+    (_m: string, prefix: string, dq: string | undefined, sq: string | undefined) => {
+      if (dq !== undefined) return `${prefix}"${MASK}"`;
+      if (sq !== undefined) return `${prefix}'${MASK}'`;
+      return `${prefix}${MASK}`;
+    },
+  );
   return out;
 }
 
