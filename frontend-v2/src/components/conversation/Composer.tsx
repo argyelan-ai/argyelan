@@ -125,13 +125,13 @@ function NotOpen({ nextTry, onTry }: { nextTry: string | null; /** The server ca
 
 /** Above the field while anything of the chat works, also when the answer is
  *  finished and only a helper works on. Silent while the connection is gone:
- *  the strip under the header says what is known then. */
+ *  the strip under the header says what is known then, except the Esc hint. */
 function Status({ chat, quiet, text, gone, canAnswer, asks, elsewhere, onAnswer, onSkip, skipStops, stopHere, mayStop = true, escAgain, onStop, onOpen }: StatusProps) {
   const t = useTranslations("conversation");
   const { since, waiting, helpers, work, working } = chat.timeline;
   const notOpen = chat.store.state?.notOpen ?? null;
   const stopUnconfirmed = chat.timeline.stopUnconfirmed || chat.stopOpen !== null;
-  if (text !== "gone" && !chat.stopHeld) {
+  if (text !== "gone" && !chat.stopHeld && !escAgain) {
     if (chat.link.kind !== "ok" && chat.link.kind !== "back") return null;
     if (working === "no" && !stopUnconfirmed && !notOpen) return null;
   }
@@ -349,7 +349,12 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   const cloudOnce = useCloudOnce(dict, browserPlatform);
   /** Writing a recording over the cloud again goes the same way as the first time: a key that is gone is asked for. */
   const via = dict.state.kind === "kept" && dict.state.via ? dict.state.recording : null;
-  const actions = via ? { ...dict, retry: () => cloudOnce.ask(via) } : dict;
+  const [escAsked, setEscAsked] = useState(false);
+  const discardDictation = () => {
+    setEscAsked(false);
+    dict.discard();
+  };
+  const actions = { ...dict, discard: discardDictation, ...(via ? { retry: () => cloudOnce.ask(via) } : {}) };
   const dictating = dict.state.kind === "recording" || dict.state.kind === "writing" || dict.state.kind === "kept";
   const {
     files: mentionFiles,
@@ -544,21 +549,27 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
     was.current = asked;
   }, [asked]);
   const stop = async () => {
+    setEscAsked(false);
     await session.cancel();
     if (atDesk()) field.current?.focus({ preventScroll: true });
   };
   // Esc: whatever is open closes itself first and keeps the key; then it is Stop.
   // The first one only says what the second does, so a reflex costs nothing.
-  const [escAsked, setEscAsked] = useState(false);
   useEffect(() => {
     if (!escAsked) return;
     const id = setTimeout(() => setEscAsked(false), ESC_AGAIN_MS);
     return () => clearTimeout(id);
   }, [escAsked]);
+  useEffect(() => {
+    setEscAsked(false);
+  }, [chat.timeline.work]);
   const onEsc = useRef(() => {});
   useEffect(() => void (onEsc.current = () => {
     // What is open closes first: a recording is discarded before anything is stopped.
-    if (dictating || dict.state.kind === "checking") return dict.discard();
+    if (dictating || dict.state.kind === "checking") {
+      discardDictation();
+      return;
+    }
     if (!canStop || chat.stopping) return;
     if (!escAsked) return setEscAsked(true);
     setEscAsked(false);
@@ -658,7 +669,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
   if (chat.store.state?.canSend === false) 
     return (
       <>
-        <Status quiet={quiet} onOpen={session.openNow} chat={chat} text={null} gone="closed" canAnswer={false} asks={false} elsewhere={null} onAnswer={() => {}} onSkip={null} skipStops={false} stopHere={false} mayStop={false} onStop={() => {}} />
+        <Status quiet={quiet} onOpen={session.openNow} chat={chat} text={null} gone="closed" canAnswer={false} asks={false} elsewhere={null} onAnswer={() => {}} onSkip={null} skipStops={false} stopHere={false} mayStop={false} escAgain={escAsked && canStop} onStop={() => {}} />
         <p className="shrink-0 px-2 py-4 pb-safe text-center text-sm text-ui-muted-foreground">{t("composer.readOnly")}</p>
       </>
     );

@@ -1478,6 +1478,51 @@ describe("Esc", () => {
     expect(screen.getByText(AGAIN)).toBeInTheDocument();
   });
 
+  it("shows the hint without a connection, so the first Esc counts only when it can be seen", async () => {
+    await running();
+    server.reachable = false;
+    act(() => server.cut());
+    await tick(3_100);
+    expect(document.querySelector('[data-link="lost"]')).not.toBeNull();
+    esc(field());
+    await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+    esc();
+    await tick();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("any stop clears the hint, the Stop button included", async () => {
+    await running();
+    esc(field());
+    await tick();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+    fireEvent.click(button("Stop")!);
+    await tick();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(AGAIN)).toBeNull();
+  });
+
+  it("forgets the first Esc when the work changes to another turn", async () => {
+    cancel.mockClear();
+    transport = server.transport({ cancel });
+    server.write("a", turn("running"), { turn: "A" });
+    await show();
+    esc(field());
+    await tick();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+    server.write("a", turn("ended", { reason: "cancelled" }), { turn: "A" });
+    await tick();
+    server.write("b", turn("running"), { turn: "B" });
+    await tick();
+    expect(screen.queryByText(AGAIN)).toBeNull();
+    esc(field());
+    await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+  });
+
   it.each([
     ["with text in the field", async () => void fireEvent.change(field(), { target: { value: "half" } })],
     ["at an open question", async () => { server.write("q", asks({ c: { type: "string", oneOf: COLOURS } }), { turn: "T" }); await tick(); }],
