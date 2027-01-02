@@ -3,9 +3,12 @@ they go, and that a "no" is only said when nothing was done."""
 from __future__ import annotations
 
 import ast
+import asyncio
 import os
 import re
+import time
 import uuid
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -16,10 +19,12 @@ from sqlmodel import select
 from app import database
 from app.config import settings
 from app.models.agent import Agent
+from app.models.chat_device import DeviceRun, DeviceVisit
 from app.models.chat_record import Chat, ChatSession
+from app.models.host import Host
 from app.models.reference_file import ReferenceFile
 from app.routers import chat_commands
-from app.services import agent_chat_input, chat_messages, chat_record
+from app.services import agent_chat_input, chat_messages, chat_record, device_visits
 from app.services.acp_chat_transport import AcpChatUnreachableError
 from app.services.chat_core import state
 from app.services import chat_place
@@ -691,3 +696,158 @@ async def test_too_many_chats_at_work_says_which(ask, wire, place):  # noqa: F81
     wire.says |= {"config": {"ok": False, "error": "chats_busy"}}
     assert (await ask(place.own, "/mode", {"mode": "plan"}))[1]["detail"] == {"reason": "chats_busy", "limit": None, "chats": []}, \
         "an older image"
+
+
+# ── Stop and the commands on devices ────────────────────────────────────────
+
+
+@pytest.fixture
+def devices_on(monkeypatch):
+    monkeypatch.setattr(settings, "chat_devices", True)
+
+
+async def _device_run(chat_id, *, state="running"):
+    host = Host(id=uuid.uuid4(), slug=f"pc-{uuid.uuid4().hex[:6]}", display_name="pc", kind="ssh")
+    visit = DeviceVisit(
+        id=uuid.uuid4(), host_id=host.id, host_name=host.slug, chat_id=chat_id, chat_title="t",
+        state="open", wants="access", span="hour", opened_at=utcnow(), until=utcnow() + timedelta(hours=1),
+    )
+    run = DeviceRun(
+        id=uuid.uuid4(), visit_id=visit.id, host_id=host.id, command="c", limit_s=600,
+        state=state, holds=True, holds_until=utcnow() + timedelta(minutes=11), started_at=utcnow(),
+    )
+    async with _db() as s:
+        s.add(host)
+        await s.flush()
+        s.add(visit)
+        await s.flush()
+        s.add(run)
+        await s.commit()
+    return visit.id, run.id
+
+
+async def test_stop_ends_device_commands_even_when_the_chat_does_nothing(ask, wire, place, devices_on, monkeypatch):
+    await _knows(place.own)
+    visit_id, run_id = await _device_run(place.own)
+    real = device_visits.stop_runs
+
+    async def behind(chat):  # SQLite has one connection here: two sessions at once would undo each other
+        await asyncio.sleep(0.05)
+        return await real(chat)
+
+    monkeypatch.setattr(device_visits, "stop_runs", behind)
+    assert await ask(place.own, "/cancel", {}) == (202, {"withdrawn": [], "kept": []})
+    assert [c[0] for c in wire.calls] == ["state"]
+    async with _db() as s:
+        run = await s.get(DeviceRun, run_id)
+        visit = await s.get(DeviceVisit, visit_id)
+    assert run.state == "unknown" and run.stop_asked_at is not None
+    assert visit.state == "open"
+
+
+async def test_stop_says_nothing_running_when_no_device_runs_either(ask, wire, place, devices_on, monkeypatch):
+    await _knows(place.own)
+    assert await ask(place.own, "/cancel", {}) == _no(409, "nothing_running")
+
+    async def boom(_chat):
+        raise RuntimeError("devices gone")
+
+    monkeypatch.setattr(device_visits, "stop_runs", boom)
+    assert await ask(place.own, "/cancel", {}) == _no(409, "nothing_running")
+
+
+async def test_a_slow_device_stop_does_not_hold_the_chats_stop(ask, wire, place, monkeypatch, devices_on):
+    await _knows(place.own)
+    wire.says["state"] = {"ok": True, "busy": True}
+    began = time.monotonic()
+
+    called = []
+
+    async def slow(chat):
+        called.append(chat)
+        await asyncio.sleep(0.09)
+        return True
+
+    monkeypatch.setattr(device_visits, "stop_runs", slow)
+    monkeypatch.setattr(device_visits, "END_WAIT_S", 0.02)
+    assert await ask(place.own, "/cancel", {}) == (202, {"withdrawn": [], "kept": []})
+    took = time.monotonic() - began
+    assert took < 0.08, took
+    assert called == [place.own]
+    assert [c[0] for c in wire.calls] == ["state", "cancel"]
+    await asyncio.sleep(0.1)
+
+
+async def test_a_failing_device_stop_does_not_hold_the_chats_stop(ask, wire, place, monkeypatch, devices_on):
+    await _knows(place.own)
+    wire.says["state"] = {"ok": True, "busy": True}
+
+    called = []
+
+    async def boom(chat):
+        called.append(chat)
+        raise RuntimeError("devices gone")
+
+    monkeypatch.setattr(device_visits, "stop_runs", boom)
+    assert await ask(place.own, "/cancel", {}) == (202, {"withdrawn": [], "kept": []})
+    assert called == [place.own]
+    assert [c[0] for c in wire.calls] == ["state", "cancel"]
+
+
+async def test_stop_begins_the_device_stop_before_the_program_is_stopped(ask, wire, place, monkeypatch, devices_on):
+    await _knows(place.own)
+    wire.says["state"] = {"ok": True, "busy": True}
+    seen = []
+
+    async def slow(chat):
+        seen.append("devices")
+        return False
+
+    real_cancel = wire.transport(None).cancel
+
+    async def cancel(*args, **kw):
+        seen.append("cancel")
+        return await real_cancel(*args, **kw)
+
+    monkeypatch.setattr(device_visits, "stop_runs", slow)
+    monkeypatch.setattr(chat_commands, "transport_for", lambda *_a, **_k: SimpleNamespace(
+        cancel=cancel, state=wire.transport(None).state))
+    assert await ask(place.own, "/cancel", {}) == (202, {"withdrawn": [], "kept": []})
+    assert seen[:2] == ["devices", "cancel"]
+
+
+@pytest.mark.parametrize("on, turn, answer, want", [
+    (False, None, {"ok": True}, 0),
+    (True, "t1", {"ok": False, "error": "turn_over"}, 0),
+    (True, "t1", {"ok": True}, 1),
+])
+async def test_a_stop_of_a_turn_that_is_over_ends_no_command_on_a_device(ask, wire, place, monkeypatch, on, turn,
+                                                                          answer, want):
+    """A page that is behind stops an old turn: the command there belongs to the new one."""
+    await _knows(place.own)
+    wire.says |= {"state": {"ok": True, "busy": True}, "cancel": answer}
+    asked = []
+
+    async def stop_runs(chat):
+        asked.append(chat)
+        return True
+
+    monkeypatch.setattr(settings, "chat_devices", on)
+    monkeypatch.setattr(device_visits, "stop_runs", stop_runs)
+    status, _said = await ask(place.own, "/cancel", {"turn": turn} if turn else {})
+    assert status == (409 if answer.get("error") else 202) and asked == [place.own] * want
+
+
+async def test_a_list_taken_back_from_a_turn_that_is_over_ends_no_command_either(ask, wire, place, monkeypatch,
+                                                                                devices_on):
+    await _knows(place.own)
+    wire.says |= {"state": {"ok": True, "busy": True},
+                  "cancel": {"ok": True, "stopped": False, "reason": "turn_over", "withdrawn": [], "kept": []}}
+    asked = []
+
+    async def stop_runs(chat):
+        asked.append(chat)
+
+    monkeypatch.setattr(device_visits, "stop_runs", stop_runs)
+    status, said = await ask(place.own, "/cancel", {"turn": "t1", "takeBack": []})
+    assert (status, said["stopped"], asked) == (200, False, [])
