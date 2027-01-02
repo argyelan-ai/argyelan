@@ -1442,12 +1442,40 @@ describe("Esc", () => {
   const esc = (on: Element | Window = window, more = {}) => fireEvent.keyDown(on, { key: "Escape", bubbles: true, cancelable: true, ...more });
 
   const AGAIN = en.conversation.composer.escAgain;
-  it("stops at once, as the button does", async () => {
+  it("in an empty field the first Esc only says what the second does, the second stops once", async () => {
     await running();
     esc(field());
     await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+    esc();
+    await tick();
     expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second Esc after the time has run out shows the hint again and stops nothing", async () => {
+    await running();
+    esc(field());
+    await tick();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+    await tick(3_100);
     expect(screen.queryByText(AGAIN)).toBeNull();
+    esc();
+    await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+  });
+
+  it("a held key never counts as the second press", async () => {
+    await running();
+    esc(field());
+    await tick();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+    esc(field(), { repeat: true });
+    esc(field(), { repeat: true });
+    await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
   });
 
   it.each([
@@ -1485,6 +1513,11 @@ describe("Esc", () => {
     esc(field(), { isComposing: true });
     expect(cancel).not.toHaveBeenCalled();
     esc();
+    await tick();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(screen.getByText(AGAIN)).toBeInTheDocument();
+    esc();
+    await tick();
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 

@@ -270,7 +270,9 @@ the rules every UI change is checked against. Visual rules:
    states the consequence. Undo toasts only for pure bookkeeping (status,
    assignee, project, snooze).
 6. **Esc closes exactly one layer.** Focus moves into a layer on open and
-   back on close; clicking outside never discards typed input.
+   back on close; clicking outside never discards typed input. Stopping a
+   working agent takes a second Esc: the first only shows what a second
+   one does, and a held key counts as no press.
 7. **State lives in the URL.** Tab, filter and open detail are query
    parameters; a dead link says "not found".
 8. **The page scrolls, the header stays.** No scroll inside scroll.

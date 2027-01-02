@@ -97,7 +97,7 @@ interface StatusProps {
   /** Stop has no place in the field right now. */
   stopHere: boolean;
   mayStop?: boolean;
-  /** Esc was pressed, and there is something to lose. */
+  /** Esc was pressed once; the next one stops. */
   escAgain?: boolean;
   onStop: () => void;
 }
@@ -548,8 +548,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
     if (atDesk()) field.current?.focus({ preventScroll: true });
   };
   // Esc: whatever is open closes itself first and keeps the key; then it is Stop.
-  // With words in the field or a question open a reflex would cost something:
-  // there the first one only says what the second does.
+  // The first one only says what the second does, so a reflex costs nothing.
   const [escAsked, setEscAsked] = useState(false);
   useEffect(() => {
     if (!escAsked) return;
@@ -561,7 +560,7 @@ export function Composer({ session, chat, quiet, draft }: { session: ChatSession
     // What is open closes first: a recording is discarded before anything is stopped.
     if (dictating || dict.state.kind === "checking") return dict.discard();
     if (!canStop || chat.stopping) return;
-    if ((something || open.length > 0) && !escAsked) return setEscAsked(true);
+    if (!escAsked) return setEscAsked(true);
     setEscAsked(false);
     void stop();
   }));

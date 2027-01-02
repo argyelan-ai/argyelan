@@ -1787,13 +1787,16 @@ const CHECKS = {
     same(await list.getAttribute("aria-expanded"), "false", "closes the list first");
     same(await p.page.locator('section[data-turn][data-status="ended"]').count(), 0, "and stops nothing");
     await p.page.keyboard.press("Escape");
+    await until(async () => (await p.text()).includes(T.composer.escAgain), "then the first Esc only says what a second Esc does");
+    same(await p.page.locator('section[data-turn][data-status="ended"]').count(), 0, "and stops nothing");
+    await p.page.keyboard.press("Escape");
     await p.ended(1);
     assert((await p.text()).includes(T.turn.stopped.split("{")[0].trim()), "then it stops");
     await p.say("sleep");
     await p.runs();
     await p.field.fill("half a sentence");
     await p.page.keyboard.press("Escape");
-    await until(async () => (await p.text()).includes(T.composer.escAgain), "with text in the field it only says what a second Esc does");
+    await until(async () => (await p.text()).includes(T.composer.escAgain), "the first Esc only says what a second Esc does");
     await sleep(400);
     same(await p.page.locator('section[data-turn][data-status="ended"]').count(), 1, "and stops nothing");
     await p.shot("04m-esc-again");
