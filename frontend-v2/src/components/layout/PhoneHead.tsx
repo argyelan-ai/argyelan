@@ -19,17 +19,20 @@ export function PhoneHead({
   actions = null,
   testId = "phone-head",
   back = true,
+  onBack,
 }: {
   title: ReactNode;
   actions?: ReactNode;
   testId?: string;
   /** false on the overview: nothing to go back to. */
   back?: boolean;
+  /** Where the arrow leads instead: one page up inside this page. */
+  onBack?: () => void;
 }) {
   return (
     <header data-testid={testId} className="ui-scope font-sans shrink-0 pt-safe text-ui-foreground">
       <div data-testid={`${testId}-row`} className={`flex items-center gap-1 h-13 ${back ? "px-1.5" : "pl-4 pr-1.5"}`}>
-        {back && <BackToOverview />}
+        {back && <BackToOverview onBack={onBack} />}
         <h1 data-testid={`${testId}-title`} className="flex-1 min-w-0 truncate text-2xl font-semibold tracking-tight">
           {title}
         </h1>

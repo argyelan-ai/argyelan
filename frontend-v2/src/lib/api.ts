@@ -230,30 +230,42 @@ export class SessionExpiredError extends Error {
   }
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   const token = getToken();
-  const res = await fetch(`${BASE_URL}${path}`, {
-    ...init,
-    cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-      ...init?.headers,
-    },
-  });
-
-  // Auto-redirect on 401 (expired JWT or invalid token)
-  if (res.status === 401 && handleUnauthorized(token, path)) {
-    throw new SessionExpiredError();
+  let signal = init?.signal ?? undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (timeoutMs !== undefined) {
+    const controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+    signal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   }
+  try {
+    const res = await fetch(`${BASE_URL}${path}`, {
+      ...init,
+      ...(signal ? { signal } : {}),
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        ...init?.headers,
+      },
+    });
 
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(`API ${res.status}: ${text}`);
+    // Auto-redirect on 401 (expired JWT or invalid token)
+    if (res.status === 401 && handleUnauthorized(token, path)) {
+      throw new SessionExpiredError();
+    }
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => res.statusText);
+      throw new Error(`API ${res.status}: ${text}`);
+    }
+
+    if (res.status === 204) return undefined as T;
+    return await res.json() as T;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
 }
 
 /**
@@ -498,7 +510,108 @@ export function switchRefusal(err: unknown): SwitchRefusal | null {
   return { status: Number(m[1]), code, options, message };
 }
 
+/** A visit as the server sends it (docs/specs/chat-devices.md). */
+export interface ServerVisit {
+  id: string;
+  hostId: string | null;
+  chatId: string | null;
+  chatTitle: string | null;
+  state: string;
+  wants: string;
+  why: string | null;
+  command: string | null;
+  askedAt: string | null;
+  askUntil: string | null;
+  span: string | null;
+  openedAt: string | null;
+  until: string | null;
+  endedAt: string | null;
+  endedWhy: string | null;
+  ending?: string | null;
+  createdAt: string;
+}
+export interface ServerRun {
+  id: string;
+  command: string;
+  startedAt: string;
+  state: string;
+  reason: string | null;
+  exitCode: number | null;
+  seconds: number | null;
+  output: string | null;
+  cut: boolean;
+  masked: number;
+}
+export interface ServerVisitWithRuns extends ServerVisit { runs: ServerRun[] }
+export interface ServerVisitsPage { visits: ServerVisitWithRuns[]; hasMore: boolean; nextBefore: string | null }
+export interface ServerDevice {
+  id: string;
+  slug: string;
+  name: string;
+  address: string | null;
+  account: string | null;
+  setup: string;
+  reach: string | null;
+  locked: boolean;
+  hostKey: string | null;
+  checkedAt: string | null;
+  removingSince?: string | null;
+  openVisits: ServerVisit[];
+}
+
+/** The reason of a refused API call (`{"detail":{"reason":"..."}}`), when the
+ *  error came from `request`. `null`: nobody knows whether it was carried out,
+ *  no answer or a 5xx without a reason (a proxy in front may say that). */
+export function refusalOf(err: unknown): { status: number; reason: string } | null {
+  const message = err instanceof Error ? err.message : "";
+  const m = /^API (\d{3}): ([\s\S]*)$/.exec(message);
+  if (!m) return null;
+  let reason = "";
+  try {
+    const body = JSON.parse(m[2]) as { detail?: unknown };
+    const detail = body.detail;
+    if (detail && typeof detail === "object" && typeof (detail as { reason?: unknown }).reason === "string") {
+      reason = (detail as { reason: string }).reason;
+    }
+  } catch {
+    /* not JSON */
+  }
+  const status = Number(m[1]);
+  return status >= 500 && !reason ? null : { status, reason };
+}
+
+export const DEVICE_TIMEOUT_MS = 15_000;
+/** The setup page's check and host-key wait for the server's own SSH attempt. */
+export const DEVICE_SETUP_TIMEOUT_MS = 45_000;
+const deviceRequest = <T>(path: string, init?: RequestInit, timeout = DEVICE_TIMEOUT_MS) => request<T>(path, init, timeout);
+
 export const api = {
+  // ── Devices a chat may use (ADR-129) ──────────────────────────────────────
+  devices: {
+    list: () => deviceRequest<ServerDevice[]>("/api/v1/devices"),
+    add: (body: { name: string; address: string } | { hostId: string; address: string }) =>
+      deviceRequest<ServerDevice>("/api/v1/devices", { method: "POST", body: JSON.stringify(body) }),
+    setup: (id: string) =>
+      deviceRequest<{ command: string; setup: string }>(`/api/v1/devices/${encodeURIComponent(id)}/setup`, { method: "POST" }),
+    hostKey: (id: string, line: string, timeout = DEVICE_TIMEOUT_MS) =>
+      deviceRequest<ServerDevice>(`/api/v1/devices/${encodeURIComponent(id)}/host-key`, { method: "PUT", body: JSON.stringify({ line }) }, timeout),
+    check: (id: string, address?: string, timeout = DEVICE_TIMEOUT_MS) =>
+      deviceRequest<ServerDevice>(`/api/v1/devices/${encodeURIComponent(id)}/check`, { method: "POST", body: JSON.stringify(address === undefined ? {} : { address }) }, timeout),
+    lock: (id: string, locked: boolean) =>
+      deviceRequest<ServerDevice>(`/api/v1/devices/${encodeURIComponent(id)}/lock`, { method: "PUT", body: JSON.stringify({ locked }) }),
+    settle: (id: string) =>
+      deviceRequest<ServerDevice>(`/api/v1/devices/${encodeURIComponent(id)}/settle`, { method: "POST" }),
+    visits: (id: string, before?: string | null) =>
+      deviceRequest<ServerVisitsPage>(`/api/v1/devices/${encodeURIComponent(id)}/visits${before ? `?before=${encodeURIComponent(before)}` : ""}`),
+    remove: (id: string, forget = false) =>
+      deviceRequest<unknown>(`/api/v1/devices/${encodeURIComponent(id)}${forget ? "?forget=true" : ""}`, { method: "DELETE" }),
+    allow: (chatId: string, deviceId: string, body: { visit: string; span: "hour" | "today"; tz: string }) =>
+      deviceRequest<unknown>(`/api/v1/chat-record/chats/${encodeURIComponent(chatId)}/devices/${encodeURIComponent(deviceId)}`, { method: "PUT", body: JSON.stringify(body) }),
+    end: (chatId: string, deviceId: string) =>
+      deviceRequest<unknown>(`/api/v1/chat-record/chats/${encodeURIComponent(chatId)}/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" }),
+    decline: (chatId: string, deviceId: string, visit: string) =>
+      deviceRequest<unknown>(`/api/v1/chat-record/chats/${encodeURIComponent(chatId)}/devices/${encodeURIComponent(deviceId)}/decline`, { method: "POST", body: JSON.stringify({ visit }) }),
+  },
   // ── Chat record (ADR-103) ─────────────────────────────────────────────────
   // 404 `chat_record_disabled` while CHAT_RECORD_ENABLED is off — callers
   // treat any failure as "no record chats".

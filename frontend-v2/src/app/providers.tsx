@@ -7,6 +7,7 @@ import { usePageBeacon } from "@/hooks/usePageBeacon";
 import { startThemeSync } from "@/lib/theme";
 import { startSessionWatch } from "@/lib/leaveAccount";
 import { VoiceCallRoot } from "@/components/voice/live/VoiceLiveCall";
+import { DevicesProvider } from "@/components/devices/DevicesProvider";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   // iOS: provide the keyboard height as --keyboard-inset (MOBILE-SPEC M9)
@@ -36,7 +37,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
       {/* The live voice call lives HERE, above every page: each page renders
           its own AppShell, so anything inside AppShell remounts on a route
           change (voice PR 5 live finding). */}
-      <VoiceCallRoot>{children}</VoiceCallRoot>
+      <DevicesProvider>
+        <VoiceCallRoot>{children}</VoiceCallRoot>
+      </DevicesProvider>
     </QueryClientProvider>
   );
 }

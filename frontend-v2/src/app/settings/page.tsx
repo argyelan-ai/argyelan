@@ -58,6 +58,7 @@ import { MCUpdateCard, useUpdateCardGate } from "@/components/settings/MCUpdateC
 import { GROUP_ORDER, SECTIONS, sectionHref } from "@/components/settings/sections";
 import { UsageScopeCard } from "@/components/settings/UsageScopeCard";
 import { SECTION_BODIES } from "@/components/settings/sectionBodies";
+import { useDevices } from "@/components/devices/devices";
 import { useJarvisView } from "@/components/settings/JarvisSection";
 import { useNavLayout } from "@/hooks/useNavLayout";
 import { moreIsEmpty } from "@/lib/navLayout";
@@ -2314,7 +2315,8 @@ function SettingsContent() {
   // with the switch off, Settings looks exactly as before.
   const jarvisView = useJarvisView(isAdmin);
   const jarvisOn = jarvisView.data != null;
-  const hidden = (id: string) => PARKED_SECTIONS.has(id) || (id === "jarvis" && !jarvisOn);
+  const devicesOn = useDevices() !== null;
+  const hidden = (id: string) => PARKED_SECTIONS.has(id) || (id === "jarvis" && !jarvisOn) || (id === "devices" && !devicesOn);
   const visibleSections = SECTIONS.filter(
     (s) =>
       !hidden(s.id) && (!s.adminOnly || isAdmin) && !(s.id === MORE_SECTION && moreEmpty),
@@ -2390,7 +2392,7 @@ function SettingsContent() {
     // scrolls as one: the app bar already takes height.
     <div
       ref={scrollerRef}
-      className="flex-1 min-h-0 flex flex-col overflow-y-auto md:overflow-hidden md:-m-6"
+      className={cn("flex-1 min-h-0 flex flex-col overflow-y-auto md:overflow-hidden md:-m-6", named?.ownHead && "max-md:-mx-4 max-md:px-4")}
     >
       {/* Header — on the phone only above the section list; an opened
           section carries its own title under the back button. */}
@@ -2423,7 +2425,7 @@ function SettingsContent() {
       {/* Phone, section screen: back to the list. A symbol plus the word it
           leads to, no box (K11); the chevron's drawn stroke sits on the 16 px
           content edge (K9). */}
-      {openSection && (
+      {openSection && !named?.ownHead && (
         <div className="md:hidden shrink-0 px-2 pt-2" data-region="settings-phone-back">
           <button
             type="button"
@@ -2519,7 +2521,7 @@ function SettingsContent() {
         {/* Right: Section Content */}
         {/* On the phone only when a section is open; the list is the other screen. */}
         <div
-          className={cn("flex-1 md:overflow-y-auto p-4 md:p-6 min-w-0", !openSection && "hidden md:block")}
+          className={cn("flex-1 md:overflow-y-auto md:p-6 min-w-0", named?.ownHead ? "pb-4" : "p-4", !openSection && "hidden md:block")}
           data-region="settings-section"
           data-testid="settings-section"
         >
@@ -2537,7 +2539,7 @@ function SettingsContent() {
                   branches below may only shrink. */}
               {SectionBody && (
                 <SectionMotion key={activeSection} sectionKey={activeSection}>
-                  <SectionBody isAdmin={isAdmin} />
+                  <SectionBody isAdmin={isAdmin} onLeave={backToList} />
                 </SectionMotion>
               )}
               {activeSection === "profile" && <ProfileSection />}
@@ -2590,12 +2592,21 @@ function SettingsContent() {
   );
 }
 
+/** A section with its own phone head takes the bar's place. */
+function SettingsShell() {
+  const section = useSearchParams().get("section");
+  const shown = useDevices() !== null;
+  return (
+    <AppShell fullHeight mobileHideAppBar={shown && SECTIONS.some((s) => s.id === section && s.ownHead)}>
+      <SettingsContent />
+    </AppShell>
+  );
+}
+
 export default function SettingsPage() {
   return (
-    <AppShell fullHeight>
-      <Suspense fallback={null}>
-        <SettingsContent />
-      </Suspense>
-    </AppShell>
+    <Suspense fallback={null}>
+      <SettingsShell />
+    </Suspense>
   );
 }

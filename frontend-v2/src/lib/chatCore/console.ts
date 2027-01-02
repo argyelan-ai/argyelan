@@ -4,6 +4,8 @@ import type { TimelineItem } from "./timeline";
 export interface ConsoleCommand {
   key: string;
   command: string;
+  /** A device of the person; without it the chat's own computer. */
+  device?: string;
   output?: string;
   status: StepStatus;
   exitCode?: number;
@@ -39,6 +41,7 @@ export function commandsOf(items: TimelineItem[]): { commands: ConsoleCommand[];
       key: step.key,
       command: clean(step.object ?? ""),
       status: step.status,
+      ...(step.device ? { device: step.device } : {}),
       ...(step.output == null ? {} : { output: clean(step.output) }),
       ...(typeof step.exitCode === "number" ? { exitCode: step.exitCode } : {}),
       ...(step.began == null ? {} : { began: step.began }),

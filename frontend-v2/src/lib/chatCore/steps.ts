@@ -44,6 +44,8 @@ export interface Step {
   helpers?: HelperView[];
   /** Its command works on beside the turn. */
   background?: boolean;
+  /** The device of the person it ran on. */
+  device?: string;
   /** It does not run yet: so many characters of what it is to do are written. */
   writing?: number;
   request?: RequestEvent;
@@ -152,6 +154,7 @@ export function toolStep(key: string, ev: ToolEvent, turnRuns: boolean, works: b
     images: ev.images?.length,
     helpers,
     ...(ev.background ? { background: true } : {}),
+    ...(ev.device ? { device: plain(ev.device) } : {}),
     ...(ev.writing === undefined ? {} : { writing: ev.writing }),
   };
 }

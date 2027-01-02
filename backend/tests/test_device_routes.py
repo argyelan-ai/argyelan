@@ -426,10 +426,11 @@ async def test_place_stop_sets_the_wish_wakes_the_task_and_records_stopped(clien
     await _access(host)
     window = await _visit(one.chat, host, state="open")
     monkeypatch.setattr(device_visits, "END_WAIT_S", 0.05)
-    stopped = asyncio.Event()
+    stopped, runs = asyncio.Event(), asyncio.Event()
 
     async def fake_run(target, script, limit_s, *, started, stop):
         await started(12, 34)
+        runs.set()
         await stop.wait()
         stopped.set()
         return device_exec.Ended("stopped")
@@ -437,11 +438,8 @@ async def test_place_stop_sets_the_wish_wakes_the_task_and_records_stopped(clien
     monkeypatch.setattr(device_exec, "run", fake_run)
     rid = uuid.uuid4()
     task = asyncio.create_task(device_visits.ask_or_run(one.chat.id, rid, host.slug, "w", "dir"))
-    for _ in range(100):
-        if rid in device_visits._active:
-            break
-        await asyncio.sleep(0.01)
-    assert rid in device_visits._active
+    await asyncio.wait_for(runs.wait(), 5)  # the run knows its process: SQLite has one connection for both sides
+    await asyncio.sleep(0.1)
     got = await client.post(PLACE_PREFIX + f"/runs/{rid}/stop", headers=_bearer(one.raw))
     assert got.status_code == 200, got.text
     assert got.json()["state"] == "stopped" and got.json()["reason"] == "stopped"

@@ -30,6 +30,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { steersAsWords } from "../../src/lib/chatCore/steers.ts";
+import { playedDevices } from "./devices.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const arg = (name, fallback) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : fallback);
@@ -1384,7 +1385,11 @@ function acceptScreenSocket(req, socket, head, chatId) {
   setTimeout(() => applyScreenMode(conn, mode()), 300).unref?.();
 }
 
+const played = playedDevices(chats);
+
 const dev = {
+  /** Devices a chat may use: see `devices.mjs`. */
+  devices: (scene) => played.set(scene),
   /** Changes what a chat's project says; `null` takes it away. */
   project: ({ chat, project: change = {} }) => project(chats.get(chat), change),
   /** GitHub answers (`ok`), does not (`down`), takes for ever (`slow`); the list of projects: `none` (empty), `listDown` (503), `off` (404). */
@@ -1841,6 +1846,7 @@ const server = createServer(async (req, res) => {
     }
     return json(res, 201, { id, title: null, legacyAgentId: "a1", core: true });
   }
+  if (path.slice(0, 3).join("/") === "api/v1/devices") return json(res, ...played.person(req.method, path.slice(3), raw, url.searchParams));
   if (path[0] === "api" && path[1] === "v1" && path[2] === "chat-view" && path[3]) return chatView(req, res, path[3], path.slice(4));
   if (path.slice(0, 4).join("/") !== "api/v1/chat-record/chats") return json(res, 404, {});
   if (trouble.delay) await sleep(trouble.delay);
@@ -1858,6 +1864,7 @@ const server = createServer(async (req, res) => {
     const file = chat.files.get(rest[1]);
     return file ? res.writeHead(200, { "content-type": file.mime ?? "application/octet-stream" }).end(chat.bytes.get(file.id)) : json(res, 404, {});
   }
+  if (rest[0] === "devices") return json(res, ...played.chat(req.method, chatId, rest.slice(1), raw));
   if (rest[0] === "project") return projectRoute(req, res, chat, rest.slice(1), raw);
   if (rest[0] === "computer") return computer(req, res, chat, rest.slice(1), raw);
   if (rest[0] === "events") return stream(req, res, chat, Number(url.searchParams.get("after_rev") ?? NaN));

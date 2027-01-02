@@ -95,6 +95,7 @@
     "conversation.verb.fetch",
     "deliverableCard.kind.link",
     "deliverableCard.kind.text",
+    "devices.add.name",
     "filePreview.html.code",
     "files.colName",
     "files.filterAgent",
@@ -111,8 +112,8 @@
     "heads.summary.testsLabel",
     "home.events",
     "inbox.screenshotAlt",
-    "insights.metric.cloud",
     "insights.info.tokens",
+    "insights.metric.cloud",
     "insights.sources.chats",
     "insights.sources.service.bench",
     "insights.sources.service.ollama_cloud",
@@ -333,6 +334,9 @@
     "tasks.prChipNumber",
     "tasks.userFallback",
     "theme.system",
+    "usageScope.always",
+    "usageScope.reader.grok",
+    "usageScope.reader.hermes",
     "vault.agentLabel",
     "vault.fileKind.audio",
     "vault.fileKind.video",
@@ -340,9 +344,6 @@
     "vault.graph.agentHeader",
     "vault.scopeLabel",
     "vault.tabGraph",
-    "vault.tagsLabel",
-    "usageScope.always",
-    "usageScope.reader.grok",
-    "usageScope.reader.hermes"
+    "vault.tagsLabel"
   ]
 }

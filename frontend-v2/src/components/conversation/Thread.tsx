@@ -19,6 +19,7 @@ import { freeField } from "./question";
 import { ChatId } from "./Picture";
 import { BrowserReturned, NoteText, isBrowserReturned } from "./StepRow";
 import { Turn } from "./Turn";
+import { DeviceAskCard } from "@/components/devices/DeviceAskCard";
 import { earlierAnswers } from "./readAloud";
 import { waitsForRest } from "./useDraft";
 import { Grown, useFollow } from "./useFollow";
@@ -201,6 +202,13 @@ export const Thread = memo(function Thread({ session, chat, quiet, screen, proje
             </Button>
           ) : null}
           <ScrollAnchorContext.Provider value={anchor}><Grown.Provider value={keep}>{body}</Grown.Provider></ScrollAnchorContext.Provider>
+          {store.loaded && !store.gone && chatId
+            ? (store.state?.devices ?? []).map((d) => d.ask ? (
+                <Guard key={`${d.id}:${d.ask.visit}`} of={d.ask} instead={part}>
+                  <DeviceAskCard chatId={chatId} item={d} />
+                </Guard>
+              ) : null)
+            : null}
         </div>
       </div>
       {atEnd && !holdsRoom ? null : (

@@ -2579,7 +2579,8 @@
       "more": "Mehr",
       "navigation": "Navigation",
       "jarvis": "Jarvis",
-      "speech": "Diktieren"
+      "speech": "Diktieren",
+      "devices": "Geräte"
     },
     "security": {
       "title": "Sicherheit",
@@ -7635,6 +7636,279 @@
     "loadFailed": "Nicht geladen",
     "retry": "Nochmals versuchen",
     "open": "Zur Auswertung"
+  },
+  "devices": {
+    "title": "Geräte",
+    "none": "Noch kein Gerät",
+    "shut": "Kein Zugang",
+    "allow": "Erlauben",
+    "allowDevice": "{name} erlauben",
+    "end": "Beenden",
+    "endFor": "Zugang beenden: {chat}",
+    "endFailed": "Der Zugang ist noch offen. Versuch es bitte noch einmal.",
+    "endNoAnswer": "Keine Antwort. Der Zugang ist vielleicht noch offen.",
+    "allowNoAnswer": "Keine Antwort. Der Zugang ist vielleicht offen.",
+    "lockNoAnswer": "Keine Antwort. Ob Chats fragen dürfen, ist unklar.",
+    "addressNoAnswer": "Keine Antwort. Die Adresse hat sich vielleicht geändert.",
+    "deletedChat": "ein gelöschter Chat",
+    "thisChat": "dieser Chat",
+    "look": "Ansehen",
+    "retry": "Nochmals versuchen",
+    "check": "Verbindung prüfen",
+    "locked": "Alle Chats ausgesperrt",
+    "left": {
+      "minutes": "noch {count} min",
+      "less": "noch weniger als 1 min",
+      "until": "bis {time}",
+      "running": "wird beendet …",
+      "unsure": "Vielleicht läuft noch etwas"
+    },
+    "reach": {
+      "ok": "Erreichbar",
+      "unreachable": "antwortet nicht",
+      "trying": "wird gesucht …",
+      "changed": "ein anderer PC antwortet"
+    },
+    "ask": {
+      "access": {
+        "heading": "Darf ich an deinen PC „{name}“?"
+      },
+      "more": {
+        "heading": "Zeit um. Weiter an „{name}“?"
+      },
+      "followUp": "Danach laufen weitere Befehle, ohne zu fragen.",
+      "moreLines": "Alle Zeilen anzeigen ({count} weitere)",
+      "less": "Weniger anzeigen",
+      "failed": "Das hat nicht geklappt. Versuch es bitte noch einmal.",
+      "noFailed": "Dein Nein kam vielleicht nicht an. Ohne Ja bekommt dieser Chat keinen Zugang.",
+      "over": "Diese Anfrage ist vorbei.",
+      "choice": {
+        "hour": "1 Stunde",
+        "today": "Bis {time}",
+        "no": "Nein"
+      },
+      "yes": {
+        "hour": "Ja, 1 Stunde",
+        "today": "Ja, bis {time}"
+      }
+    },
+    "info": {
+      "access": {
+        "title": "Was heisst das?",
+        "can": {
+          "term": "In dieser Zeit",
+          "text": "Der Chat führt Befehle aus, ohne einzeln zu fragen, und kann dort alles, was sein Konto darf. Über den PC erreicht er auch dein Heimnetz."
+        },
+        "key": {
+          "term": "Dein Schlüssel",
+          "text": "Er bleibt im Tresor. Kein Chat sieht ihn."
+        },
+        "ends": {
+          "term": "Danach",
+          "text": "Der Zugang schliesst von selbst. Du kannst ihn jederzeit beenden."
+        }
+      },
+      "address": {
+        "title": "Wo steht die Adresse?",
+        "text": "Am PC: Einstellungen, Netzwerk und Internet, Eigenschaften. Dort steht „IPv4-Adresse“."
+      },
+      "command": {
+        "title": "Was macht der Befehl?",
+        "text": "Der Befehl schaltet den Fernzugang (SSH) ein, legt für Chats ein eigenes Konto ohne Administratorrechte an und meldet den PC bei Argyelan."
+      },
+      "leftover": {
+        "title": "Was bleibt am PC?",
+        "text": "Am PC bleibt das leere Konto „{account}“. Niemand kann sich damit mehr von aussen anmelden."
+      }
+    },
+    "lead": "Auf diesen PCs dürfen deine Chats arbeiten, wenn du Ja sagst.",
+    "mayAsk": "Chats dürfen fragen",
+    "state": {
+      "none": "Noch nicht eingerichtet",
+      "waiting": "Ein Schritt am PC fehlt noch",
+      "removing": "Wird entfernt",
+      "changed": "Ist das noch dein PC?",
+      "unreachable": "Der PC antwortet nicht",
+      "unreachableLine": "Der PC antwortet nicht.",
+      "trying": "Der PC wird gesucht …",
+      "openMany": "{count} Chats haben Zugang",
+      "open": "Chat „{chat}“ hat Zugang",
+      "locked": "Für Chats gesperrt",
+      "ready": "Kein Chat hat Zugang",
+      "running": "Zugang wird beendet …",
+      "unsure": "Vielleicht läuft noch etwas",
+      "lockedChanged": "Gesperrt, bis du den PC bestätigst"
+    },
+    "empty": {
+      "title": "Noch kein PC",
+      "text": "Verbinde einen PC, dann können deine Chats dort für dich arbeiten. Jeder fragt dich vorher."
+    },
+    "now": {
+      "end": "Zugang beenden",
+      "endFor": "Zugang beenden: {chat}",
+      "none": {
+        "text": "Richte den Zugang einmal ein. Danach fragt dich jeder Chat, bevor er hier arbeitet.",
+        "do": "Zugang einrichten"
+      },
+      "waiting": {
+        "text": "Er dauert eine Minute und passiert am PC selbst.",
+        "do": "Weitermachen"
+      },
+      "removing": {
+        "text": "Kein Chat kommt mehr hinein, und Argyelan löscht dort seinen Schlüssel, sobald der PC an ist.",
+        "do": "Jetzt aus der Liste nehmen"
+      },
+      "changed": {
+        "text": "Er meldet sich anders als früher, zum Beispiel weil Windows neu installiert wurde. Bis das klar ist, kommt kein Chat hinein.",
+        "stay": "Gesperrt lassen",
+        "mine": "Ja, das ist mein PC",
+        "why": "Er meldet sich anders als früher."
+      },
+      "unreachable": {
+        "text": "Vielleicht ist er aus oder schläft.",
+        "do": "Verbindung prüfen"
+      },
+      "locked": {
+        "text": "Kein Chat kommt hinein, und keiner fragt danach."
+      },
+      "ready": {
+        "text": "Jeder fragt dich zuerst."
+      },
+      "open": {
+        "meter": "Restliche Minuten"
+      },
+      "running": {
+        "text": "Chat „{chat}“ hört gerade auf."
+      },
+      "unsure": {
+        "text": "Chat „{chat}“ hat keinen Zugang mehr. Der PC hat aber nicht bestätigt, dass der letzte Befehl gestoppt ist.",
+        "do": "Nochmals stoppen",
+        "again": "Der PC hat auch das zweite Mal nichts bestätigt. Starte ihn neu, dann läuft der Befehl sicher nicht mehr.",
+        "settle": "Ich habe den PC neu gestartet"
+      },
+      "endShort": "Beenden"
+    },
+    "connection": {
+      "title": "Verbindung",
+      "account": "Chats arbeiten dort als „{account}“.",
+      "save": "Speichern",
+      "noAnswer": "Unter dieser Adresse antwortet kein PC. Es wurde nichts geändert.",
+      "otherPc": "Unter dieser Adresse antwortet ein anderer PC. Es wurde nichts geändert."
+    },
+    "list": {
+      "stale": "Stand {time}. Argyelan antwortet nicht.",
+      "failed": "Argyelan antwortet nicht."
+    },
+    "remove": {
+      "open": "PC entfernen",
+      "title": "PC entfernen?",
+      "text": "Kein Chat kommt mehr an „{name}“. Argyelan löscht dort seinen Schlüssel, sobald der PC an ist.",
+      "do": "Entfernen",
+      "late": {
+        "title": "Aus der Liste nehmen?",
+        "text": "Argyelan versucht es dann nicht weiter. Auf „{name}“ bleibt ein Schlüssel zurück, der nichts mehr öffnet.",
+        "do": "Aus der Liste nehmen"
+      }
+    },
+    "history": {
+      "title": "Verlauf",
+      "visit": "{time} · {count, plural, one {# Befehl} other {# Befehle}}",
+      "more": "Ältere laden",
+      "day": {
+        "today": "Heute",
+        "yesterday": "Gestern"
+      },
+      "loading": "Verlauf wird geladen",
+      "failed": {
+        "title": "Der Verlauf lässt sich nicht laden",
+        "text": "Versuch es gleich nochmals.",
+        "do": "Nochmals versuchen"
+      },
+      "empty": {
+        "title": "Noch war kein Chat hier",
+        "text": "Hier siehst du später, wer wann da war und was er getan hat."
+      },
+      "state": {
+        "running": "läuft",
+        "failed": "Fehler",
+        "stopped": "gestoppt",
+        "unknown": "Ende unklar"
+      },
+      "unknown": "Die Verbindung brach ab. Der Befehl wird nicht wiederholt.",
+      "silent": "Keine Ausgabe.",
+      "cut": "Gekürzt."
+    },
+    "add": {
+      "open": "PC hinzufügen",
+      "title": "PC hinzufügen",
+      "name": "Name",
+      "nameExample": "z. B. Arbeitszimmer",
+      "address": "Adresse im Heimnetz",
+      "same": "Das ist „{name}“, er steht schon in der Liste.",
+      "nameTaken": "Dieser Name ist schon vergeben. Wähle einen anderen.",
+      "deviceKnown": "Diese Adresse gehört zu einem anderen Gerät. Prüfe sie oder öffne diesen PC.",
+      "openSame": "Öffnen",
+      "next": "Weiter"
+    },
+    "setup": {
+      "title": "Einmal am PC einfügen",
+      "steps": {
+        "copy": "Befehl kopieren",
+        "start": "Rechtsklick auf Start",
+        "terminal": "„Terminal (Administrator)“ wählen",
+        "paste": "Einfügen und Enter drücken",
+        "connect": "Hier auf „Verbinden“ klicken"
+      },
+      "copy": "Befehl kopieren",
+      "copied": "Befehl kopiert",
+      "copyFailed": "Kopieren geht hier nicht. Markiere den Befehl von Hand.",
+      "connect": "Verbinden",
+      "connecting": "Verbindet …",
+      "done": {
+        "title": "Verbunden",
+        "text": "Chats können dich jetzt um Zugang bitten.",
+        "do": "Fertig"
+      },
+      "failed": {
+        "off": "Der PC antwortet nicht. Ist er an, und stimmt die Adresse?",
+        "closed": "Der PC ist an, lässt aber niemanden herein. Kopiere den Befehl nochmals und füge ihn ein.",
+        "refused": "Der PC lehnt noch ab. Kopiere den Befehl nochmals und füge ihn als Administrator ein.",
+        "changed": "Unter dieser Adresse antwortet ein anderer PC.",
+        "expired": "Der Befehl war zu alt. Kopiere ihn nochmals."
+      },
+      "copyAgain": "Nochmals kopieren",
+      "commandFailed": "Der Einrichtungsbefehl lässt sich nicht erstellen. Versuch es bitte noch einmal.",
+      "insecure": {
+        "title": "Hier fehlt die sichere Verbindung",
+        "why": "Sonst könnte jemand im Netz den Befehl ändern.",
+        "do": "Sichere Adresse öffnen",
+        "none": "Argyelan braucht zuerst eine sichere Adresse",
+        "guide": "Anleitung öffnen (englisch)"
+      },
+      "checkAddress": "Adresse prüfen",
+      "elsewhere": {
+        "title": "Mach am PC weiter",
+        "open": "Am PC im Browser öffnen:",
+        "go": "Einstellungen, dann Geräte",
+        "pick": "„{name}“ wartet dort schon",
+        "do": "Verstanden"
+      },
+      "show": "Befehl ansehen",
+      "hide": "Befehl ausblenden",
+      "connectAgain": "Nochmals verbinden",
+      "answer": {
+        "title": "Antwort vom PC einfügen",
+        "text": "Der PC hat Argyelan nicht erreicht. Seine Antwort liegt dort schon in der Zwischenablage, du musst sie nur hier einfügen.",
+        "failed": "Damit klappt es nicht. Füge die ganze Antwort ein oder beginne von vorn.",
+        "restart": "Von vorn beginnen"
+      }
+    },
+    "leftover": {
+      "here": "Willst du es auch weghaben, füge diesen Befehl hier am PC als Administrator ein. Der Ordner des Kontos geht beim nächsten Neustart weg.",
+      "elsewhere": "Soll es auch weg, dann entferne den PC nicht hier, sondern in Argyelan am PC selbst. Dort steht an dieser Stelle der Befehl dafür.",
+      "copy": "Aufräum-Befehl kopieren",
+      "copied": "Befehl kopiert"
+    }
   },
   "speechSetup": {
     "key": "Schlüssel von ElevenLabs",

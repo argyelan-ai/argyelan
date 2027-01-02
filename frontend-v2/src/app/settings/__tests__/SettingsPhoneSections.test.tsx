@@ -6,7 +6,7 @@
  * jsdom applies no CSS, so "phone only" / "desktop only" is asserted through
  * the `md:hidden` / `hidden md:block` classes that decide it in the browser.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -77,6 +77,7 @@ vi.mock("@/lib/store", () => ({
 }));
 
 import SettingsPage from "../page";
+import { DevicesProvider } from "@/components/devices/DevicesProvider";
 import { SECTIONS } from "@/components/settings/sections";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -87,7 +88,7 @@ const ALL = [
   "more", "navigation",
   "profile", "security", "appearance", "language", "speech", "shortcuts",
   "autonomy", "intelligence", "costs", "night-shift", "jarvis",
-  "claude", "github", "slack", "telegram", "ai-providers",
+  "devices", "claude", "github", "slack", "telegram", "ai-providers",
   "apikeys", "credentials",
   "users", "about",
 ];
@@ -96,7 +97,8 @@ const ALL = [
 const PARKED = ["slack", "telegram", "night-shift"];
 // ADR-115 PR 2: Settings › Jarvis shows only while MC has Jarvis on; here
 // MC answers nothing, so it stays out (its own test: JarvisSection.test.tsx).
-const FEATURE_OFF = ["jarvis"];
+// Devices show only where chats can use them (no provider here).
+const FEATURE_OFF = ["jarvis", "devices"];
 const SHOWN = ALL.filter((id) => !PARKED.includes(id) && !FEATURE_OFF.includes(id));
 const MEMBER = ["more", "navigation", "profile", "security", "appearance", "language", "speech", "shortcuts", "about"];
 
@@ -116,6 +118,10 @@ function renderPage() {
 
 const phoneList = () => screen.queryByTestId("settings-phone-list");
 const classes = (el: Element) => el.className.split(/\s+/);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   nav.search = "";
@@ -147,6 +153,27 @@ describe("Settings on the phone — section list", () => {
     renderPage();
     const links = within(phoneList()!).getAllByRole("link");
     expect(links.map((a) => a.getAttribute("data-section"))).toEqual(MEMBER);
+  });
+
+  it("with devices_off the section list is exactly as before and there is no error", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/devices")) return new Response(JSON.stringify({ detail: { reason: "devices_off" } }), { status: 409 });
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <DevicesProvider><SettingsPage /></DevicesProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/api/v1/devices"))).toBe(true));
+    await new Promise((r) => setTimeout(r, 30));
+    const links = within(phoneList()!).getAllByRole("link");
+    expect(links.map((a) => a.getAttribute("data-section"))).toEqual(SHOWN);
+    expect(screen.queryByText(/devices_off/i)).toBeNull();
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/v1/devices"))).toHaveLength(1);
   });
 
   it("rows are labelled, sit in labelled groups and are at least 44 px tall", () => {

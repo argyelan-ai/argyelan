@@ -2579,7 +2579,8 @@
       "more": "More",
       "navigation": "Navigation",
       "jarvis": "Jarvis",
-      "speech": "Dictation"
+      "speech": "Dictation",
+      "devices": "Devices"
     },
     "security": {
       "title": "Security",
@@ -7635,6 +7636,279 @@
     "loadFailed": "Not loaded",
     "retry": "Try again",
     "open": "To Insights"
+  },
+  "devices": {
+    "title": "Devices",
+    "none": "No device yet",
+    "shut": "No access",
+    "allow": "Allow",
+    "allowDevice": "Allow {name}",
+    "end": "End",
+    "endFor": "End access: {chat}",
+    "endFailed": "The access is still open. Please try again.",
+    "endNoAnswer": "No answer. The access may still be open.",
+    "allowNoAnswer": "No answer. The access may be open.",
+    "lockNoAnswer": "No answer. Whether chats can ask is unclear.",
+    "addressNoAnswer": "No answer. The address may have changed.",
+    "deletedChat": "a deleted chat",
+    "thisChat": "this chat",
+    "look": "View",
+    "retry": "Try again",
+    "check": "Check connection",
+    "locked": "All chats locked out",
+    "left": {
+      "minutes": "{count} min left",
+      "less": "less than 1 min left",
+      "until": "until {time}",
+      "running": "ending …",
+      "unsure": "something may still be running"
+    },
+    "reach": {
+      "ok": "Reachable",
+      "unreachable": "isn't responding",
+      "trying": "looking for it …",
+      "changed": "a different PC is responding"
+    },
+    "ask": {
+      "access": {
+        "heading": "May I use your PC “{name}”?"
+      },
+      "more": {
+        "heading": "Time's up. Keep using “{name}”?"
+      },
+      "followUp": "After that, further commands run without asking.",
+      "moreLines": "Show all lines ({count} more)",
+      "less": "Show less",
+      "failed": "That didn't work. Please try again.",
+      "noFailed": "Your no may not have arrived. Without a yes this chat gets no access.",
+      "over": "This request is over.",
+      "choice": {
+        "hour": "1 hour",
+        "today": "Until {time}",
+        "no": "No"
+      },
+      "yes": {
+        "hour": "Yes, 1 hour",
+        "today": "Yes, until {time}"
+      }
+    },
+    "info": {
+      "access": {
+        "title": "What does this mean?",
+        "can": {
+          "term": "During this time",
+          "text": "The chat runs commands without asking each time and can do anything its account can. Through the PC it can also reach your home network."
+        },
+        "key": {
+          "term": "Your key",
+          "text": "It stays in the vault. Chats never see it."
+        },
+        "ends": {
+          "term": "Afterwards",
+          "text": "Access ends on its own. You can also end it at any time."
+        }
+      },
+      "address": {
+        "title": "Where do I find the address?",
+        "text": "On the PC: Settings, Network & internet, Properties. Look for “IPv4 address”."
+      },
+      "command": {
+        "title": "What does the command do?",
+        "text": "The command turns on remote access (SSH), creates a separate account for chats without administrator rights, and registers the PC with Argyelan."
+      },
+      "leftover": {
+        "title": "What stays on the PC?",
+        "text": "The empty “{account}” account stays on the PC. Nobody can use it to sign in remotely any more."
+      }
+    },
+    "lead": "Your chats can work on these PCs once you say yes.",
+    "mayAsk": "Chats can ask for access",
+    "state": {
+      "none": "Not set up yet",
+      "waiting": "One step left on the PC",
+      "removing": "Removing",
+      "changed": "Is this still your PC?",
+      "unreachable": "The PC isn't responding",
+      "unreachableLine": "The PC isn't responding.",
+      "trying": "Looking for the PC …",
+      "openMany": "{count} chats have access",
+      "open": "Chat “{chat}” has access",
+      "locked": "Locked for chats",
+      "ready": "No chat has access",
+      "running": "Ending access …",
+      "unsure": "Something may still be running",
+      "lockedChanged": "Locked until you confirm the PC"
+    },
+    "empty": {
+      "title": "No PC yet",
+      "text": "Connect a PC so your chats can work there for you. They always ask first."
+    },
+    "now": {
+      "end": "End access",
+      "endFor": "End access: {chat}",
+      "none": {
+        "text": "Set up access once. After that, every chat asks you before it works here.",
+        "do": "Set up access"
+      },
+      "waiting": {
+        "text": "It takes about a minute, on the PC itself.",
+        "do": "Continue"
+      },
+      "removing": {
+        "text": "Chats can no longer get in, and Argyelan deletes its key there as soon as the PC is on.",
+        "do": "Remove from the list now"
+      },
+      "changed": {
+        "text": "It doesn't look the same as before, maybe because Windows was reinstalled. Until this is clear, chats can't get in.",
+        "stay": "Keep it locked",
+        "mine": "Yes, this is my PC",
+        "why": "It doesn't look the same as before."
+      },
+      "unreachable": {
+        "text": "It may be off or asleep.",
+        "do": "Check connection"
+      },
+      "locked": {
+        "text": "Chats can't get in, and they can't ask."
+      },
+      "ready": {
+        "text": "Every chat asks you first."
+      },
+      "open": {
+        "meter": "Minutes left"
+      },
+      "running": {
+        "text": "Chat “{chat}” is stopping."
+      },
+      "unsure": {
+        "text": "Chat “{chat}” no longer has access, but the PC didn't confirm that its last command stopped.",
+        "do": "Stop it again",
+        "again": "The PC didn't confirm the second time either. Restart it to make sure the command is no longer running.",
+        "settle": "I restarted the PC"
+      },
+      "endShort": "End"
+    },
+    "connection": {
+      "title": "Connection",
+      "account": "Chats work there as “{account}”.",
+      "save": "Save",
+      "noAnswer": "No PC answers at this address. Nothing was changed.",
+      "otherPc": "Another PC answers there. Nothing was changed."
+    },
+    "list": {
+      "stale": "As of {time}. Argyelan isn't responding.",
+      "failed": "Argyelan isn't responding."
+    },
+    "remove": {
+      "open": "Remove PC",
+      "title": "Remove this PC?",
+      "text": "Chats can no longer reach “{name}”. Argyelan deletes its key there as soon as the PC is on.",
+      "do": "Remove",
+      "late": {
+        "title": "Remove it from the list?",
+        "text": "Argyelan will stop trying. A key that no longer opens anything stays on “{name}”.",
+        "do": "Remove from the list"
+      }
+    },
+    "history": {
+      "title": "History",
+      "visit": "{time} · {count, plural, one {# command} other {# commands}}",
+      "more": "Load older",
+      "day": {
+        "today": "Today",
+        "yesterday": "Yesterday"
+      },
+      "loading": "Loading history",
+      "failed": {
+        "title": "Couldn't load history",
+        "text": "Please try again in a moment.",
+        "do": "Try again"
+      },
+      "empty": {
+        "title": "No chat has been here yet",
+        "text": "You'll see who was here, when, and what they did."
+      },
+      "state": {
+        "running": "running",
+        "failed": "error",
+        "stopped": "stopped",
+        "unknown": "end unclear"
+      },
+      "unknown": "The connection was lost. The command won't run again.",
+      "silent": "No output.",
+      "cut": "Shortened."
+    },
+    "add": {
+      "open": "Add a PC",
+      "title": "Add a PC",
+      "name": "Name",
+      "nameExample": "e.g. Study",
+      "address": "Address on your home network",
+      "same": "That's “{name}”. It's already in your list.",
+      "nameTaken": "That name is already taken. Choose another one.",
+      "deviceKnown": "That address belongs to another device. Check it or open that PC.",
+      "openSame": "Open",
+      "next": "Continue"
+    },
+    "setup": {
+      "title": "Paste this once on the PC",
+      "steps": {
+        "copy": "Copy the command",
+        "start": "Right-click the Start button",
+        "terminal": "Choose “Terminal (Admin)”",
+        "paste": "Paste and press Enter",
+        "connect": "Click “Connect” here"
+      },
+      "copy": "Copy command",
+      "copied": "Command copied",
+      "copyFailed": "Copying doesn't work here. Select the command and copy it yourself.",
+      "connect": "Connect",
+      "connecting": "Connecting …",
+      "done": {
+        "title": "Connected",
+        "text": "Chats can now ask you for access.",
+        "do": "Done"
+      },
+      "failed": {
+        "off": "The PC isn't responding. Is it on, and is the address correct?",
+        "closed": "The PC is on but isn't letting Argyelan in. Copy the command again and paste it.",
+        "refused": "The PC still refuses access. Copy the command again and paste it as administrator.",
+        "changed": "A different PC is responding at this address.",
+        "expired": "That command has expired. Copy it again."
+      },
+      "copyAgain": "Copy again",
+      "commandFailed": "Couldn't make the setup command. Please try again.",
+      "insecure": {
+        "title": "This connection isn't secure",
+        "why": "Someone on the network could change the command.",
+        "do": "Open the secure address",
+        "none": "Argyelan needs a secure address first",
+        "guide": "Open the guide"
+      },
+      "checkAddress": "Check address",
+      "elsewhere": {
+        "title": "Continue on your PC",
+        "open": "Open this in the PC's browser:",
+        "go": "Go to Settings, then Devices",
+        "pick": "“{name}” is already waiting there",
+        "do": "Got it"
+      },
+      "show": "Show command",
+      "hide": "Hide command",
+      "connectAgain": "Try connecting again",
+      "answer": {
+        "title": "Paste the PC's answer",
+        "text": "The PC couldn't reach Argyelan. Its answer is already on the PC's clipboard, so you only need to paste it here.",
+        "failed": "That didn't work. Paste the whole answer, or start over.",
+        "restart": "Start over"
+      }
+    },
+    "leftover": {
+      "here": "To remove it as well, paste this command on this PC as administrator. The account's folder goes away at the next restart.",
+      "elsewhere": "To remove it as well, don't remove the PC here. Do it in Argyelan on the PC itself, where you'll find the command in this spot.",
+      "copy": "Copy cleanup command",
+      "copied": "Command copied"
+    }
   },
   "speechSetup": {
     "key": "ElevenLabs key",

@@ -34,6 +34,7 @@ import {
   LayoutGrid,
   Compass,
   Mic,
+  MonitorSmartphone,
   type LucideIcon,
 } from "lucide-react";
 
@@ -56,6 +57,8 @@ export interface SettingsSection {
   icon: LucideIcon;
   group: SettingsGroup;
   adminOnly?: boolean;
+  /** On the phone the section draws its own head, so there is one bar, not two. */
+  ownHead?: boolean;
 }
 
 export const SECTIONS: SettingsSection[] = [
@@ -73,6 +76,8 @@ export const SECTIONS: SettingsSection[] = [
   { id: "night-shift", labelKey: "sections.nightShift", icon: Moon, group: "fleet", adminOnly: true },
   // ADR-115 PR 2: shown only while MC has Jarvis on (the page hides it otherwise).
   { id: "jarvis", labelKey: "sections.jarvis", icon: Mic, group: "fleet", adminOnly: true },
+  // Shown only where chats can use devices (the page hides it otherwise).
+  { id: "devices", labelKey: "sections.devices", icon: MonitorSmartphone, group: "connections", adminOnly: true, ownHead: true },
   { id: "claude", labelKey: "sections.claude", icon: Bot, group: "connections", adminOnly: true },
   { id: "github", labelKey: "sections.github", icon: Github, group: "connections", adminOnly: true },
   { id: "slack", labelKey: "sections.slack", icon: MessageSquare, group: "connections", adminOnly: true },
