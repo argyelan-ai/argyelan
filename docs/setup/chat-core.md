@@ -204,6 +204,13 @@ chat any more. Move every chat back first; deleted ones do not count. It also re
 drops it. Run an older image only after that downgrade: on the newer database it would purge a deleted chat and leave what is
 set aside of it.
 
+**Revisions and going back:** an older image knows nothing of `chat_revisions` and treats a revision's set-aside group as a
+normal move, cleaning it after 30 days. The downgrade from `0256`/`0257` therefore refuses only while entries really lie aside
+under a revision; revision rows or empty groups alone do not stop it. `alembic -x drop_revisions=yes downgrade …` goes anyway,
+drops those set-aside entries, their revision groups and the revision tables, and prints how many entries are lost from sight.
+Without that switch the real ways back are restoring the backup from before the update or bringing the database back while
+nothing lies aside (undoing a revision does not remove its row; a deleted chat goes only after its 30-day purge).
+
 **Before you set `CHAT_CORE_MODE` from `on` to anything else, move every chat back.** A moved chat has no other writer: it stands
 still while the core is not `on`, and goes on when it is again. `SELECT id, title FROM chats WHERE core_since IS NOT NULL;`
 names them.

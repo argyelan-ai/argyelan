@@ -138,11 +138,15 @@ marks of the session file. The command list offers `mc-revise`, as
   revision, and cost stays. The plan of the abandoned path goes aside as an
   entry; there are no todo/plan fields in the state facts. A duplicate line
   does not close what the new path opened meanwhile.
-- `alembic downgrade` from `0256` refuses while any revision row or revision
-  group (`chat_moves.direction = 'revision'`) exists, with a clear message:
-  going back would leave the set-aside entries to the old code, which cleans
-  them after 30 days and cannot undo them. Undo/delete the revisions first or
-  restore the backup from before the update.
+- `alembic downgrade` from `0256` refuses only while entries really lie aside
+  under a revision (`chat_set_aside` rows of a group with
+  `chat_moves.direction = 'revision'`); revision rows or empty groups alone do
+  not stop it. With `alembic -x drop_revisions=yes downgrade ...` it goes
+  anyway and says how many entries are lost from sight; that drops those
+  set-aside entries, their revision groups and `chat_revisions` deliberately.
+  The message names the real ways back: that switch or restoring the backup
+  from before the update (undoing a revision does not remove its row, and a
+  deleted chat only goes after its 30-day purge).
 - `POST /api/v1/chat-record/chats/{id}/revisions`
   `{id, kind, anchor, rev, message? {id, text, attachments}}`. Refused
   `moved_on` if an entry with a higher `rev` than the sender's exists. The
@@ -207,7 +211,7 @@ same revision id and anchor rather than adding a second path.
 ## References
 
 - Affected files: `docker/omp-bridge/mc-chat-ext.mjs`, `docker/omp-bridge/acp_chat.py`, `backend/app/services/chat_core/revisions.py`, `backend/app/services/chat_core/ingest.py`, `backend/app/services/chat_core/state.py`, `backend/app/services/chat_record.py`, `backend/app/models/chat_record.py`, `backend/app/routers/chat_record.py`
-- Migration `0256_chat_revisions`
+- Migrations `0256_chat_revisions`, `0257_chat_revision_session`
 - Related ADRs: ADR-093, ADR-117 (§5.5, §5.9), ADR-103
 - Measurement M0 on omp 18.14.2 (2027-01-02): 230 races, full synchronous
   check 0 wrong moves; without pending deliveries 35; without any check 138;
@@ -241,3 +245,30 @@ lost the old path. The contract is amended as follows:
 - Migration `0256` downgrade refuses with a clear message while revisions or
   revision groups exist, rather than letting the old code clean their
   set-aside entries; see the migration text.
+
+
+## Amendment 2027-01-02 (after the second review)
+
+The second review closed the earlier findings and added these small changes:
+
+- The downgrade refuses only while entries really lie aside under a revision;
+  revision rows and empty groups alone do not stop it. `-x drop_revisions=yes`
+  drops the set-aside entries, their groups and `chat_revisions`, and reports
+  how many entries are lost from sight. The migration text, this ADR and the
+  operator's updating/going-back page say so.
+- A revision belongs to its session (`chat_revisions.session_id`, migration
+  `0257_chat_revision_session`). When a session moves to another chat, only
+  that session's set-aside rows travel; a mixed group is split, the other
+  session's rows staying in the old chat under a new revision move id. A
+  revision with nothing aside still travels by its session binding.
+- An undo whose anchor position is gone (`cut is None`) moves nothing and is
+  recorded `unclear` with `why = anchor_gone`; nothing is put back.
+- A session with an unclear revision gets its own `last_error` mark
+  `revision_unclear`, which clears once no revision of that session is unclear.
+- A repeated `revised` line of an already undone revision does not clear a
+  restored `lastStop`; `lastStops` keeps only the newest 20 a later undo can
+  need.
+- Writing a new row into `chat_set_aside` belongs to `chat_core/write.py`, so
+  the chat-event writer guard stays true.
+- Real recorded sessions (11 fixtures with a revision and undo) now test the
+  contract in the suite; the helper's order check alone is replaced by them.
