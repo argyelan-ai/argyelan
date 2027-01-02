@@ -109,7 +109,8 @@ from app.services.decision_docs import (
 # +1 on 2026-12-30: ADR-128 (the overview answers for an asked period) —
 #   Accepted, page draft confirmed by the operator.
 # +1 on 2027-01-01: ADR-129 (devices a chat may use) — status Proposed.
-EXPECTED_DECISION_DOCS = 127
+# +1 on 2027-01-02: ADR-130 (going back in a chat) — status Proposed.
+EXPECTED_DECISION_DOCS = 128
 
 
 def _repo_root() -> Path:
