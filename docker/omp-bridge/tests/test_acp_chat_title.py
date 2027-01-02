@@ -171,8 +171,8 @@ def _plain(node):
 
 
 def test_the_token_and_assignment_shapes_are_those_of_the_redactor():
-    redact = HERE.parents[2] / "backend" / "app" / "services" / "heads" / "redact.py"
-    wanted = {"_ENV_STYLE_SECRET", "_CLI_FLAG_SECRET", "_PASSWORD_EQ"}
+    redact = HERE.parents[2] / "backend" / "app" / "secret_forms.py"
+    wanted = {"_ENV_STYLE_SECRET", "_CLI_FLAG_SECRET"}
     mine = {n.targets[0].id: ast.unparse(n.value) for n in _source(HERE.parent / "acp_chat_title.py")
             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in wanted}
     there = {n.targets[0].id: ast.unparse(n.value) for n in _source(redact)

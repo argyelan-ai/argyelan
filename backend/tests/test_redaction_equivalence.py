@@ -346,12 +346,39 @@ def test_mask_text_matches_frozen_old_on_full_corpus():
     )
 
 
+from app import secret_forms as _S
+
+_NEW_FORM_PATTERNS = (
+    _S.BARE_TOKENS,
+    _S.HEX64,
+    _S._PRIVATE_KEY_BEGIN,
+    _S._COOKIE_HEADER,
+    _S._ENV_STYLE_SECRET,
+    _S._HEADER_SECRET,
+    _S._AUTH_SCHEME_SECRET,
+    _S._CLI_FLAG_SECRET,
+    _S._JSON_KEY_SECRET,
+    _S._URL_USERINFO_SECRET,
+)
+
+
+def _has_new_log_form(text: str) -> bool:
+    """True when a form the old log masker did not know can match `text`."""
+    if _S._jwt_matches(text):
+        return True
+    return any(pattern.search(text) for pattern in _NEW_FORM_PATTERNS)
+
+
 def test_redact_secrets_matches_frozen_old_on_full_corpus():
     differences: list[tuple[str, str, str]] = []
     for text in _CORPUS:
         old = old_redact_secrets(text)
         new = redact_secrets(text)
-        if old != new:
+        if old == new:
+            continue
+        # A difference is allowed only when the shared list contains a form
+        # the old log masker did not know; old-form-only text stays exact.
+        if not _has_new_log_form(text):
             differences.append((text, old, new))
     assert not differences, (
         f"{len(differences)} differences, first 5:\n"
@@ -360,6 +387,12 @@ def test_redact_secrets_matches_frozen_old_on_full_corpus():
             for t, o, n in differences[:5]
         )
     )
+    # Every old-masked shape in the fixed corpus keeps its exact bytes and
+    # marker; only newly shared forms may change the output.
+    for text in _secrets():
+        old = old_redact_secrets(text)
+        if old != text:
+            assert redact_secrets(text) == old, text
 
 
 def test_mask_tree_matches_frozen_old_on_nested_corpus():
@@ -437,7 +470,7 @@ def test_changed_patterns_match_frozen_old_on_random_mixes():
             differences.append((text, old, new))
         old_log = old_redact_secrets(text)
         new_log = redact_secrets(text)
-        if old_log != new_log:
+        if old_log != new_log and not _has_new_log_form(text):
             differences.append((text, old_log, new_log))
     assert not differences, (
         f"{len(differences)} differences, first 5:\n"
@@ -446,3 +479,67 @@ def test_changed_patterns_match_frozen_old_on_random_mixes():
             for t, o, n in differences[:5]
         )
     )
+
+
+_OLD_LOG_UNITS = (
+    "/bot" + "123456789" + ":" + "ABCdef_ghi-123" + "/sendMessage",
+    "token=" + "SECRETVALUE", "ticket=T", "access_token=A", "refresh_token=R",
+    "api_key=K", "apikey=K", "key=K", "secret=S", "password=P",
+    "Bearer " + "abc123def456ghi",
+    "/mc/sessions/" + "a" * 32,
+    "/s/" + "b" * 32 + "/devtools",
+    "/deliverable-view/" + "tok" * 10 + "/index.html",
+    "dv1." + "a" * 16 + "." + "b" * 16,
+    "/chat-view/" + "x" * 20 + "/file.pdf",
+    "cv1." + "a" * 16 + "." + "b" * 16,
+    "/api/v1/search?q=hello&format=json",
+    "https://engine/search?q=hello&format=json",
+    "https://engine/search?a=1&q=hello&format=json",
+)
+_OLD_LOG_SEPS = (" ", "\n", "&", ";", ",", ":", "=", '"', "'", "/", "-", "_", ".", "|", "")
+
+
+def test_no_value_hidden_before_is_readable_now():
+    """Other bytes are fine where a new form stands in the line; a value the
+    old maskers took away and the new ones leave is not."""
+    words = (
+        "token", "Token", "apiKey", "password", "SECRET", "=", ": ", '": "', '"', "'", "&", " ", "\n", "/", "@",
+        "://u:", "--api-key ", "Bearer ", "Cookie: ", "x-api-key: ", "Authorization: Basic ", "/s/", "/mc/sessions/",
+        "/search?q=", "/search?a=1&q=", "sk-", "ghp_", "hf_", "eyJ", "a1" * 32, "sha256:", "my", "Id",
+    )
+    rng = random.Random(20270104)
+    for _ in range(20000):
+        parts, values = [], []
+        for _ in range(rng.randint(1, 10)):
+            if rng.random() < 0.25:
+                value = f"Q{len(values)}Z" + "aB3d" * rng.choice([1, 5, 10])
+                values.append(value[:3])
+                parts.append(value)
+            else:
+                parts.append(rng.choice(words))
+        text = "".join(parts)
+        for old, new in ((old_mask_text, R.mask_text), (old_redact_secrets, redact_secrets)):
+            before, after = old(text), new(text)
+            assert not [v for v in values if v in after and v not in before], (text, before, after)
+
+
+def test_random_old_log_lines_change_only_when_a_new_form_matches():
+    rng = random.Random(20270103)
+    for _ in range(3000):
+        line = "".join(
+            rng.choice(_OLD_LOG_UNITS) + rng.choice(_OLD_LOG_SEPS)
+            for _ in range(rng.randint(1, 3))
+        )
+        old = old_redact_secrets(line)
+        new = redact_secrets(line)
+        if old != new:
+            assert _has_new_log_form(line), line
+    # A random line of ordinary log material stays exactly as it was.
+    ordinary = (
+        'INFO 172.18.0.7 - "GET /api/v1/tasks/'
+        + "bca6d5bd-4d1e-4575-90ea-75b7422702cb"
+        + ' HTTP/1.1" 200 OK commit 3f9a0c1d2e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b '
+        + "path /srv/app/data/cache/7f3e9b2a1c4d5e6f/object.bin "
+        + "digest sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    )
+    assert redact_secrets(ordinary) == old_redact_secrets(ordinary) == ordinary

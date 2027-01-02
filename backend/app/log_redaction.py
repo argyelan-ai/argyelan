@@ -22,140 +22,24 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+
+from app import secret_forms as _forms
 
 REDACTED = "<REDACTED>"
 
+_GLUED_REST = re.compile(rf"{REDACTED}[A-Za-z0-9_-]{{8,}}")
 
-def _redact_search_segment(segment: str) -> str:
-    """Linear equivalent of ``(/search\\?(?:[^\\s\"'<>#]*?&)?q=)[^&\\s\"'<>#]*``.
-
-    A segment is already the maximal run without the pattern's boundary
-    characters, so no match can cross into it. All ``&q=`` positions are
-    found once and consumed left to right with one cursor: no suffix is
-    scanned again for every ``/search?`` start (the old lazy lookahead was
-    quadratic on repeated starts).
-    """
-    if "/search?" not in segment:
-        return segment
-    amp_positions: list[int] = []
-    at = segment.find("&q=")
-    while at != -1:
-        amp_positions.append(at)
-        at = segment.find("&q=", at + 1)
-
-    out: list[str] = []
-    last = 0
-    pos = 0
-    amp_idx = 0
-    length = len(segment)
-    marker = "/search?"
-    mark_len = len(marker)
-    while True:
-        candidate = segment.find(marker, pos)
-        if candidate == -1:
-            break
-        after = candidate + mark_len
-        while amp_idx < len(amp_positions) and amp_positions[amp_idx] < after:
-            amp_idx += 1
-        if amp_idx < len(amp_positions):
-            value_start = amp_positions[amp_idx] + 3
-            value_end = segment.find("&", value_start)
-            if value_end == -1:
-                value_end = length
-            out.append(segment[last:value_start])
-            out.append(REDACTED)
-            last = value_end
-            pos = value_end
-            if value_end >= length:
-                break
-        elif segment.startswith("q=", after):
-            value_start = after + 2
-            value_end = segment.find("&", value_start)
-            if value_end == -1:
-                value_end = length
-            out.append(segment[last:value_start])
-            out.append(REDACTED)
-            last = value_end
-            pos = value_end
-            if value_end >= length:
-                break
-        else:
-            pos = candidate + 1
-    out.append(segment[last:])
-    return "".join(out)
-
-
-# Matches one boundary + one whole segment that contains ``/search?``. The
-# callback transforms that segment once, so the regex itself only scans the
-# text once even when thousands of ``/search?`` markers have no match.
-_SEARCH_SEGMENT = re.compile(r"(^|[\s\"'<>#])([^\s\"'<>#]*?/search\?[^\s\"'<>#]*)")
-
-
-def _redact_search_match(match: re.Match[str]) -> str:
-    return match.group(1) + _redact_search_segment(match.group(2))
-
-# Cheap pre-check: only lines with one of these markers are sent through
-# the regex chain at all. Access logs are high-frequency — the vast
-# majority hits no marker and then costs only a substring scan.
-_MARKERS = (
-    "/bot", "token", "ticket", "Bearer", "key=", "apikey", "secret", "/mc/sessions/", "/s/",
-    "/deliverable-view/", "dv1.", "/chat-view/", "cv1.", "search?",
-)
-
-_PATTERNS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
-    # Telegram bot token in the path: /bot<id>:<secret>/method — redact the ID
-    # too, it identifies the bot uniquely.
-    (re.compile(r"/bot\d+:[A-Za-z0-9_-]+"), f"/bot{REDACTED}"),
-    # Credential query parameters. The value ends at the next &, whitespace or
-    # quote — other parameters stay readable.
-    (
-        re.compile(
-            r"\b(token|ticket|access_token|refresh_token|api_key|apikey|key|secret|password)"
-            r"=[^&\s\"'<]+",
-            re.IGNORECASE,
-        ),
-        rf"\1={REDACTED}",
-    ),
-    # Authorization header, in case a library logs its headers.
-    (re.compile(r"\bBearer\s+[A-Za-z0-9._\-]+"), f"Bearer {REDACTED}"),
-    # Browser-session tokens (ADR-088): a session's credential sits in the
-    # gateway URL MC calls (`/mc/sessions/<token>`, logged by httpx) and in
-    # the address a harness uses (`/s/<token>/`).
-    (re.compile(r"(/mc/sessions/)[A-Za-z0-9_-]{32,128}"), rf"\1{REDACTED}"),
-    (re.compile(r"(/s/)[A-Za-z0-9_-]{32,128}(?![A-Za-z0-9_-])"), rf"\1{REDACTED}"),
-    # HTML preview folder view (routers/deliverable_view.py): the sandboxed
-    # frame cannot send a header, so its signed token is the path segment
-    # after /deliverable-view/ — uvicorn's access log writes it. The whole
-    # segment goes, whatever it holds (a truncated or tampered token too);
-    # the file path after it stays readable.
-    (re.compile(r"(/deliverable-view/)[^/\s?#\"'<>]+"), rf"\1{REDACTED}"),
-    # ... and the token by its own shape (dv1.<claims>.<signature>, both
-    # base64url), wherever it stands — percent-encoded inside another URL's
-    # query (after "%2F", so no word boundary), or on its own.
-    (re.compile(r"dv1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"), REDACTED),
-    # The same for a chat's result page (routers/chat_result_view.py):
-    # /chat-view/<cv1 token>/<file>.
-    (re.compile(r"(/chat-view/)[^/\s?#\"'<>]+"), rf"\1{REDACTED}"),
-    (re.compile(r"cv1\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"), REDACTED),
-    # Web search (routers/search.py): what an agent searches for is private
-    # and stays out of the logs — MC's own route (`/api/v1/search?q=`, in
-    # uvicorn's access log) and the engine call (`/search?q=…&format=json`,
-    # logged by httpx). Only the q value goes; lang / n / format stay.
-    # The segment pattern + callback is the linear form of the old lazy
-    # lookahead; see ``_redact_search_segment``.
-    (_SEARCH_SEGMENT, _redact_search_match),
-)
+# Re-exports used by the timing and equivalence tests.
+_PATTERNS = _forms._LOG_PATTERNS
+_redact_search_segment = _forms._redact_search_segment
 
 
 def redact_secrets(text: str) -> str:
     """Replace known secret patterns in `text`. Idempotent: the placeholder
     contains `<`/`>` and is not matched again by any pattern."""
-    if not any(marker in text for marker in _MARKERS):
+    if not _forms.may_contain_secret(text):
         return text
-    for pattern, replacement in _PATTERNS:
-        text = pattern.sub(replacement, text)
-    return text
+    return _forms.apply_forms(text, REDACTED, log_gate=_forms.legacy_log_gate)
 
 
 def _redact_arg(value):
@@ -178,6 +62,15 @@ def _redact_arg(value):
         return value
     cleaned = redact_secrets(text)
     return cleaned if cleaned != text else value
+
+
+def _an_argument_is_secret(record: logging.LogRecord, line: str) -> bool:
+    """A key right behind a letter or ``_`` ("key_%s") is no key for the line
+    any more, only for itself. Looked at only when the line may hold one."""
+    if not record.args or not _forms.may_contain_secret(line):
+        return False
+    values = record.args.values() if isinstance(record.args, dict) else record.args
+    return any(_redact_arg(value) is not value for value in values)
 
 
 def _redact_traceback(record: logging.LogRecord) -> None:
@@ -216,7 +109,7 @@ class SecretRedactingFilter(logging.Filter):
             return True
 
         redacted = redact_secrets(original)
-        if redacted == original:
+        if redacted == original and not _an_argument_is_secret(record, original):
             return True  # nothing to do — most common case, no touching
 
         # Redact in place: msg AND every arg individually. The %-structure
@@ -235,6 +128,9 @@ class SecretRedactingFilter(logging.Filter):
             finished = redact_secrets(record.getMessage())
         except Exception:  # noqa: BLE001
             finished = redacted
+        # A key cut in two whose first piece is long enough to be one by itself:
+        # only that piece became the marker, and the rest stands right behind it.
+        finished = _GLUED_REST.sub(REDACTED, finished)
         if isinstance(template, str):
             record.msg = redact_secrets(template)
         if record.name == "uvicorn.access":
