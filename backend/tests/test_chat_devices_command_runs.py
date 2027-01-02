@@ -38,9 +38,10 @@ function Enable-LocalUser { [CmdletBinding()]param($Name) say 'enable'; $global:
 $global:members = @()
 function Add-LocalGroupMember { [CmdletBinding()]param($SID, $Member)
   if ($env:T_MEMBER) { Write-Error -Message 'already' -ErrorId 'MemberExists' -ErrorAction Stop }; $global:members += $SID }
-function Get-CimInstance { [CmdletBinding()]param($ClassName) [pscustomobject]@{ ProcessId = 4242 } }
+function Get-CimInstance { [CmdletBinding()]param($ClassName) if (-not $global:killed) { [pscustomobject]@{ ProcessId = 4242 } } }
 function Invoke-CimMethod { [CmdletBinding()]param($InputObject, $MethodName) [pscustomobject]@{ Sid = $global:user.SID.Value } }
-function Stop-Process { [CmdletBinding()]param($Id, [switch]$Force) say "kill $Id" }
+function Stop-Process { [CmdletBinding()]param($Id, [switch]$Force) say "kill $Id"; $global:killed = -not $env:T_RUNS_ON }
+function Start-Sleep { [CmdletBinding()]param($Milliseconds) }
 function Get-Service { [CmdletBinding()]param($Name) [pscustomobject]@{ Status = 'Running' } }
 function Set-Service { [CmdletBinding()]param($Name, $StartupType) }
 function Get-ItemProperty { [CmdletBinding()]param($Path) [pscustomobject]@{ ProfileImagePath = $global:folder_known } }
@@ -61,8 +62,8 @@ function Get-NetConnectionProfile { [CmdletBinding()]param()
   if ($env:T_PUBLIC) { [pscustomobject]@{ NetworkCategory = 'Public' } } else { [pscustomobject]@{ NetworkCategory = 'Private' } } }
 function Get-ScheduledTask { [CmdletBinding()]param()
   if ($env:T_TASK -eq 'broken') { throw 'no tasks here' }
-  if ($env:T_TASK) { [pscustomobject]@{ TaskName = 'planted'; TaskPath = '\\'; Principal = [pscustomobject]@{ UserId = 'argyelan' } } } }
-function Unregister-ScheduledTask { [CmdletBinding()]param($TaskName, $TaskPath, [switch]$Confirm) say "untask $TaskName" }
+  if ($env:T_TASK) { foreach ($t in 'stuck', 'planted') { [pscustomobject]@{ TaskName = $t; TaskPath = '\\'; Principal = [pscustomobject]@{ UserId = 'argyelan' } } } } }
+function Unregister-ScheduledTask { [CmdletBinding()]param($TaskName, $TaskPath, [switch]$Confirm) if ($TaskName -eq 'stuck') { throw 'denied' }; say "untask $TaskName" }
 """
 TELL = r"""
 @{ log = @($global:log); enabled = [bool]$global:user.Enabled; members = $global:members; failed = "$failed" } | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $env:T_OUT
@@ -123,6 +124,7 @@ def test_a_renewal_gets_a_new_account_and_leaves_the_old_folder_alone(tmp_path):
     assert [x.split()[0] for x in order] == ["disable", "kill", "untask", "remove", "new", "enable", "report"]
     assert (tmp_path / "home/.ssh/authorized_keys").read_text() == f"restrict {PUB}\n"
     assert (tmp_path / "old/.ssh/authorized_keys").read_text() == "ssh-ed25519 PLANTED\n"
+    assert "stays: stuck" in told["stdout"]
     assert _report(told).startswith("report enabled=True ") and told["members"] == ["S-1-5-32-545"]
     assert not [x for x in told["log"] if x.startswith("icacls") and ("/T" in x or "/L" not in x or "old" in x)]
 
@@ -132,7 +134,14 @@ def test_a_renewal_works_where_tasks_cannot_be_read_or_the_group_has_it(tmp_path
     assert told["failed"] == "" and told["enabled"] is True, told
 
 
-@pytest.mark.parametrize("env, says", [({"T_STAYS": "1"}, "in use"), ({"T_HOME": "old"}, "the old folder")])
+def test_the_old_folder_was_renamed_as_the_sentence_says(tmp_path):
+    folder = str(tmp_path / "fresh")
+    told = _setup(tmp_path, T_USER=TAG, T_OLD=folder, T_HOME=folder)
+    assert told["failed"] == "" and told["enabled"] is True, told
+
+
+@pytest.mark.parametrize("env, says", [({"T_STAYS": "1"}, "in use"), ({"T_RUNS_ON": "1"}, "could not be ended"),
+                                       ({"T_HOME": "old"}, "the old folder")])
 def test_a_renewal_that_fails_lets_nobody_in(tmp_path, env, says):
     if "T_HOME" in env:
         env = {"T_HOME": str(tmp_path / "old")}

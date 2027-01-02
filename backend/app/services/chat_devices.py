@@ -662,8 +662,13 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   if ($u) {
     $sid = $u.SID.Value
     Disable-LocalUser -Name $name
-    Von $sid | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    for ($i = 0; ($still = @(Von $sid)).Count -and $i -lt 20; $i++) {
+      $still | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+      Start-Sleep -Milliseconds 250
+    }
+    if ($still.Count) { throw "$($still.Count) program(s) of '$name' could not be ended; restart this PC and run this command again." }
     $old = (Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
+    if ($old -and -not (Test-Path -LiteralPath $old)) { $old = $null }
   }
   # NOT MEASURED: installing/enabling OpenSSH Server was not in the measured scripts.
   $svc = Get-Service -Name sshd -ErrorAction SilentlyContinue
@@ -696,7 +701,8 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   # (what starts by itself, environment, modules, keys), and no list of that is ever whole; a new account has none of
   # it. The old folder stays where it is, with its files, for an administrator. NOT MEASURED: two folders of one name.
   if ($u) {
-    try { Get-ScheduledTask | Where-Object { $_.Principal.UserId -and ((($_.Principal.UserId -split '[\\\\/]')[-1]) -in @($name, $sid)) } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false } } catch { }
+    try { $tasks = @(Get-ScheduledTask | Where-Object { $_.Principal.UserId -and ((($_.Principal.UserId -split '[\\\\/]')[-1]) -in @($name, $sid)) }) } catch { $tasks = @() }
+    foreach ($t in $tasks) { try { Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false } catch { Write-Host "A scheduled task of the old account stays: $($t.TaskName)" } }
     Remove-LocalUser -Name $name
   }
   $b = New-Object byte[] 24
