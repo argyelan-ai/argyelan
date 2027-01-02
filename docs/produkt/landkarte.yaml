@@ -930,6 +930,12 @@ internal:
   # new chat. Behind CHAT_PROJECTS (default off); everything else of it hangs
   # on the chat itself (/chat-record/chats/{chat_id}/project).
   - "endpoint:GET /api/v1/chat-projects"
+  # ADR-129: devices a chat may use, part 3: set one up, check it, lock it, take
+  # its access away. Behind CHAT_DEVICES (default off); its page comes later and
+  # makes this a feature of its own. The report is the one route without a login.
+  - "endpoint:* /api/v1/devices"
+  - "endpoint:* /api/v1/devices/*"
+  - "endpoint:POST /api/v1/device-setup/report"
   - "table:chats"
   - "table:chat_sessions"
   - "table:chat_events"

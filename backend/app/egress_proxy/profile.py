@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from app.egress_proxy.body_filters import BODY_FILTERS
+from app.egress_proxy.slug import SLUG_RE
 from app.egress_proxy.refusals import REFUSAL_SETS
 from app.egress_proxy.strict_json import StrictJsonError, loads_strict
 
@@ -53,7 +54,7 @@ def is_forbidden_query_name(name: str) -> bool:
 PROFILE_ID_RE = re.compile(r"[a-z][a-z0-9_]{0,30}(\.[a-z][a-z0-9_]{0,30})?")
 LITERAL_SEGMENT_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PARAM_SEGMENT_RE = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
-PARAM_VALUE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+PARAM_VALUE_RE = SLUG_RE
 PARAM_KINDS: dict[str, re.Pattern[str]] = {
     "uuid": re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"),
 }

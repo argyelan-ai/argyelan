@@ -241,6 +241,9 @@ NO_TOKEN_ROUTES: dict[str, NoTokenRoute] = {
     ),
     "/api/v1/nodes/agent-script": NoTokenRoute("public", "the node agent's install script, no data"),
     "/api/v1/nodes/pair": NoTokenRoute("public", "trades a one-time pairing code an admin minted"),
+    "/api/v1/device-setup/report": NoTokenRoute(
+        "public", "the device reports its host key with a one-time setup word; word is the credential",
+    ),
     "/api/v1/nodes/heartbeat": NoTokenRoute(
         "own_auth", "node token (hash compared in constant time), never an agent token",
         "_authenticate_node",

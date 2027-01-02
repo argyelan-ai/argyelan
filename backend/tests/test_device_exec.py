@@ -799,7 +799,7 @@ def test_the_command_lines_fit_windows():
     windows = device_exec._shells["windows"]
     for command in (windows.start, windows.end(2**31 - 1, 2**63 - 1)):
         assert len(command) < 8000
-        assert command.startswith("powershell.exe ") and '"' not in command
+        assert command.startswith(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe ") and '"' not in command
     with pytest.raises(ValueError):
         device_exec.register("big", Shell("x" * 8000, "", lambda pid, started: ""))
     source = base64.b64decode(windows.end(12, 34).split()[-1]).decode("utf-16-le")

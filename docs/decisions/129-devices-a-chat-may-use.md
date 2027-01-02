@@ -100,7 +100,17 @@ The first version serves Windows devices, and only chats with a place of their o
 - **What stays after the window.** Ordinary programs end with their command. A scheduled
   task lives on (an account without administrator rights can make one), and with an
   administrator account so does a service or a new account. They may connect outward. What was read is in the
-  conversation; what was copied may be on the internet.
+  conversation; what was copied may be on the internet. A chat that was let in could leave a key of its own in
+  `authorized_keys` (and other key files in the account's `.ssh` folder) until the access is removed or the device
+  is set up anew; the account belongs to MC alone, so removal deletes the whole `authorized_keys` file and the
+  folder's other key files. They stay where they are, in the account's own folder: in a place only administrators
+  write, MC could not take its access away by itself.
+- **The proof that a command ended is a proof against accidents**, not against a script that changes its own account
+  (its environment, modules, what starts by itself): such a script could make the starter say what it likes. Only the
+  removal does not hang on it, because there the SSH server says that the key is refused.
+- **Setting up again makes a new account** of the same name instead of cleaning the old one, because no list of what a
+  script can change there is ever whole. The old folder stays on the device with its files, for an administrator.
+  Rights somebody gave the old account on other folders have to be given again.
 - **The account decides how much.** With an account without administrator rights the
   system and the person's files stay closed. With an administrator account the window
   and the record are a brake, not a border: over SSH it has full rights without any

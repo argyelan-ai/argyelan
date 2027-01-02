@@ -140,6 +140,7 @@ from app.background import (
 from app.routers import vault as vault_router_module
 from app.routers import chat_commands as chat_commands_router_module
 from app.routers import chat_computer as chat_computer_router_module
+from app.routers import chat_devices as chat_devices_router_module
 from app.routers import chat_projects as chat_projects_router_module
 from app.routers import chat_result_view as chat_result_view_module
 from app.routers import chat_new as chat_new_router_module
@@ -320,12 +321,26 @@ async def lifespan(app: FastAPI):
     if os.environ.get("MC_PLACE_CONTROL", "1") != "0":
         from app.services import place_control as _place_control
         app.state.place_control_task = asyncio.create_task(_place_control.control().run())
+    # Devices a chat may use (ADR-129): removal goes on by itself while a device
+    # is off. One round for all removing devices, with a growing wait; the DB
+    # rows carry it over a restart. Nothing runs while CHAT_DEVICES is off.
+    app.state.device_removal_task = None
+    if settings.chat_devices and os.environ.get("MC_DEVICE_REMOVAL", "1") != "0":
+        from app.services import chat_devices as _chat_devices
+        app.state.device_removal_task = asyncio.create_task(_chat_devices.removal_loop())
     yield
     _control_task = getattr(app.state, "place_control_task", None)
     if _control_task is not None and not _control_task.done():
         _control_task.cancel()
         try:
             await _control_task
+        except (asyncio.CancelledError, Exception):
+            pass
+    _devices_task = getattr(app.state, "device_removal_task", None)
+    if _devices_task is not None and not _devices_task.done():
+        _devices_task.cancel()
+        try:
+            await _devices_task
         except (asyncio.CancelledError, Exception):
             pass
     # The screens of chats' computers (place_screen): every `docker exec`
@@ -623,6 +638,8 @@ app.include_router(usage.router)  # /api/v1/usage/page|pages — E0 page-usage b
 app.include_router(chat_new_router_module.router)  # /api/v1/chat-record/new-chat/{agent}/… — what a chat that is not made yet can ask
 app.include_router(chat_commands_router_module.router)  # /api/v1/chat-record/chats/{id}/… — commands by chat (ADR-117 §8)
 app.include_router(chat_computer_router_module.router)  # …/computer/{off,github,files} — Files and Computer menu (ADR-121)
+app.include_router(chat_devices_router_module.router)  # /api/v1/devices — devices a chat may use (ADR-129)
+app.include_router(chat_devices_router_module.setup_router)  # /api/v1/device-setup/report — the one route without a login
 app.include_router(chat_projects_router_module.list_router)  # /api/v1/chat-projects — GitHub projects to start a chat on (ADR-124)
 app.include_router(chat_projects_router_module.router)  # …/project{,/fetch} — the project of one chat
 app.include_router(chat_result_view_module.mint_router)  # …/computer/view-url — a page of the files folder, for the sandboxed frame
