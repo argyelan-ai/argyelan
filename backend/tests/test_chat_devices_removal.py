@@ -123,15 +123,16 @@ async def test_removing_runs_script_and_forgets_only_when_key_is_off(client, dev
 
     device.talk = removes_key
     assert await chat_devices.removal_round() is True  # the unknown run still holds it
-    assert device.received, "the removal script never reached the device"
-    script = base64.b64decode(device.received[0].split(b" ")[1]).decode("utf-8")
-    assert "$env:USERPROFILE" in script and "Get-ChildItem" in script and "Remove-Item" in script
-    assert "Get-LocalUser" not in script and "authorized_keys" not in script
+    assert not device.received, "without the key nobody could end the command that still runs"
     async with AsyncSession(test_engine, expire_on_commit=False) as s:
         row = await s.get(DeviceRun, run_id)
         row.holds = False
         await s.commit()
     assert await chat_devices.removal_round(force=True) is False
+    assert device.received, "the removal script never reached the device"
+    script = base64.b64decode(device.received[0].split(b" ")[1]).decode("utf-8")
+    assert "$env:USERPROFILE" in script and "Get-ChildItem" in script and "Remove-Item" in script
+    assert "Get-LocalUser" not in script and "authorized_keys" not in script
 
     async with AsyncSession(test_engine, expire_on_commit=False) as s:
         assert await s.get(DeviceAccess, host.id) is None

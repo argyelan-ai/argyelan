@@ -147,9 +147,7 @@ def _fake_changed(monkeypatch):
 
 def test_setup_block_cmdlets_and_security_rules():
     text = chat_devices.setup_command("https://mc.example.test", "A" * 43, pub(KEY))
-    assert "Set-LocalUser -Name $name -Password $pw -Description $tag -PasswordNeverExpires $true -UserMayChangePassword $false" in text
-    assert "-UserMayNotChangePassword" in text  # New-LocalUser switch remains
-    assert "New-LocalUser -Name $name -Password $pw -Description $tag -UserMayNotChangePassword -PasswordNeverExpires" in text
+    # What it does with accounts, folders and links is run in test_chat_devices_command_runs.py.
     # no exit in a pasted block
     assert not __import__("re").search(r"\bexit\b", text)
     # person reads Argyelan, tag stays
@@ -157,19 +155,7 @@ def test_setup_block_cmdlets_and_security_rules():
     assert "MC could not be reached" not in text and "MC has the host key" not in text
     assert "Argyelan has the host key" in text and "Argyelan could not be reached" in text
     assert "that MC does not manage" not in text
-    # renewal: disable, stop processes, reparse refusal, delete/write, no /T, /L, groups, enable last
-    assert "Disable-LocalUser -Name $name" in text
-    assert "Stop-Process" in text and "Win32_Process" in text
-    assert "ReparsePoint" in text and "reparse point" in text
-    assert "[IO.File]::WriteAllText" in text
-    assert "Remove-Item -LiteralPath $keys" in text
     assert "/T" not in text and "/L" in text
-    assert "Get-LocalGroup" in text and "S-1-5-32-545" in text
-    assert "Enable-LocalUser -Name $name" in text
-    assert text.count("if ((Reparse $folder)") == 2
-    first_check = text.index("if ((Reparse $folder)")
-    assert text.index("Disable-LocalUser") < first_check < text.index("Get-WindowsCapability")
-    assert text.index("Remove-Item -LiteralPath $keys") < text.index("[IO.File]::WriteAllText") < text.index("Enable-LocalUser") < text.index("Invoke-WebRequest")
     # ssh-keygen both places; 10 s wait
     assert "(Join-Path $env:SystemRoot 'System32\\OpenSSH\\ssh-keygen.exe')" in text
     assert "(Join-Path $env:ProgramFiles 'OpenSSH\\ssh-keygen.exe')" in text

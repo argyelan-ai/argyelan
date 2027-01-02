@@ -369,11 +369,12 @@ async def find_host(session: AsyncSession, ident: object) -> Host | None:
     return (await session.exec(select(Host).where(Host.slug == text))).first()
 
 
-async def get_device(session: AsyncSession, ident: object, *, allow_hidden: bool = False) -> tuple[Host, DeviceAccess]:
+async def get_device(session: AsyncSession, ident: object, *, allow_hidden: bool = False,
+                     lock: bool = False) -> tuple[Host, DeviceAccess]:
     host = await find_host(session, ident)
     if host is None or (host.devices_hidden and not allow_hidden):
         raise Refused("device_unknown", 404)
-    access = await session.get(DeviceAccess, host.id)
+    access = await (_locked(session, host.id) if lock else session.get(DeviceAccess, host.id))
     if access is None:
         raise Refused("device_unknown", 404)
     return host, access
@@ -653,22 +654,16 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   function Acl { icacls.exe @args | Out-Null; if ($LASTEXITCODE) { throw "icacls $args : $LASTEXITCODE" } }
   function Reparse($p) { $i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue; return [bool]($i -and ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) }
   function Von($sid) { Get-CimInstance Win32_Process | Where-Object { try { (Invoke-CimMethod $_ -MethodName GetOwnerSid -ErrorAction Stop).Sid -eq $sid } catch { $false } } }
-  $folder = $null  # not $profile: PowerShell has one of its own, never empty
   $u = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
   # Never touch an account of the same name that does not carry our tag (MEASURED rule).
   if ($u -and (($u.Description -as [string]) -notlike "*$tag*")) { throw "An account '$name' exists that Argyelan does not manage; nothing was changed." }
   try {
+  $old = $null
   if ($u) {
     $sid = $u.SID.Value
     Disable-LocalUser -Name $name
     Von $sid | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-    $folder = (Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
-    if ($folder) {
-      $ssh = Join-Path $folder '.ssh'
-      $keys = Join-Path $ssh 'authorized_keys'
-      $hive = Join-Path $folder 'NTUSER.DAT'
-      if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys) -or (Reparse $hive)) { throw "The profile, .ssh, authorized_keys or NTUSER.DAT of '$name' is a reparse point; the account is disabled and nothing else was changed." }
-    }
+    $old = (Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
   }
   # NOT MEASURED: installing/enabling OpenSSH Server was not in the measured scripts.
   $svc = Get-Service -Name sshd -ErrorAction SilentlyContinue
@@ -697,72 +692,30 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   }
   if (-not (Test-Path -LiteralPath $hostPub)) { throw "Host key not found: $hostPub" }
   $hostKey = (Get-Content -LiteralPath $hostPub -Raw).Trim()
-  # MEASURED account creation basis; NOT MEASURED: renewing an existing marked account.
+  # A renewal gets a new account of the same name. A script that was let in could change everything of its account
+  # (what starts by itself, environment, modules, keys), and no list of that is ever whole; a new account has none of
+  # it. The old folder stays where it is, with its files, for an administrator. NOT MEASURED: two folders of one name.
+  if ($u) {
+    try { Get-ScheduledTask | Where-Object { $_.Principal.UserId -and ((($_.Principal.UserId -split '[\\\\/]')[-1]) -in @($name, $sid)) } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false } } catch { }
+    Remove-LocalUser -Name $name
+  }
   $b = New-Object byte[] 24
   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
   $pw = ConvertTo-SecureString ('Aa1!' + [Convert]::ToBase64String($b)) -AsPlainText -Force
-  if (-not $u) {
-    [void](New-LocalUser -Name $name -Password $pw -Description $tag -UserMayNotChangePassword -PasswordNeverExpires)
-  } else {
-    Set-LocalUser -Name $name -Password $pw -Description $tag -PasswordNeverExpires $true -UserMayChangePassword $false
-  }
+  [void](New-LocalUser -Name $name -Password $pw -Description $tag -Disabled -UserMayNotChangePassword -PasswordNeverExpires)
   $sid = (Get-LocalUser -Name $name).SID.Value
-  # No administrator rights: standard Users only; all other local groups are removed.
-  $groupsOk = $true
-  Get-LocalGroup | Where-Object { $_.SID.Value -ne 'S-1-5-32-545' } | ForEach-Object {
-    $gid = $_.SID
-    try {
-      $inGroup = @(Get-LocalGroupMember -SID $gid -ErrorAction Stop | Where-Object { $_.SID.Value -eq $sid })
-      if ($inGroup.Count) { Remove-LocalGroupMember -SID $gid -Member $name -ErrorAction Stop }
-    } catch {
-      try {
-        Remove-LocalGroupMember -SID $gid -Member $name -ErrorAction Stop
-        try {
-          $still = @(Get-LocalGroupMember -SID $gid -ErrorAction Stop | Where-Object { $_.SID.Value -eq $sid })
-          if ($still.Count) { $groupsOk = $false }
-        } catch { }
-      } catch { $groupsOk = $false }
-    }
-  }
-  try { $inUsers = @(Get-LocalGroupMember -SID 'S-1-5-32-545' -ErrorAction Stop | Where-Object { $_.SID.Value -eq $sid }) } catch { $inUsers = @() }
-  if (-not $inUsers) { try { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name -ErrorAction Stop } catch { throw "Argyelan could not put '$name' into the Users group." } }
-  if (-not $groupsOk) { throw "Argyelan could not remove '$name' from every other local group." }
+  # No administrator rights: a new account is in no group, and it gets into Users only.
+  try { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name } catch { if ($_.FullyQualifiedErrorId -notlike '*MemberExists*') { throw } }
   # MEASURED: profile, folder and key file of the account.
   Add-Type -Namespace A -Name Profil -MemberDefinition '[DllImport("userenv.dll", CharSet=CharSet.Unicode)] public static extern int CreateProfile(string sid, string user, System.Text.StringBuilder path, uint size);'
-  $reg = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$sid"
-  if (-not $folder) { $folder = (Get-ItemProperty $reg -ErrorAction SilentlyContinue).ProfileImagePath }
-  if (-not $folder) {
-    $path = New-Object Text.StringBuilder 260
-    $hr = [A.Profil]::CreateProfile($sid, $name, $path, 260)
-    if ($hr) { throw ('CreateProfile 0x{0:X8}' -f $hr) }
-    $folder = $path.ToString()
-  }
+  $path = New-Object Text.StringBuilder 260
+  $hr = [A.Profil]::CreateProfile($sid, $name, $path, 260)
+  if ($hr) { throw ('CreateProfile 0x{0:X8}' -f $hr) }
+  $folder = $path.ToString()
+  if ($old -and $folder -eq $old) { throw "Windows gave the new account the old folder $old; rename it and run this command again." }
   $ssh = Join-Path $folder '.ssh'
   $keys = Join-Path $ssh 'authorized_keys'
-  $hive = Join-Path $folder 'NTUSER.DAT'
-  if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys) -or (Reparse $hive)) { throw "The profile, .ssh, authorized_keys or NTUSER.DAT of '$name' is a reparse point; the account is disabled and nothing else was changed." }
-  if ($u) {
-    # What cmd runs by itself at every start, set by the account. Through reg.exe, never the registry provider: that
-    # one keeps handles, and a hive that stays loaded gives the account an empty stand-in profile, without the key.
-    $hku = "HKU\\$sid"
-    $loaded = Test-Path -LiteralPath "Registry::HKEY_USERS\\$sid"
-    if (-not $loaded) {
-      if (-not (Test-Path -LiteralPath $hive)) { throw "The profile hive of '$name' is missing." }
-      $hku = "HKU\\ArgRenew-$sid"
-      reg.exe load $hku $hive | Out-Null
-      if ($LASTEXITCODE -ne 0) { throw "The profile hive of '$name' could not be loaded." }
-    }
-    $auto = "$hku\\Software\\Microsoft\\Command Processor"
-    cmd.exe /c "C:\\Windows\\System32\\reg.exe delete `"$auto`" /f >nul 2>&1"
-    cmd.exe /c "C:\\Windows\\System32\\reg.exe query `"$auto`" >nul 2>&1"
-    $left = $LASTEXITCODE -eq 0
-    if (-not $loaded) {
-      reg.exe unload $hku | Out-Null
-      if ($LASTEXITCODE -ne 0) { throw "The profile hive of '$name' could not be closed; restart this PC and run the command again." }
-    }
-    if ($left) { throw "A command that '$name' starts by itself could not be removed." }
-    Get-ScheduledTask | Where-Object { $_.Principal.UserId -and ((($_.Principal.UserId -split '[\\\\/]')[-1]) -in @($name, $sid)) } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }
-  }
+  if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys)) { throw "The profile, .ssh or authorized_keys of '$name' is a reparse point; nothing was written there." }
   [void](New-Item -ItemType Directory -Path $ssh -Force)
   if (Test-Path -LiteralPath $keys) { Remove-Item -LiteralPath $keys -Force }
   [IO.File]::WriteAllText($keys, "restrict $pub`n")
@@ -770,7 +723,7 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   Acl $keys /setowner "*$sid" /L
   Acl $ssh /setowner "*$sid" /L
   # Before the report: Argyelan signs in with its key while it answers it.
-  if ($u) { Enable-LocalUser -Name $name }
+  Enable-LocalUser -Name $name
   # NOT MEASURED: reporting the host key from the device over HTTPS.
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $body = @{ word = $word; hostKey = $hostKey } | ConvertTo-Json -Compress
@@ -791,7 +744,7 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
     }
   }
   } catch {
-    if ($u) { throw "Argyelan could not renew '$name'; the account stays disabled: $($_.Exception.Message)" }
+    if ($u) { throw "Argyelan could not renew '$name'; no chat gets in until this command ran through: $($_.Exception.Message)" }
     throw
   }
 }"""
@@ -811,7 +764,7 @@ async def setup_device(session: AsyncSession, ident: object) -> dict:
         raise Refused("bad_slug")
     if host.devices_hidden:
         raise Refused("device_unknown", 404)
-    access = await session.get(DeviceAccess, host.id)
+    access = await _locked(session, host.id)
     if access is None:
         raise Refused("device_unknown", 404)
     if access.state == "removing":
@@ -989,7 +942,7 @@ async def lock_device(session: AsyncSession, ident: object, locked: bool | None)
     switched_on()
     if not isinstance(locked, bool):
         raise Refused("bad_request", 422)
-    host, access = await get_device(session, ident)
+    host, access = await get_device(session, ident, lock=True)
     access.locked = locked
     access.updated_at = utcnow()
     if locked:
@@ -998,16 +951,21 @@ async def lock_device(session: AsyncSession, ident: object, locked: bool | None)
     return await device_view(session, host, access)
 
 
+async def _held(session: AsyncSession, host_id: uuid.UUID) -> bool:
+    """A command still holds the device. While it does, MC keeps its key there: without it nobody could end the command."""
+    held = (await session.exec(
+        select(DeviceRun.id).where(DeviceRun.host_id == host_id, DeviceRun.holds.is_(True))
+    )).first() is not None
+    if held and host_id not in _removal_hold_logged:
+        logger.warning("device removal of %s waits for a run that still holds it", host_id)
+        _removal_hold_logged.add(host_id)
+    return held
+
+
 async def _finalize_removal(session: AsyncSession, host_id: uuid.UUID, *, ignore_holds: bool = False) -> bool:
     """Delete access and key, hide the host; one transaction, race safe."""
     if not ignore_holds:
-        held = (await session.exec(
-            select(DeviceRun.id).where(DeviceRun.host_id == host_id, DeviceRun.holds.is_(True))
-        )).first()
-        if held is not None:
-            if host_id not in _removal_hold_logged:
-                logger.warning("device removal of %s waits for a run that still holds it", host_id)
-                _removal_hold_logged.add(host_id)
+        if await _held(session, host_id):
             return False
     done = await session.execute(
         delete(DeviceAccess).where(DeviceAccess.host_id == host_id, DeviceAccess.state == "removing")
@@ -1062,7 +1020,7 @@ async def settle_device(session: AsyncSession, ident: object) -> dict:
 
 async def delete_device(session: AsyncSession, ident: object, *, forget: bool = False) -> dict:
     switched_on()
-    host, access = await get_device(session, ident)
+    host, access = await get_device(session, ident, lock=True)
     if forget:
         if access.state != "removing":
             access.state = "removing"
@@ -1245,6 +1203,7 @@ async def _reading_of_removing() -> list[dict]:
                 "host_id": access.host_id, "system": access.system, "address": access.address,
                 "account": access.account, "host_key": access.host_key,
                 "credential_id": access.credential_id, "public_key": public,
+                "held": await _held(session, access.host_id),
             })
         return out
 
@@ -1271,6 +1230,10 @@ async def removal_round(force: bool = False) -> bool:
     for item in items:
         host_id = item["host_id"]
         if not force and _removal_due.get(host_id, 0.0) > now:
+            still = True
+            continue
+        if item["held"]:
+            _schedule_removal(host_id, now)
             still = True
             continue
         if not item["host_key"]:

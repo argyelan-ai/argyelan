@@ -327,12 +327,9 @@ def test_device_exec_starts_absolute_windows_powershell():
     assert full in starter
 
 
-def test_setup_block_refuses_wrong_windows_and_cleans_renewal():
+def test_setup_block_refuses_wrong_windows():
     text = chat_devices.setup_command("https://mc.example.test", "A" * 43, pub(KEY))
     assert "SystemRoot" in text and r"'C:\Windows'" in text and "throw" in text
-    assert "Command Processor" in text
-    assert "Get-ScheduledTask" in text and "Unregister-ScheduledTask" in text
-    assert "NTUSER.DAT" in text and "reg.exe load" in text and "reg.exe unload" in text
 
 
 # ── 5: guard pattern stays inside egress_proxy ──────────────────────────────
@@ -455,9 +452,8 @@ async def test_removing_refuses_setup_and_host_key_with_not_ready(client):
     assert key.status_code == 409 and key.json()["detail"]["reason"] == "not_ready"
 
 
-def test_setup_block_group_firewall_and_4xx_messages():
+def test_setup_block_firewall_and_4xx_messages():
     text = chat_devices.setup_command("https://mc.example.test", "A" * 43, pub(KEY))
-    assert "Get-LocalGroupMember -SID $gid -ErrorAction Stop" in text
     assert "-Profile Private,Domain" in text
     assert "Get-NetConnectionProfile" in text and "Public" in text
     assert "too old" in text and "new one" in text
