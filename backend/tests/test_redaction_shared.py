@@ -21,6 +21,9 @@ def _secret_forms() -> list[str]:
         # prefixed keys (each shape at and near its bound)
         "ghp_" + "a" * 20,
         "gho_" + "a" * 20,
+        "ghu_" + "a" * 20,
+        "ghs_" + "a" * 20,
+        "ghr_" + "a" * 20,
         "github_pat_" + "a" * 20,
         "sk-" + "a" * 20,
         sk,
@@ -140,6 +143,21 @@ def test_a_key_cut_into_two_arguments_leaves_no_rest(first):
     body = "A" * first + "Z9" * 15
     line = _filter_record("key %s%s", "sk-" + body[:first], body[first:]).getMessage()
     assert "Z9Z9" not in line and "<REDACTED>" in line
+
+
+@pytest.mark.parametrize("template, args", [
+    ("key_%s used", None), ("key_%(k)s used", "dict"), ("x%s", None), ("key_%s in %s", "two"),
+])
+def test_a_key_glued_to_a_word_is_masked(template, args):
+    key = "sk-" + "ant-" + "A" * 40
+    given = ({"k": key},) if args == "dict" else (key, "room") if args == "two" else (key,)
+    line = _filter_record(template, *given).getMessage()
+    assert "AAAA" not in line and "<REDACTED>" in line
+
+
+def test_an_ordinary_line_keeps_its_template_and_arguments():
+    record = _filter_record("token count %s of %d", "seven", 9)
+    assert (record.msg, record.args) == ("token count %s of %d", ("seven", 9))
 
 
 def test_access_line_with_a_search_is_marked_no_more_often_than_before():

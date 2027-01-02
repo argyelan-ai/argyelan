@@ -64,6 +64,15 @@ def _redact_arg(value):
     return cleaned if cleaned != text else value
 
 
+def _an_argument_is_secret(record: logging.LogRecord, line: str) -> bool:
+    """A key right behind a letter or ``_`` ("key_%s") is no key for the line
+    any more, only for itself. Looked at only when the line may hold one."""
+    if not record.args or not _forms.may_contain_secret(line):
+        return False
+    values = record.args.values() if isinstance(record.args, dict) else record.args
+    return any(_redact_arg(value) is not value for value in values)
+
+
 def _redact_traceback(record: logging.LogRecord) -> None:
     """An exception names addresses and values too. Every formatter takes the
     text kept in ``exc_text`` when there is one."""
@@ -100,7 +109,7 @@ class SecretRedactingFilter(logging.Filter):
             return True
 
         redacted = redact_secrets(original)
-        if redacted == original:
+        if redacted == original and not _an_argument_is_secret(record, original):
             return True  # nothing to do — most common case, no touching
 
         # Redact in place: msg AND every arg individually. The %-structure
