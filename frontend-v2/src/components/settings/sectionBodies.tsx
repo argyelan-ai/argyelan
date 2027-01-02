@@ -8,16 +8,20 @@
  * app/settings/__tests__/SettingsSectionRatchet.test.ts).
  */
 import type { ComponentType } from "react";
+import { DevicesSection } from "@/components/devices/DevicesSection";
 import { NavigationSection } from "./NavigationSection";
 import { JarvisSection } from "./JarvisSection";
 import { SpeechSection } from "./SpeechSection";
 
 export interface SectionBodyProps {
   isAdmin: boolean;
+  /** Phone: back to the list of sections, for a section with its own head. */
+  onLeave?: () => void;
 }
 
 export const SECTION_BODIES: Readonly<Record<string, ComponentType<SectionBodyProps>>> = {
   navigation: NavigationSection,
   jarvis: JarvisSection,
   speech: SpeechSection,
+  devices: DevicesSection,
 };

@@ -42,7 +42,7 @@ Admin, with a login; an agent token or a place token gets 401 or 403.
 | `GET /api/v1/devices` | every host with setup, reach, lock, open visits. Not those the person took off the list (`hosts.devices_hidden`). `openVisits` also holds visits whose run still holds the device; each visit carries `ending`: `null` for an open window, `"running"` or `"unsure"` while a run still holds it (the rule of the chat state document). A host without access (`setup: "none"`) gives the address of the registry as `address` when it has one |
 | `POST /api/v1/devices` | `{name, address}` or `{hostId, address}`: access in state `waiting`, MC makes the key pair. The name of a device that was taken off the list brings that one back, with its visits; the name of any other host is `name_taken`. A `hostId` that has access already, also one in `removing`, is `device_known`: nothing is made or changed |
 | `POST /api/v1/devices/{id}/setup` | a new one-time word and the command that carries it. Any earlier word of this device is void. 409 `https_needed` when MC has no HTTPS address. Is MC's own key missing or unreadable (`no_key`), it makes a new pair first, and the device goes back to `waiting` |
-| `PUT /api/v1/devices/{id}/host-key` | `{line}`: the whole public host key line, pasted by the person; the way out when the device cannot reach MC. Anything else than one such line is `bad_host_key`. Voids the one-time word |
+| `PUT /api/v1/devices/{id}/host-key` | `{line}`: the whole public host key line, pasted by the person; the way out when the device cannot reach MC. Anything else than one such line is `bad_host_key`. A device in `removing` takes none: `not_ready`. Voids the one-time word |
 | `POST /api/v1/devices/{id}/check` | connects and says the reach. With `{address}`: the new address is stored only if the pinned host key answers there; when nobody answers there the answer is 200 with the OLD address kept; the address of another device is `device_known` |
 | `PUT /api/v1/devices/{id}/lock` | `{locked}`. Locking ends every open window, every open ask and the running command; unlocking opens none |
 | `POST /api/v1/devices/{id}/settle` | the person says that the device was restarted: an `unknown` run lets the device go, its word stays. 409 `busy` while a run is `running` |
@@ -124,7 +124,7 @@ Place token only; the four the place guard will let through. Under `/api/v1/chat
 | Route | Does |
 |---|---|
 | `GET /devices` | only devices whose setup is `ready`: names as slugs, state and end (`until`) of the window of this chat |
-| `POST /devices/run` | `{id, device, why, script}`; `why` and `script` Base64 of UTF-8, at most 200 and 5600 bytes. `id` is a UUID of the caller: one id runs once. Waits up to 5 s, so a short command answers at once |
+| `POST /devices/run` | `{id, device, why, script}`; `why` and `script` Base64 of UTF-8, at most 200 and 5600 bytes. `id` is a UUID of the caller: one id runs once (compared is the masked script: two that differ only in a masked place count as the same run, and nothing starts twice). Waits up to 5 s, so a short command answers at once |
 | `GET /devices/runs/{run_id}` | state, exit code, output |
 | `POST /devices/runs/{run_id}/stop` | asks for its end; answers the run as it is then after at most 5 s (202 while `running`, else 200) |
 

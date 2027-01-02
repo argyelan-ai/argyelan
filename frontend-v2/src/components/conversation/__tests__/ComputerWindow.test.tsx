@@ -1,10 +1,12 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import de from "../../../../messages/de.json";
 import en from "../../../../messages/en.json";
 import type { ChatPlace } from "@/lib/chatCore/types";
 import { closeComputer, openComputer, openResult, useComputerWindow } from "@/lib/chatCore/computerWindow";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DevicesProvider } from "@/components/devices/DevicesProvider";
 
 vi.unmock("next-intl");
 
@@ -110,7 +112,9 @@ beforeEach(() => {
 afterEach(() => {
   closeComputer();
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("ComputerWindow", () => {
@@ -246,6 +250,67 @@ describe("the computer panel beside the chat", () => {
     expect(probe.getByTestId("probe")).toHaveTextContent("screen");
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(probe.getByTestId("probe")).toHaveTextContent("closed"));
+  });
+
+  it("asks for devices only when the computer's options are opened", async () => {
+    openComputer("c1", "screen");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/v1/devices")) return new Response("[]", { status: 200 });
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <QueryClientProvider client={qc}>
+          <DevicesProvider><ComputerWindow chatId="c1" place={place()} turnEnd={0} running={false} isAdmin /></DevicesProvider>
+        </QueryClientProvider>
+      </NextIntlClientProvider>,
+    );
+    const panel = await screen.findByRole("complementary", { name: en.conversation.computer.title });
+    expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/v1/devices"))).toHaveLength(0);
+    await userEvent.click(within(panel).getByRole("button", { name: en.conversation.computer.more }));
+    await screen.findByRole("dialog", { name: en.conversation.computer.title });
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/v1/devices")).length).toBeGreaterThan(0));
+  });
+
+  it("the computer options ask nothing while closed and stop polling after closing", async () => {
+    openComputer("c1", "screen");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    let gets = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("/api/v1/devices")) {
+        gets++;
+        return new Response("[]", { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <NextIntlClientProvider locale="en" messages={en}>
+        <QueryClientProvider client={qc}>
+          <DevicesProvider><ComputerWindow chatId="c1" place={place()} turnEnd={0} running={false} isAdmin /></DevicesProvider>
+        </QueryClientProvider>
+      </NextIntlClientProvider>,
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    const panel = screen.getByRole("complementary", { name: en.conversation.computer.title });
+    expect(gets).toBe(0);
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(gets).toBe(0);
+    const more = within(panel).getByRole("button", { name: en.conversation.computer.more });
+    await act(async () => { fireEvent.click(more); await vi.advanceTimersByTimeAsync(100); });
+    expect(screen.getByRole("dialog", { name: en.conversation.computer.title })).toBeTruthy();
+    expect(gets).toBeGreaterThan(0);
+    const opened = gets;
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_500); });
+    expect(gets).toBe(opened + 1);
+    await act(async () => { fireEvent.click(more); await vi.advanceTimersByTimeAsync(100); });
+    expect(screen.queryByRole("dialog", { name: en.conversation.computer.title })).toBeNull();
+    const closed = gets;
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(gets).toBe(closed);
   });
 
   it("the Result tab is there only with a result, and shows it through the slot", async () => {

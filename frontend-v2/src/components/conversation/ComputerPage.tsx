@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { Button } from "@/components/foundation/Button";
 import { Switch } from "@/components/foundation/Choice";
 import { computerRefusal, setGithubAccess, turnOffComputer } from "@/lib/chatCore/computer";
+import { ChatDevices } from "@/components/devices/ChatDevices";
 import type { ChatPlace } from "@/lib/chatCore/types";
 import { reasonText } from "./format";
 
@@ -119,6 +120,8 @@ export function ComputerPage({ chatId, place, isAdmin }: { chatId: string; place
           </div>
         </>
       ) : null}
+
+      {isAdmin && state !== "disabled" && state !== "gone" ? <ChatDevices chatId={chatId} /> : null}
 
       {canTurnOff ? (
         <>

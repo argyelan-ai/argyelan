@@ -567,6 +567,20 @@ features:
     api:
       - "POST /api/v1/chat/speech"
       - "GET /api/v1/chat/speech/status"
+  - id: F-chat-devices
+    name: "Devices a chat may use"
+    # Settings > Devices: the PCs chats may work on, who has access and for how
+    # long, the history of every command. In the chat: the card that asks and
+    # the line that ends it. Behind CHAT_DEVICES (default off); `trial` until it
+    # has run on a real PC.
+    status: trial
+    source: "ADR-129 (devices a chat may use; operator decisions 2027-01-01 and 2027-01-02)"
+    api:
+      - "* /api/v1/devices"
+      - "* /api/v1/devices/*"
+      - "PUT /api/v1/chat-record/chats/{chat_id}/devices/{device_id}"
+      - "DELETE /api/v1/chat-record/chats/{chat_id}/devices/{device_id}"
+      - "POST /api/v1/chat-record/chats/{chat_id}/devices/{device_id}/decline"
   - id: F-agent-browser
     name: "Agent browser sessions"
     # One browser area per agent session or head run in the shared agent
@@ -930,17 +944,10 @@ internal:
   # new chat. Behind CHAT_PROJECTS (default off); everything else of it hangs
   # on the chat itself (/chat-record/chats/{chat_id}/project).
   - "endpoint:GET /api/v1/chat-projects"
-  # ADR-129: devices a chat may use, part 3: set one up, check it, lock it, take
-  # its access away. Behind CHAT_DEVICES (default off); its page comes later and
-  # makes this a feature of its own. The report is the one route without a login.
-  - "endpoint:* /api/v1/devices"
-  - "endpoint:* /api/v1/devices/*"
+  # ADR-129: what a device itself and a chat's computer call for F-chat-devices.
+  # The report is the one route without a login.
   - "endpoint:POST /api/v1/device-setup/report"
-  # ADR-129: a chat's own device route (person) and the four routes of a
-  # chat's computer (place token only, `mc device`).
-  - "endpoint:PUT /api/v1/chat-record/chats/{chat_id}/devices/{device_id}"
-  - "endpoint:DELETE /api/v1/chat-record/chats/{chat_id}/devices/{device_id}"
-  - "endpoint:POST /api/v1/chat-record/chats/{chat_id}/devices/{device_id}/decline"
+  # The four routes of a chat's computer (place token only, `mc device`).
   - "endpoint:GET /api/v1/chat-record/agent/me/place/devices"
   - "endpoint:POST /api/v1/chat-record/agent/me/place/devices/run"
   - "endpoint:GET /api/v1/chat-record/agent/me/place/devices/runs/{run_id}"
@@ -956,8 +963,8 @@ internal:
   - "table:chat_stops"
   - "table:places"
   # Devices a chat may use (docs/specs/chat-devices.md, migration 0255): the
-  # access to a machine, the windows a chat got, the commands in them. Tables
-  # only; nothing writes them yet and no screen shows them.
+  # access to a machine, the windows a chat got, the commands in them. Shown
+  # by F-chat-devices.
   - "table:device_access"
   - "table:device_visits"
   - "table:device_runs"

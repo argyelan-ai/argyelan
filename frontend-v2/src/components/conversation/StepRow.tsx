@@ -3,7 +3,7 @@
 /** One step of the chain: icon on the line, what it did, what came of it. */
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { IconPlugConnectedX, IconPointer } from "@tabler/icons-react";
+import { IconDeviceDesktop, IconPlugConnectedX, IconPointer } from "@tabler/icons-react";
 import { useAppStore } from "@/lib/store";
 import type { NoteEvent } from "@/lib/chatCore/types";
 import { Spinner } from "@/components/foundation/Indicators";
@@ -242,7 +242,7 @@ export function StepRow({ step, frozen }: { step: Step; frozen: boolean }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const hold = useHold();
-  const StepIcon = STEP_ICON[step.kind];
+  const StepIcon = step.device ? IconDeviceDesktop : STEP_ICON[step.kind];
   const active = step.status === "running" || step.status === "waiting";
   const object = maskSecrets(step.object ?? "");
   const diffs = useMemo(() => stepDiffs(step), [step]);
@@ -260,7 +260,7 @@ export function StepRow({ step, frozen }: { step: Step; frozen: boolean }) {
     opens = step.kind !== "ask" && (step.kind === "command" || object.length > LONG || diffs.length > 0 || !!step.helpers?.length || (!summed && !!step.output?.trim()));
     // A tool this app does not know: its name is its own word, not the app's.
     const unknown = step.kind === "tool" && (!step.verb || step.verb === "other");
-    const word = step.writing !== undefined ? t(step.verb === "edit" ? "step.writes" : "step.prepares") : t(`verb.${stepVerb(step) ?? "other"}`);
+    const word = step.device ?? (step.writing !== undefined ? t(step.verb === "edit" ? "step.writes" : "step.prepares") : t(`verb.${stepVerb(step) ?? "other"}`));
     // What came of a question can be a whole sentence: it stands under it, all of
     // it, and the question keeps its line.
     const below = step.kind === "ask" && step.status === "done";

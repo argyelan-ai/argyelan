@@ -129,20 +129,25 @@ const asleep = (place: ChatPlace) => (place.state === "paused" || place.state ==
 
 function ComputerMore({ chatId, place, isAdmin }: { chatId: string; place: ChatPlace; isAdmin: boolean }) {
   const t = useTranslations("conversation");
+  const [open, setOpen] = useState(false);
   return (
     <Popover
       title={t("computer.title")}
       side="bottom"
       align="end"
+      open={open}
+      onOpenChange={setOpen}
       trigger={
         <Button variant="ghost" size="icon-sm" aria-label={t("computer.more")} title={t("computer.more")} data-testid="computer-more">
           <IconDots aria-hidden stroke={STROKE} />
         </Button>
       }
     >
-      <div className="-mx-3">
-        <ComputerPage chatId={chatId} place={place} isAdmin={isAdmin} />
-      </div>
+      {open ? (
+        <div className="-mx-3">
+          <ComputerPage chatId={chatId} place={place} isAdmin={isAdmin} />
+        </div>
+      ) : null}
     </Popover>
   );
 }

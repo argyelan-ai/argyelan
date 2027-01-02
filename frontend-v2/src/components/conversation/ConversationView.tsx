@@ -42,6 +42,7 @@ import { Thread, type ThreadProject } from "./Thread";
 import { ChatId } from "./Picture";
 import { TodoStrip } from "./TodoStrip";
 import { PlaceLine } from "./PlaceLine";
+import { DeviceLines } from "@/components/devices/DeviceLine";
 import { ProjectNote } from "./ProjectNote";
 import { ProjectChoice } from "./ProjectPicker";
 import { InProject } from "./ComputerPage";
@@ -309,6 +310,7 @@ function Conversation({ chatId, notice, onBack, onOpenChat, actions, listedAs, d
       {unmade && chat.store.loaded && !asked ? <div data-region="lead" className="shrink-0 px-4 pb-1 empty:hidden md:px-6">{unmade.lead}<ProjectChoice /></div> : null}
       {/* The note above says it too, but only the first message stands by it. */}
       <PlaceLine place={chat.store.state?.place} projectWaits={turned || chat.store.from !== null ? null : project?.waits} />
+      <DeviceLines chatId={chatId} devices={chat.store.state?.devices ?? []} />
       {chat.store.gone && !chat.store.loaded ? null : <Composer session={session} chat={chat} quiet={quiet} draft={draft} />}
       {over ? <div className="pointer-events-none absolute inset-2 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-ui-foreground/30 bg-ui-background/90 text-sm">{t("composer.drop")}</div> : null}
     </section>

@@ -91,6 +91,8 @@ The rule of thumb: a system token for a provider (LLM key, GitHub, Discord) is a
 
 Agents cannot currently *create* credentials — you add them in the UI. That is a known gap, not an oversight.
 
+Devices a chat may use (`CHAT_DEVICES`, off by default) keep MC's private key for each device as an `ssh_key` credential in this vault, encrypted with `SECRETS_ENCRYPTION_KEY`. The chat never receives the key. In an open window a misled chat can do all that the device account can and reach the home network through the PC; a scheduled task or service a command made outlives the window. See [Devices a chat may use](devices-a-chat-may-use.md).
+
 ## Docker access
 
 The runtime-switch feature needs the Docker API from inside the backend container. Mounting `/var/run/docker.sock` there would make any backend RCE equivalent to host root, so [ADR-047](../../decisions/047-docker-socket-proxy.md) put a filtering proxy in between. Only `docker-socket-proxy` mounts the socket (read-only); the backend talks to it over `DOCKER_HOST=tcp://docker-socket-proxy:2375`, and it is not published on any port — it exists only on the internal compose network. The whitelist covers containers, images, networks, volumes, exec and info; **build, swarm and system are blocked**.
@@ -111,4 +113,5 @@ Agents execute code and shell commands **by design**. Scopes and per-agent token
 
 - [Agents and souls](agents-and-souls.md) — roles, templates, and the install allowlist
 - [Runtimes](runtimes.md) — how provider credentials are resolved per agent and runtime
+- [Devices a chat may use](devices-a-chat-may-use.md) — device access, its key and its window
 - [`SECURITY.md`](../../../SECURITY.md) — threat model and operator checklist
