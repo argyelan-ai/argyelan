@@ -428,9 +428,10 @@ async def end_use(session: AsyncSession, host_id: uuid.UUID, why: str, *, chat_i
     affected = set((await session.execute(
         visits.values(state="ended", ended_why=why, ended_at=now).returning(DeviceVisit.chat_id)
     )).scalars().all())
-    numbers = (DeviceRun.id, DeviceRun.visit_id, DeviceRun.pid, DeviceRun.pid_started)
-    # Lost before, and it may still run there: "stop it again" has to ask the device, too.
-    lost = (await session.execute(
+    numbers = (DeviceRun.id, DeviceRun.visit_id, DeviceRun.pid, DeviceRun.pid_started, DeviceRun.reason)
+    # Lost before, and it may still run there: "stop it again" has to ask the device, too. Without a reason it is
+    # not lost: another end is proving it right now, and both may say "stopped".
+    unsure = (await session.execute(
         runs.where(DeviceRun.state == "unknown", DeviceRun.holds.is_(True))
         .values(stop_asked_at=now).returning(*numbers)
     )).all()
@@ -438,9 +439,9 @@ async def end_use(session: AsyncSession, host_id: uuid.UUID, why: str, *, chat_i
     running = (await session.execute(
         runs.where(DeviceRun.state == "running").values(state="unknown", stop_asked_at=now).returning(*numbers)
     )).all()
-    stopped = [*running, *lost]
+    stopped = [*running, *unsure]
     run_chat: dict[uuid.UUID, uuid.UUID | None] = {}
-    for run_id, visit_id, _pid, _pid_started in stopped:
+    for run_id, visit_id, _pid, _pid_started, _reason in stopped:
         cid = (await session.exec(
             select(DeviceVisit.chat_id).where(DeviceVisit.id == visit_id)
         )).first()
@@ -453,8 +454,8 @@ async def end_use(session: AsyncSession, host_id: uuid.UUID, why: str, *, chat_i
         from app.services import device_visits
 
         await device_visits.after_end_use(
-            [(run_id, pid, pid_started) for run_id, _vid, pid, pid_started in stopped],
-            target, lost={row[0] for row in lost},
+            [(run_id, pid, pid_started) for run_id, _vid, pid, pid_started, _reason in stopped],
+            target, lost={row[0] for row in unsure if row[4] is not None},
         )
 
 

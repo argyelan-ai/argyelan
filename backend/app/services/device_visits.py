@@ -70,6 +70,7 @@ SCRIPT_MAX = 5600
 MASK = re.compile("<redacted>", re.IGNORECASE)
 END_WAIT_S = 5.0
 ROUND_IDLE_S = 30.0
+ORPHAN_S = 10.0
 
 
 class Refused(_BaseRefused):
@@ -82,7 +83,8 @@ class Refused(_BaseRefused):
 
 @dataclass
 class _Active:
-    task: asyncio.Task
+    #: None from just before the run is written until its task exists.
+    task: asyncio.Task | None
     stop: asyncio.Event
     lock: asyncio.Lock
     #: Under ``lock``: somebody was told that the run exists (``answered``), or it does not (``refusal``).
@@ -399,7 +401,8 @@ async def after_end_use(runs: list[tuple[uuid.UUID, int | None, int | None]],
         entry = _active.get(run_id)
         if entry is not None:
             entry.stop.set()
-            active_tasks.append(entry.task)
+            if entry.task is not None:
+                active_tasks.append(entry.task)
     if active_tasks:
         remaining = max(0.0, deadline - time.monotonic())
         if remaining > 0:
@@ -487,7 +490,11 @@ async def _run_task(run_id: uuid.UUID, host_id: uuid.UUID, device: str, target: 
                     script: str, stop: asyncio.Event, lock: asyncio.Lock,
                     result: dict[str, Any]) -> None:
     async def started(pid: int, pid_started: int) -> bool:
-        return await _started(run_id, target, stop, pid, pid_started)
+        try:
+            return await _started(run_id, target, stop, pid, pid_started)
+        except Exception as exc:  # noqa: BLE001 — without a yes nothing is sent, so the device is free at once
+            logger.warning("device run %s not started kind=%s", run_id, type(exc).__name__)
+            return False
 
     began = time.monotonic()
     try:
@@ -652,29 +659,41 @@ async def ask_or_run(chat: object, run_id: object, device: object, why: object, 
             started_at=now, created_at=now,
         )
         session.add(run)
+        # Known before anybody can read the row: who hears of it meanwhile keeps it, and the round
+        # never takes it for a run without a task.
+        active = _Active(None, asyncio.Event(), asyncio.Lock(), {})
+        mine = _active.setdefault(rid, active) is active
         try:
             await chat_devices_state.changed(session, chat_id)
             await session.commit()
         except IntegrityError:
+            if mine:
+                _forget(rid, active)
             await session.rollback()
             async with database.async_session_maker() as fresh:
                 view = await _run_by_id(fresh, rid, chat_id, host_id, masked_script, device)
             if view is not None:
                 return await _seen_again(rid, view)
             raise Refused("busy")
-        target = chat_devices._target_of(access)
-        await release_session(session, route="device_visits.ask_or_run")
+        except BaseException:
+            _forget(rid, active)
+            raise
+        _active[rid] = active
+        try:
+            target = chat_devices._target_of(access)
+            await release_session(session, route="device_visits.ask_or_run")
+        except BaseException:
+            _forget(rid, active)
+            raise
 
     # The run row is committed; no DB connection is held while the device is asked.
-    stop = asyncio.Event()
-    result: dict[str, Any] = {}
-    lock = asyncio.Lock()
-    task = asyncio.create_task(_run_task(rid, host_id, device, target, script_text, stop, lock, result))
-    active = _Active(task, stop, lock, result)
-    _active[rid] = active
+    result = active.result
+    task = asyncio.create_task(
+        _run_task(rid, host_id, device, target, script_text, active.stop, active.lock, result))
+    active.task = task
 
     def _run_done(t: asyncio.Task) -> None:
-        _active.pop(rid, None)
+        _forget(rid, active)
         if not t.cancelled() and t.exception() is not None:
             logger.warning("device run %s task failed kind=%s", rid, type(t.exception()).__name__)
 
@@ -697,6 +716,11 @@ async def ask_or_run(chat: object, run_id: object, device: object, why: object, 
             "exitCode": None, "seconds": None, "output": None, "cut": False, "masked": 0,
         }
     raise Refused("run_unknown", 404)
+
+
+def _forget(rid: uuid.UUID, active: _Active) -> None:
+    if _active.get(rid) is active:
+        del _active[rid]
 
 
 async def _seen_again(rid: uuid.UUID, view: dict[str, Any]) -> dict[str, Any]:
@@ -961,6 +985,32 @@ async def _tell_visit(visit_id: uuid.UUID, *, tz: ZoneInfo | None = None) -> boo
 # ── one round, and the start of the app ────────────────────────────────────
 
 
+async def _orphans() -> None:
+    """Runs that still say ``running`` although no task of this process (the only one that runs any) has them: the
+    database was away when their end was to be written. Without a process number nothing was ever sent, and the
+    device is free; with one nobody saw the end, and the device is asked once."""
+    async with database.async_session_maker() as session:
+        rows = (await session.exec(
+            select(DeviceRun, DeviceAccess)
+            .outerjoin(DeviceAccess, DeviceAccess.host_id == DeviceRun.host_id)
+            .where(DeviceRun.state == "running", DeviceRun.holds.is_(True),
+                   DeviceRun.started_at <= utcnow() - timedelta(seconds=ORPHAN_S))
+        )).all()
+        found = [(run.id, run.pid, run.pid_started,
+                  chat_devices._target_of(access) if access is not None and access.host_key else None)
+                 for run, access in rows]
+    for run_id, pid, pid_started, target in found:
+        if run_id in _active:
+            continue
+        still = update(DeviceRun).where(DeviceRun.id == run_id, DeviceRun.state == "running")
+        if pid is None:
+            await _write_run(still.where(DeviceRun.pid.is_(None))
+                             .values(state="failed", reason="not_sent", holds=False, ended_at=utcnow()))
+        elif await _write_run(still.values(state="unknown", reason="connection_lost")) and target is not None:
+            _spawn(_look_once(run_id, target, pid, pid_started))
+        logger.warning("device run %s had no task any more", run_id)
+
+
 async def _lapse(session: AsyncSession, condition, why: str, now: datetime) -> set[uuid.UUID]:
     """Closes what is over; returns the chats. In the order of the ids, and a
     row somebody holds waits for the next round."""
@@ -1015,6 +1065,8 @@ async def round_once() -> None:
         for cid in sorted(affected):
             await chat_devices_state.changed(session, cid)
         await session.commit()
+
+    await _orphans()
 
     # messages not told yet: only while the window they belong to is open
     async with database.async_session_maker() as session:
