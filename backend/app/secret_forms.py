@@ -153,7 +153,7 @@ _LOG_FORM_NAMES = (
 #: ``heads.redact``: logs carry many ids and digests of that length and must
 #: stay readable.
 BARE_TOKENS = re.compile(
-    r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}"
+    r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|sk-ant-[A-Za-z0-9_-]{20,}"
     r"|hf_[A-Za-z0-9]{30,}"
     # Slack, Stripe-style, AWS access key id, Google API key, GitLab, npm tokens.
     r"|xox[abprs]-[A-Za-z0-9-]{10,}|[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}"
@@ -323,7 +323,7 @@ _COOKIE_HEADER = re.compile(r"(\b(?:Set-)?Cookie:\s*)[^\n]+", re.IGNORECASE)
 #: an env-style assignment or a debug print of one. Matches the whole
 #: identifier, so neither a leading ``_`` nor a lowercase spelling escapes.
 _ENV_STYLE_SECRET = re.compile(
-    r"\b([A-Z][A-Z0-9_]*)?(API_KEY|SECRET_ACCESS_KEY|TOKEN|SECRET|PASSWORD)(\s*[=:]\s*)(\S+)",
+    r"\b([A-Z][A-Z0-9_]*)?(API_KEY|SECRET_ACCESS_KEY|TOKEN|SECRET|PASSWORD)(\s*[=:]\s*)\S+",
     re.IGNORECASE,
 )
 
@@ -374,7 +374,7 @@ def _form_cookie(text: str, marker: str) -> str:
 def _form_env_style(text: str, marker: str) -> str:
     def replace(m: re.Match[str]) -> str:
         if marker == LOG_MARKER:
-            value = m.group(4)
+            value = m.group(0)[m.end(3) - m.start():]
             if value.startswith(LOG_MARKER):
                 # Keep the rest of a query/assignment line already cleaned
                 # by the log-side form (``token=<REDACTED>&since=42``).
@@ -452,17 +452,16 @@ LEGACY_LOG_MARKERS = (
 )
 
 #: Cheap pre-check markers for the forms the old log masker did not know
-#: (lowercase, checked against ``text.lower()``). Old log markers are checked
+#: (lowercase, checked against ``text.casefold()``: the patterns
+#: ignore case the same way, a long s counts as an s). Old log markers are checked
 #: case-sensitively above first, so uppercase ``KEY=`` keeps its old result.
 _NEW_MARKERS = (
     "-----begin ", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
     "sk-", "hf_", "xox", "_live_", "_test_", "akia", "asia", "aiza",
     "glpat-", "npm_", "gsk_", "xai-", "whsec_", "tskey-", "sg.", "_v1_",
     "age-secret-key-1", "hooks.slack.com/services/", "eyj",
-    "token", "secret", "password", "api_key", "api-key",
-    "apikey\"", "apikey'", "\"apikey", "'apikey", "apikey_",
-    "cookie:", "x-api-key:", "authorization:", "--api", "--token",
-    "--secret", "--password",
+    "token", "secret", "password", "api_key", "api-key", "apikey",
+    "cookie:", "authorization:",
 )
 
 
@@ -471,12 +470,16 @@ def legacy_log_gate(text: str) -> bool:
 
 
 def may_contain_secret(text: str) -> bool:
-    """True when any form's cheap pre-check marker can be in `text`."""
+    """True when any form's cheap pre-check marker can be in `text`.
+
+    For the log only, where it runs for every line. A form that can match
+    without one of these markers would leak: ``test_redaction_shared`` holds
+    the two together."""
     if any(marker in text for marker in LEGACY_LOG_MARKERS):
         return True
     if "://" in text and "@" in text:
         return True
-    low = text.lower()
+    low = text.casefold()
     return any(marker in low for marker in _NEW_MARKERS)
 
 

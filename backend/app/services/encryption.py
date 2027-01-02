@@ -80,7 +80,7 @@ def safe_decrypt(ciphertext: str) -> str | None:
     try:
         return decrypt(ciphertext)
     except (InvalidToken, RuntimeError, Exception) as e:
-        logger.warning("Failed to decrypt secret: %s", type(e).__name__)
+        logger.warning("A stored secret could not be decrypted (%s)", type(e).__name__)
         return None
 
 

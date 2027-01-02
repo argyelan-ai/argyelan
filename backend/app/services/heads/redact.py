@@ -79,8 +79,7 @@ def mask_text(text: str, extra: tuple[str, ...] = ()) -> str:
     ``extra`` value this run's own ``head.env`` carries (longer than a few
     characters)."""
     out = text
-    if _forms.may_contain_secret(out):
-        out = _forms.apply_forms(out, REDACTED, log_gate=_forms.legacy_log_gate)
+    out = _forms.apply_forms(out, REDACTED, log_gate=_forms.legacy_log_gate)
     out = _forms.HEX64.sub(REDACTED, out)
     for value in extra:
         if value and len(value) >= _MIN_EXTRA_LEN:

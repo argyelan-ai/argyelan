@@ -21,10 +21,13 @@ secrets would otherwise slip past the filter.
 from __future__ import annotations
 
 import logging
+import re
 
 from app import secret_forms as _forms
 
 REDACTED = "<REDACTED>"
+
+_GLUED_REST = re.compile(rf"{REDACTED}[A-Za-z0-9_-]{{8,}}")
 
 # Re-exports used by the timing and equivalence tests.
 _PATTERNS = _forms._LOG_PATTERNS
@@ -116,27 +119,12 @@ class SecretRedactingFilter(logging.Filter):
             finished = redact_secrets(record.getMessage())
         except Exception:  # noqa: BLE001
             finished = redacted
+        # A key cut in two whose first piece is long enough to be one by itself:
+        # only that piece became the marker, and the rest stands right behind it.
+        finished = _GLUED_REST.sub(REDACTED, finished)
         if isinstance(template, str):
             record.msg = redact_secrets(template)
-        # uvicorn's AccessFormatter unpacks exactly five fields. Keep that
-        # shape and still clean a secret cut across the request-line fields.
-        if (
-            record.name == "uvicorn.access"
-            and isinstance(record.args, tuple)
-            and len(record.args) == 5
-        ):
-            args = list(record.args)
-            request_line = f"{args[1]} {args[2]} HTTP/{args[3]}"
-            cleaned_line = redact_secrets(request_line)
-            if cleaned_line != request_line:
-                body, sep, version = cleaned_line.rpartition(" HTTP/")
-                if sep:
-                    method, _, path = body.partition(" ")
-                    args[1], args[2], args[3] = method, path, version
-            for index, value in enumerate(args):
-                if isinstance(value, str):
-                    args[index] = redact_secrets(value)
-            record.args = tuple(args)
+        if record.name == "uvicorn.access":
             return True
         # Cleaned apart, template and arguments may no longer fit: in "key=%s"
         # the placeholder itself is the value and goes, and the line was lost

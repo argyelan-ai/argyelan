@@ -485,10 +485,10 @@ def test_7a5_the_tokens_are_the_ones_the_backend_knows():
     """One pattern, two images."""
     import re
 
-    path = ROOT.parents[1] / "backend" / "app" / "services" / "heads" / "redact.py"
-    module = next(n for n in ast.parse(path.read_text()).body
-                  if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "_BARE_TOKENS")
-    assert model_errors()._BARE_TOKENS.pattern == ast.literal_eval(module.value.args[0])
+    path = ROOT.parents[1] / "backend" / "app" / "secret_forms.py"
+    there = {ast.unparse(n.targets[0]): ast.literal_eval(n.value.args[0]) for n in ast.parse(path.read_text()).body
+             if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ("BARE_TOKENS", "HEX64")}
+    assert model_errors()._BARE_TOKENS.pattern == there["BARE_TOKENS"] + "|" + there["HEX64"]
     assert re.compile(model_errors()._BARE_TOKENS.pattern)
 
 

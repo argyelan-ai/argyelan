@@ -499,6 +499,30 @@ _OLD_LOG_UNITS = (
 _OLD_LOG_SEPS = (" ", "\n", "&", ";", ",", ":", "=", '"', "'", "/", "-", "_", ".", "|", "")
 
 
+def test_no_value_hidden_before_is_readable_now():
+    """Other bytes are fine where a new form stands in the line; a value the
+    old maskers took away and the new ones leave is not."""
+    words = (
+        "token", "Token", "apiKey", "password", "SECRET", "=", ": ", '": "', '"', "'", "&", " ", "\n", "/", "@",
+        "://u:", "--api-key ", "Bearer ", "Cookie: ", "x-api-key: ", "Authorization: Basic ", "/s/", "/mc/sessions/",
+        "/search?q=", "/search?a=1&q=", "sk-", "ghp_", "hf_", "eyJ", "a1" * 32, "sha256:", "my", "Id",
+    )
+    rng = random.Random(20270104)
+    for _ in range(20000):
+        parts, values = [], []
+        for _ in range(rng.randint(1, 10)):
+            if rng.random() < 0.25:
+                value = f"Q{len(values)}Z" + "aB3d" * rng.choice([1, 5, 10])
+                values.append(value[:3])
+                parts.append(value)
+            else:
+                parts.append(rng.choice(words))
+        text = "".join(parts)
+        for old, new in ((old_mask_text, R.mask_text), (old_redact_secrets, redact_secrets)):
+            before, after = old(text), new(text)
+            assert not [v for v in values if v in after and v not in before], (text, before, after)
+
+
 def test_random_old_log_lines_change_only_when_a_new_form_matches():
     rng = random.Random(20270103)
     for _ in range(3000):

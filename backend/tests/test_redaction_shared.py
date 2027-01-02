@@ -135,14 +135,51 @@ def test_uvicorn_access_five_fields_keep_shape_and_mask_key():
     assert "/x/" in line and "200" in line
 
 
-def test_uvicorn_access_split_across_arguments_keeps_five_fields():
-    tail = "A" * 40
+@pytest.mark.parametrize("first", [4, 19, 20, 30])
+def test_a_key_cut_into_two_arguments_leaves_no_rest(first):
+    body = "A" * first + "Z9" * 15
+    line = _filter_record("key %s%s", "sk-" + body[:first], body[first:]).getMessage()
+    assert "Z9Z9" not in line and "<REDACTED>" in line
+
+
+def test_access_line_with_a_search_is_marked_no_more_often_than_before():
     record = _filter_record(
-        '%s - "%s %s HTTP/%s" %d',
-        "1.2.3.4:5678", "sk-" + "ant-", tail, "1.1", 200,
+        '%s - "%s %s HTTP/%s" %d', "1.2.3.4:5678", "GET", "/api/v1/search?q=abc&n=3", "1.1", 200,
         name="uvicorn.access",
     )
-    assert isinstance(record.args, tuple) and len(record.args) == 5
+    line = record.getMessage()
+    assert "abc" not in line and "&n=3" in line and line.count("<REDACTED>") <= 2
+
+
+_VALUE = "Zq9xVALUE"
+_WORDS = (
+    "apikey", "apiKey", "ApiKey", "APIKEY", "api_key", "API_KEY", "api-key", "token", "SECRET", "password",
+    "pa\u017f\u017fword", "\u017fecret", "to\u212aen", "api\u212aey", "SECRET_ACCESS_KEY",
+)
+_SHAPES = ('"{k}": "{v}"', "{{'{k}':'{v}'}}", "{k}={v}", "{k}: {v}", "--{k} {v}", "--{k}={v}")
+
+
+def _spellings() -> list[str]:
+    return [
+        shape.format(k=before + word + after, v=_VALUE)
+        for word in _WORDS for before in ("", "my", "x_", "openai")
+        for after in ("", "s", "Id", "Value") for shape in _SHAPES
+    ]
+
+
+def test_the_quick_check_of_the_log_never_skips_a_form():
+    """Line by line: what the forms would change, the quick check lets through."""
+    from app import secret_forms as forms
+
+    for text in _spellings() + _SHARED_SECRETS:
+        full = forms.apply_forms(text, "<REDACTED>", log_gate=forms.legacy_log_gate)
+        assert redact_secrets(text) == full, text
+
+
+def test_a_secret_shaped_name_in_json_is_masked_in_both():
+    for name in ("openaiApiKeyValue", "googleApiKeys", "myApiKeyId"):
+        text = f'{{"{name}": "{_VALUE}"}}'
+        assert _VALUE not in R.mask_text(text) and _VALUE not in redact_secrets(text), name
 
 
 def test_standalone_key_in_traceback_is_masked():
