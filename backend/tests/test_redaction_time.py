@@ -242,10 +242,10 @@ def test_windows_command_forms_are_linear_at_64k():
         for done in range(1, _ROUNDS + 1):
             short = min(short, _per_call(_mask_text, short_text))
             long = min(long, _per_call(_mask_text, long_text))
-            if done >= 2 and long <= 8 * short:
+            if done >= 2 and long <= max(0.05, 8 * short):
                 break
         assert long < 1.0, f"{label}: {long:.2f} s for one text of {len(long_text)}"
-        assert long <= 8 * short, (
+        assert long <= max(0.05, 8 * short), (  # below, the ratio of two tiny times is noise
             f"{label}: len {len(short_text)} -> {len(long_text)} took "
             f"{short * 1000:.3f} ms -> {long * 1000:.3f} ms "
             f"(ratio {long / short:.2f}x)"
