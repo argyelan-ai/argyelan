@@ -39,16 +39,16 @@ Admin, with a login; an agent token or a place token gets 401 or 403.
 
 | Route | Does |
 |---|---|
-| `GET /api/v1/devices` | every host with setup, reach, lock, open visits. Not those the person took off the list (`hosts.devices_hidden`) |
+| `GET /api/v1/devices` | every host with setup, reach, lock, open visits. Not those the person took off the list (`hosts.devices_hidden`). `openVisits` also holds visits whose run still holds the device; each visit carries `ending`: `null` for an open window, `"running"` or `"unsure"` while a run still holds it (the rule of the chat state document). A host without access (`setup: "none"`) gives the address of the registry as `address` when it has one |
 | `POST /api/v1/devices` | `{name, address}` or `{hostId, address}`: access in state `waiting`, MC makes the key pair. The name of a device that was taken off the list brings that one back, with its visits; the name of any other host is `name_taken`. A `hostId` that has access already, also one in `removing`, is `device_known`: nothing is made or changed |
 | `POST /api/v1/devices/{id}/setup` | a new one-time word and the command that carries it. Any earlier word of this device is void. 409 `https_needed` when MC has no HTTPS address. Is MC's own key missing or unreadable (`no_key`), it makes a new pair first, and the device goes back to `waiting` |
 | `PUT /api/v1/devices/{id}/host-key` | `{line}`: the whole public host key line, pasted by the person; the way out when the device cannot reach MC. Anything else than one such line is `bad_host_key`. Voids the one-time word |
-| `POST /api/v1/devices/{id}/check` | connects and says the reach. With `{address}`: the new address is stored only if the pinned host key answers there; the address of another device is `device_known` |
+| `POST /api/v1/devices/{id}/check` | connects and says the reach. With `{address}`: the new address is stored only if the pinned host key answers there; when nobody answers there the answer is 200 with the OLD address kept; the address of another device is `device_known` |
 | `PUT /api/v1/devices/{id}/lock` | `{locked}`. Locking ends every open window, every open ask and the running command; unlocking opens none |
 | `POST /api/v1/devices/{id}/settle` | the person says that the device was restarted: an `unknown` run lets the device go, its word stays. 409 `busy` while a run is `running` |
-| `GET /api/v1/devices/{id}/visits?before=` | visits with their runs, newest first, 20 a page. 404 `device_unknown` for one that was taken off the list |
+| `GET /api/v1/devices/{id}/visits?before=` | visits with their runs, newest first, 20 a page; each run in the person's history carries its masked `command` and `startedAt`. 404 `device_unknown` for one that was taken off the list |
 | `DELETE /api/v1/devices/{id}` | takes the access away at once: ends windows, asks and the running command, voids the one-time word; `removing` until MC's key is off the device. MC goes on trying by itself. That the device refuses the key counts as done. `?forget=true`: does not wait for the device any longer. Then the access is deleted with its key, and the device is off this list, its visits with it; the host stays in the registry of the models. `POST /devices` brings it back, with the visits that are not too old yet |
-| `PUT /api/v1/chat-record/chats/{chat}/devices/{id}` | `{visit, span: "hour"\|"today", tz}`: opens or lengthens a window, see *What the person says yes to* |
+| `PUT /api/v1/chat-record/chats/{chat}/devices/{id}` | `{visit, span: "hour"\|"today", tz}`: opens or lengthens a window, see *What the person says yes to*. `not_ready` (409) when the setup is not `ready`, `locked` (409) when the device is locked |
 | `DELETE /api/v1/chat-record/chats/{chat}/devices/{id}` | ends the window and the running command |
 | `POST /api/v1/chat-record/chats/{chat}/devices/{id}/decline` | `{visit}`: "No" to this ask |
 
@@ -123,12 +123,12 @@ Place token only; the four the place guard will let through. Under `/api/v1/chat
 
 | Route | Does |
 |---|---|
-| `GET /devices` | names, state and end of the window of this chat |
+| `GET /devices` | only devices whose setup is `ready`: names as slugs, state and end (`until`) of the window of this chat |
 | `POST /devices/run` | `{id, device, why, script}`; `why` and `script` Base64 of UTF-8, at most 200 and 5600 bytes. `id` is a UUID of the caller: one id runs once. Waits up to 5 s, so a short command answers at once |
 | `GET /devices/runs/{run_id}` | state, exit code, output |
-| `POST /devices/runs/{run_id}/stop` | asks for its end |
+| `POST /devices/runs/{run_id}/stop` | asks for its end; answers the run as it is then after at most 5 s (202 while `running`, else 200) |
 
-A body over the door's 8 KB limit or outside the body rule (including a decoded `why` over 200 bytes or `script` over 5600 bytes) is refused at the door with `egress_body_too_large` / `egress_body_invalid`, so `mc device` checks the length itself before it sends.
+A body over the door's 8 KB limit or outside the body rule (including a decoded `why` over 200 bytes or `script` over 5600 bytes) is refused at the door with `egress_body_too_large` / `egress_body_invalid`, so `mc device` checks the length itself before it sends. MC itself refuses a body over 16 KB on `POST /devices/run` with 422 `bad_request` before it is parsed.
 
 **No window:** the server files the ask itself (reason and first command in full, both masked) and answers 409 `asked`. The chat then
 ends its turn. When the window was there and its time is over, the answer is `window_over`, and the ask is filed the

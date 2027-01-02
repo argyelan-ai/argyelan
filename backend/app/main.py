@@ -657,6 +657,7 @@ app.include_router(chat_new_router_module.router)  # /api/v1/chat-record/new-cha
 app.include_router(chat_commands_router_module.router)  # /api/v1/chat-record/chats/{id}/… — commands by chat (ADR-117 §8)
 app.include_router(chat_computer_router_module.router)  # …/computer/{off,github,files} — Files and Computer menu (ADR-121)
 app.include_router(chat_devices_router_module.router)  # /api/v1/devices — devices a chat may use (ADR-129)
+app.include_router(chat_devices_router_module.chat_router)  # /api/v1/chat-record/chats/{chat_id}/devices/{device_id}
 app.include_router(chat_devices_router_module.setup_router)  # /api/v1/device-setup/report — the one route without a login
 app.include_router(chat_projects_router_module.list_router)  # /api/v1/chat-projects — GitHub projects to start a chat on (ADR-124)
 app.include_router(chat_projects_router_module.router)  # …/project{,/fetch} — the project of one chat

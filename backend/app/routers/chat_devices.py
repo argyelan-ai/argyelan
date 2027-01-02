@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import uuid
 from collections import defaultdict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -105,6 +106,20 @@ class LockBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     locked: bool | None = None
+
+
+class AllowBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visit: str
+    span: str
+    tz: str | None = None
+
+
+class DeclineBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    visit: str
 
 
 @router.get("")
@@ -203,6 +218,75 @@ async def list_visits(
 ):
     async with _said():
         return await devices.list_visits(session, device_id, before)
+
+
+chat_router = APIRouter(
+    prefix="/api/v1/chat-record/chats/{chat_id}/devices", tags=["devices"], route_class=_CodedRoute
+)
+
+
+async def _visible_device_chat(session: AsyncSession, user, chat_id: uuid.UUID):
+    from app.services import chat_record
+
+    chat = await chat_record.get_chat(session, user, chat_id)
+    if chat is None:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return chat
+
+
+@chat_router.put("/{device_id}")
+async def allow_device(
+    chat_id: uuid.UUID,
+    device_id: str,
+    body: AllowBody,
+    current_user=_ADMIN,
+    session: AsyncSession = Depends(get_session),
+):
+    from app.services import device_visits
+
+    chat = await _visible_device_chat(session, current_user, chat_id)
+    async with _said():
+        out = await device_visits.allow(
+            chat.id, device_id, body.visit, body.span, body.tz,
+            user_id=getattr(current_user, "id", None),
+        )
+    return {"visit": out.get("visit") if isinstance(out, dict) else None}
+
+
+@chat_router.delete("/{device_id}")
+async def end_device(
+    chat_id: uuid.UUID,
+    device_id: str,
+    current_user=_ADMIN,
+    session: AsyncSession = Depends(get_session),
+):
+    from app.services import device_visits
+
+    chat = await _visible_device_chat(session, current_user, chat_id)
+    async with _said():
+        await device_visits.end(
+            chat.id, device_id, user_id=getattr(current_user, "id", None),
+        )
+    return {"visit": None}
+
+
+@chat_router.post("/{device_id}/decline")
+async def decline_device(
+    chat_id: uuid.UUID,
+    device_id: str,
+    body: DeclineBody,
+    current_user=_ADMIN,
+    session: AsyncSession = Depends(get_session),
+):
+    from app.services import device_visits
+
+    chat = await _visible_device_chat(session, current_user, chat_id)
+    async with _said():
+        out = await device_visits.decline(
+            chat.id, device_id, body.visit,
+            user_id=getattr(current_user, "id", None),
+        )
+    return {"visit": out.get("visit") if isinstance(out, dict) else None}
 
 
 # ── the one route without a login ───────────────────────────────────────────

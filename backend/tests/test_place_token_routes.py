@@ -56,15 +56,7 @@ def _bearer(raw: str) -> dict:
 
 def test_only_the_listed_routes_accept_a_place_token():
     app = _app()
-    registered = sr.place_reachable(app)
-    walked = {(r.method, r.path) for r in sr.walk(app)}
-    assert registered <= set(sr.PLACE_TOKEN_ROUTES)
-    # The four device routes land with their handlers in their own part; every
-    # listed route that is present must accept a place token and nothing else
-    # may. The part that adds the routes restores
-    # ``place_reachable(app) == set(PLACE_TOKEN_ROUTES)``.
-    assert set(sr.PLACE_TOKEN_ROUTES) - walked <= DEVICES
-    assert (set(sr.PLACE_TOKEN_ROUTES) & walked) == registered
+    assert sr.place_reachable(app) == set(sr.PLACE_TOKEN_ROUTES)
 
 
 INSTALL = {("POST", "/api/v1/chat-record/agent/me/place/install"),

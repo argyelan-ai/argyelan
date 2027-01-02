@@ -2754,6 +2754,42 @@
         ]
       }
     },
+    "/api/v1/chat-record/agent/me/place/devices": {
+      "get": {
+        "operationId": "place_devices_api_v1_chat_record_agent_me_place_devices_get",
+        "summary": "Place Devices",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
+    "/api/v1/chat-record/agent/me/place/devices/run": {
+      "post": {
+        "operationId": "place_device_run_api_v1_chat_record_agent_me_place_devices_run_post",
+        "summary": "Place Device Run",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
+    "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}": {
+      "get": {
+        "operationId": "place_device_run_status_api_v1_chat_record_agent_me_place_devices_runs__run_id__get",
+        "summary": "Place Device Run Status",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
+    "/api/v1/chat-record/agent/me/place/devices/runs/{run_id}/stop": {
+      "post": {
+        "operationId": "place_device_run_stop_api_v1_chat_record_agent_me_place_devices_runs__run_id__stop_post",
+        "summary": "Place Device Run Stop",
+        "tags": [
+          "chat-record"
+        ]
+      }
+    },
     "/api/v1/chat-record/agent/me/place/install": {
       "get": {
         "operationId": "place_install_status_api_v1_chat_record_agent_me_place_install_get",
@@ -2907,6 +2943,31 @@
         "summary": "Mint Result View Url",
         "tags": [
           "chat-record"
+        ]
+      }
+    },
+    "/api/v1/chat-record/chats/{chat_id}/devices/{device_id}": {
+      "delete": {
+        "operationId": "end_device_api_v1_chat_record_chats__chat_id__devices__device_id__delete",
+        "summary": "End Device",
+        "tags": [
+          "devices"
+        ]
+      },
+      "put": {
+        "operationId": "allow_device_api_v1_chat_record_chats__chat_id__devices__device_id__put",
+        "summary": "Allow Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/chat-record/chats/{chat_id}/devices/{device_id}/decline": {
+      "post": {
+        "operationId": "decline_device_api_v1_chat_record_chats__chat_id__devices__device_id__decline_post",
+        "summary": "Decline Device",
+        "tags": [
+          "devices"
         ]
       }
     },

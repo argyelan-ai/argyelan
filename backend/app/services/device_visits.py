@@ -982,6 +982,77 @@ async def _seen_again(rid: uuid.UUID, view: dict[str, Any]) -> dict[str, Any]:
     return view
 
 
+def _iso_utc(at: datetime | None) -> str | None:
+    if at is None:
+        return None
+    return ensure_aware(at).astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+async def _run_device(session: AsyncSession, run: DeviceRun, visit: DeviceVisit) -> str:
+    host = await session.get(Host, run.host_id) if run.host_id is not None else None
+    if host is not None and host.slug:
+        return host.slug
+    return visit.host_name if isinstance(visit.host_name, str) else ""
+
+
+async def devices_for_chat(chat: object) -> list[dict[str, Any]]:
+    """Ready devices with this chat's open window (or open ask), by slug."""
+    chat_id = _chat_id(chat)
+    if not settings.chat_devices:
+        raise Refused("devices_off")
+    now = utcnow()
+    async with database.async_session_maker() as session:
+        hosts = list((await session.exec(
+            select(Host, DeviceAccess)
+            .join(DeviceAccess, DeviceAccess.host_id == Host.id)
+            .where(Host.devices_hidden == False, DeviceAccess.state == "ready")  # noqa: E712
+            .order_by(Host.ui_order, Host.slug)
+        )).all())
+        out: list[dict[str, Any]] = []
+        for host, _access in hosts:
+            visits = list((await session.exec(
+                select(DeviceVisit).where(
+                    DeviceVisit.host_id == host.id, DeviceVisit.chat_id == chat_id,
+                    DeviceVisit.state.in_(("open", "asked")),
+                ).order_by(DeviceVisit.created_at.desc())
+            )).all())
+            window = next((v for v in visits if v.state == "open"
+                           and v.until is not None and ensure_aware(v.until) > now), None)
+            ask = next((v for v in visits if v.state == "asked"
+                        and v.ask_until is not None and ensure_aware(v.ask_until) > now), None)
+            chosen = window or ask
+            out.append({
+                "name": host.slug,
+                "state": chosen.state if chosen is not None else None,
+                "until": _iso_utc(window.until) if window is not None else None,
+            })
+        return out
+
+
+async def run_for_chat(chat: object, run_id: object) -> dict[str, Any]:
+    """One run of this chat; another chat's run is ``run_unknown``."""
+    chat_id = _chat_id(chat)
+    rid = _parse_uuid(run_id)
+    if not settings.chat_devices:
+        raise Refused("devices_off")
+    async with database.async_session_maker() as session:
+        run = await session.get(DeviceRun, rid, populate_existing=True)
+        if run is None:
+            raise Refused("run_unknown", 404)
+        visit = await session.get(DeviceVisit, run.visit_id, populate_existing=True)
+        if visit is None or visit.chat_id != chat_id:
+            raise Refused("run_unknown", 404)
+        device = await _run_device(session, run, visit)
+        return _run_view(run, device)
+
+
+async def stop_run(chat: object, run_id: object) -> dict[str, Any]:
+    """Ask one run of this chat to end; answer its view after at most 5 s."""
+    await run_for_chat(chat, run_id)  # not this chat's: ``run_unknown``, and nothing is touched
+    await stop_runs(chat, run_id)
+    return await run_for_chat(chat, run_id)
+
+
 async def _is_declined(session: AsyncSession, visits: list[DeviceVisit], chat_id: uuid.UUID,
                        now: datetime) -> bool:
     """After a no or a person-ended window, until a person wrote or opened one."""

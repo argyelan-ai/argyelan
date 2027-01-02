@@ -9,17 +9,20 @@ from __future__ import annotations
 import pathlib
 
 import argparse
+import base64
 import json
 import os
 import re
+import signal
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .client import Client
 from .config import Config
-from .errors import CLIError, ServerError, UsageError
+from .errors import CLIError, ServerError, TimeoutError_, UsageError
 
 
 @dataclass(frozen=True)
@@ -4134,6 +4137,397 @@ def _cmd_install(args, client: Client, cfg: Config,
     raise CLIError(f"failed ({status.get('reason') or state}){took}; apt's last lines are above")
 
 
+# ── devices a chat may use (ADR-129 §8, `mc device`) ─────────────────────
+
+_DEVICE_BASE = "/api/v1/chat-record/agent/me/place/devices"
+_DEVICE_WHY_MAX = 200
+_DEVICE_SCRIPT_MAX = 5600
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+_DEVICE_TOTAL_S = _env_float("MC_DEVICE_TOTAL_S", 660.0)
+_DEVICE_POLL_S = _env_float("MC_DEVICE_POLL_S", 2.0)
+_DEVICE_SAY = {
+    "asked": "The person has been asked to allow this device and has not answered yet. "
+             "Say one sentence about it and end your turn.",
+    "window_over": "The window of this chat on the device is over, and the person is now asked "
+                   "for a new one. Say one sentence about it and end your turn.",
+    "declined": "The person said no to this device or ended the window. "
+                "Say one sentence about it and end your turn.",
+    "locked": "The device is locked; only the person can change that (Settings › Devices). "
+              "Tell the person to unlock it.",
+    "busy": "Another command is running on this device; try again in a minute, at most a few times.",
+    "not_ready": "The device is not set up yet; only the person can finish its setup "
+                 "(Settings › Devices). Tell the person to set it up.",
+    "no_key": "Argyelan's key for this device is missing or unreadable; only the person can set "
+              "the device up again (Settings › Devices). Tell the person to set it up again.",
+}
+_DEVICE_UNREACHABLE = {
+    "off": "off or not in the network",
+    "closed": "answers but without SSH",
+    "refused": "does not accept the key",
+    "changed": "another host key than the known one",
+}
+_DEVICE_OTHER = {
+    "devices_off": "The devices switch is off; the chat cannot run a command on a device now.",
+    "device_unknown": "There is no device with that name; check `mc device list`.",
+    "run_unknown": "There is no such run in this chat.",
+    "id_conflict": "This run id belongs to another run; nothing was started.",
+    "has_redaction": "The script contains <redacted>; it was not run because writing it back "
+                     "would destroy a secret.",
+    "too_long": "The reason or the script is too long; the limits are 200 and 5600 bytes of UTF-8.",
+    "bad_request": "The device request was not well formed.",
+}
+_DEVICE_UNKNOWN_END = (
+    "Nobody saw how it ended, the script may have run wholly or in part; "
+    "look at its result on the device before running it again."
+)
+_DEVICE_END_SAY = {
+    "not_ended": _DEVICE_UNKNOWN_END,
+    "connection_lost": _DEVICE_UNKNOWN_END,
+    "restarted": _DEVICE_UNKNOWN_END,
+    "stopped": "The command was stopped before it ended.",
+    "time_limit": "The command was stopped at the time limit (600 seconds).",
+    "window_over": "The command was stopped because the window was over.",
+    "locked": "The command was stopped because the device was locked.",
+    "no_job": "Nothing ran: the device could not make a process group for the script (no_job).",
+    "not_sent": "Nothing ran: the script was not sent to the device (not_sent).",
+}
+
+
+def _device_lost(run_id: str, why: str = "The connection is lost") -> str:
+    return (f"{why}. The script may have run, or may still run: look at the device first, do not start it again. "
+            f"`mc device stop {run_id}` ends it and says what became of it.")
+
+
+class DeviceRefused(CLIError):
+    def __init__(self, message: str, exit_code: int = 1) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def _device_error(err: Exception) -> tuple[str | None, dict[str, Any]]:
+    text = str(err)
+    start = text.find("{")
+    if start != -1:
+        try:
+            doc = json.loads(text[start:])
+        except ValueError:
+            doc = None
+        if isinstance(doc, dict):
+            detail = doc.get("detail")
+            if isinstance(detail, dict) and isinstance(detail.get("reason"), str):
+                return detail["reason"], detail
+    match = re.search(r'"reason"\s*:\s*"([a-z_]+)"', text)
+    return (match.group(1), {}) if match else (None, {})
+
+
+def _device_http_answer(err: Exception) -> str:
+    text = str(err)
+    match = re.search(r"HTTP\s+(\d{3})\b", text)
+    status = match.group(1) if match else "?"
+    body = text.split(": ", 1)[1] if ": " in text else text
+    body = " ".join(body.split())[:160]
+    return f"Argyelan answered HTTP {status}: {body}"
+
+
+def _device_sentence(reason: str, detail: dict[str, Any]) -> str:
+    if reason == "unreachable":
+        why = detail.get("why") if isinstance(detail, dict) else None
+        words = _DEVICE_UNREACHABLE.get(why, "the reason is not known")
+        return (f"The device is unreachable: {words}. "
+                "Tell the person and do not try again in a loop.")
+    return _DEVICE_SAY[reason]
+
+
+def _device_refused(err: Exception) -> None:
+    reason, detail = _device_error(err)
+    if reason is not None:
+        if reason == "unreachable" or reason in _DEVICE_SAY:
+            raise DeviceRefused(_device_sentence(reason, detail), 75) from None
+        if reason in _DEVICE_OTHER:
+            raise DeviceRefused(_DEVICE_OTHER[reason], 1) from None
+        raise DeviceRefused(_device_http_answer(err), 1) from None
+    if re.search(r"HTTP\s+\d{3}\b", str(err)):
+        raise DeviceRefused(_device_http_answer(err), 1) from None
+    raise DeviceRefused("The connection to Argyelan is lost.", 1) from None
+
+
+def _device_request(client: Client, method: str, path: str, body: dict | None = None) -> Any:
+    try:
+        if body is None:
+            return client.request(method, path, same_twice=True)
+        return client.request(method, path, body=body, same_twice=True)
+    except KeyboardInterrupt:
+        raise
+    except CLIError as err:
+        reason, _detail = _device_error(err)
+        if reason is not None:
+            _device_refused(err)
+        raise
+    except Exception as err:  # noqa: BLE001 — never a traceback on a device call
+        raise ServerError(f"Network error {method} {path}: {type(err).__name__}") from None
+
+
+def _device_plain_request(client: Client, method: str, path: str, body: dict | None = None) -> Any:
+    try:
+        return _device_request(client, method, path, body)
+    except DeviceRefused:
+        raise
+    except CLIError as err:
+        _device_refused(err)
+
+
+def _device_b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _device_script(args) -> str:
+    script = getattr(args, "script", None)
+    if script is not None:
+        return script
+    stdin = sys.stdin
+    if stdin is None:
+        raise UsageError("Could not read the script from stdin: stdin is closed.")
+    if getattr(stdin, "isatty", lambda: False)():
+        raise UsageError("No script on a terminal: pass `-- '<one line>'` or pipe it in.")
+    buffer = getattr(stdin, "buffer", None)
+    if buffer is not None:
+        try:
+            raw = buffer.read()
+        except (OSError, ValueError) as exc:
+            raise UsageError(f"Could not read the script from stdin: {exc}") from None
+        try:
+            text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        except UnicodeDecodeError:
+            raise UsageError("The script is not valid UTF-8.") from None
+    else:
+        try:
+            text = stdin.read()
+        except (OSError, ValueError) as exc:
+            raise UsageError(f"Could not read the script from stdin: {exc}") from None
+        if not isinstance(text, str):
+            raise UsageError("The script is not text.")
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text
+
+
+def _device_exit(code: Any) -> int:
+    try:
+        value = int(code)
+    except (TypeError, ValueError):
+        return 1
+    if 0 <= value <= 255:
+        return value
+    return 1
+
+
+def _device_end_sentence(run: dict[str, Any]) -> str | None:
+    state = run.get("state")
+    if state in ("ok", "running"):
+        return None
+    if state == "failed" and run.get("exitCode") is not None:
+        return None
+    reason = run.get("reason")
+    if isinstance(reason, str) and reason:
+        return _DEVICE_END_SAY.get(reason, reason)
+    if state == "unknown":
+        return _DEVICE_UNKNOWN_END
+    return None
+
+
+def _device_print_run(run: dict[str, Any]) -> None:
+    output = run.get("output")
+    if isinstance(output, str) and output:
+        sys.stdout.write(output)
+        if not output.endswith("\n"):
+            sys.stdout.write("\n")
+    notes = []
+    if run.get("cut"):
+        notes.append("output was cut")
+    masked = run.get("masked") or 0
+    if isinstance(masked, int) and masked > 0:
+        notes.append("1 secret was masked" if masked == 1 else f"{masked} secrets were masked")
+    if notes:
+        print("Note: " + "; ".join(notes) + ".")
+    sentence = _device_end_sentence(run)
+    if sentence:
+        print(sentence)
+
+
+def _device_run_exit(run: dict[str, Any]) -> int:
+    state = run.get("state")
+    if state == "ok":
+        code = run.get("exitCode")
+        return 0 if code is None else _device_exit(code)
+    if state == "failed":
+        code = run.get("exitCode")
+        return _device_exit(code) if code is not None else 1
+    return 1
+
+
+def _cmd_device_list(args, client: Client, cfg: Config) -> int:
+    devices = _device_plain_request(client, "GET", _DEVICE_BASE)
+    if isinstance(devices, dict):
+        devices = devices.get("devices") or []
+    if not isinstance(devices, list) or not devices:
+        print("No device is ready.")
+        return 0
+    for item in devices:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or item.get("slug") or "?"
+        line = str(name)
+        state = item.get("state")
+        if state:
+            line += f" ({state})"
+        until = item.get("until")
+        if until:
+            line += f" until {until}"
+        print(line)
+    return 0
+
+
+def _device_sigterm(seen: dict[str, bool]):
+    def handler(_signum, _frame):
+        seen["term"] = True
+        raise KeyboardInterrupt
+    try:
+        return signal.signal(signal.SIGTERM, handler)
+    except (ValueError, AttributeError):
+        return None
+
+
+def _device_bytes(text: str, name: str, limit: int) -> None:
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise UsageError(f"{name} is not valid UTF-8.") from None
+    if size > limit:
+        raise UsageError(f"{name} must be at most {limit} bytes of UTF-8.")
+
+
+def _device_follow(client: Client, body: dict[str, Any], sleep) -> dict[str, Any]:
+    """Starts the run and asks until it is over. Once it may have begun, no answer may sound as if nothing ran."""
+    run_id, started = body["id"], time.monotonic()
+    try:
+        run = _device_request(client, "POST", _DEVICE_BASE + "/run", body)
+    except (ServerError, TimeoutError_):
+        # Also a 502 of what stands before Argyelan: the request may have come through.
+        raise DeviceRefused(_device_lost(run_id), 1) from None
+    except DeviceRefused:
+        raise  # a refusal with its reason: no run was made
+    except CLIError as err:
+        _device_refused(err)
+    while isinstance(run, dict) and run.get("state") == "running":
+        sleep(_DEVICE_POLL_S)
+        try:
+            run = _device_request(client, "GET", f"{_DEVICE_BASE}/runs/{run_id}")
+        except CLIError as err:
+            # Away for a while, or the door counts too many requests: ask on.
+            later = isinstance(err, (ServerError, TimeoutError_)) or "HTTP 429" in str(err)
+            if not later:
+                why = str(err) if isinstance(err, DeviceRefused) else _device_http_answer(err)
+                raise DeviceRefused(_device_lost(run_id, why.rstrip(".")), 1) from None
+            if time.monotonic() - started >= _DEVICE_TOTAL_S:
+                raise DeviceRefused(_device_lost(run_id), 1) from None
+    if not isinstance(run, dict) or not isinstance(run.get("state"), str):
+        raise DeviceRefused(_device_lost(run_id, "Argyelan answered with something else than a run"), 1)
+    return run
+
+
+def _cmd_device_run(args, client: Client, cfg: Config, sleep=None) -> int:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", args.device):
+        raise DeviceRefused(_DEVICE_OTHER["device_unknown"], 1)
+    why = getattr(args, "why", None) or ""
+    _device_bytes(why, "--why", _DEVICE_WHY_MAX)
+    script = _device_script(args)
+    if not script:
+        raise UsageError("No script: pass `-- '<one line>'` or pipe it in.")
+    _device_bytes(script, "The script", _DEVICE_SCRIPT_MAX)
+    run_id = str(uuid.uuid4())
+    body = {"id": run_id, "device": args.device, "why": _device_b64(why), "script": _device_b64(script)}
+    seen: dict[str, bool] = {}
+    old = _device_sigterm(seen)
+    try:
+        run = _device_follow(client, body, sleep or time.sleep)
+    except KeyboardInterrupt:
+        try:
+            _device_plain_request(client, "POST", f"{_DEVICE_BASE}/runs/{run_id}/stop")
+        except CLIError:
+            print(_device_lost(run_id, "The stop did not reach Argyelan"))
+        if seen.get("term"):
+            return 143
+        raise
+    finally:
+        if old is not None:
+            try:
+                signal.signal(signal.SIGTERM, old)
+            except (ValueError, AttributeError):
+                pass
+    _device_print_run(run)
+    return _device_run_exit(run)
+
+
+def _cmd_device_stop(args, client: Client, cfg: Config) -> int:
+    try:
+        uuid.UUID(args.run)
+    except (ValueError, AttributeError, TypeError):
+        raise UsageError("The run id must be a UUID.") from None
+    run = _device_plain_request(client, "POST", f"{_DEVICE_BASE}/runs/{args.run}/stop")
+    if isinstance(run, dict):
+        _device_print_run(run)
+        if _device_end_sentence(run) is None:
+            print(f"The run is {run.get('state')}, exit code {run.get('exitCode')}.")
+    return 0
+
+
+def _cmd_device(args, client: Client, cfg: Config, sleep=None) -> int:
+    action = getattr(args, "action", None)
+    if action == "list":
+        return _cmd_device_list(args, client, cfg)
+    if action == "run":
+        return _cmd_device_run(args, client, cfg, sleep=sleep)
+    if action == "stop":
+        return _cmd_device_stop(args, client, cfg)
+    raise UsageError("Use `mc device list`, `mc device run <device> --why …` or `mc device stop <run>`.")
+
+
+class _DeviceParser(argparse.ArgumentParser):
+    def parse_known_args(self, args=None, namespace=None):
+        raw = list(sys.argv[1:] if args is None else args)
+        if "--" in raw:
+            at = raw.index("--")
+            head, tail = raw[:at], raw[at + 1:]
+            if len(tail) != 1:
+                # The shell has taken the quotes away already: joined again it could be another path.
+                self.error("-- needs exactly one argument behind it, the script in single quotes; "
+                           "for more use <<'EOF'")
+            parsed, rest = super().parse_known_args(head, namespace)
+            if rest:
+                self.error("unrecognized arguments: " + " ".join(rest))
+            parsed.script = tail[0]
+            return parsed, []
+        return super().parse_known_args(raw, namespace)
+
+
+def _add_device_args(p: argparse.ArgumentParser) -> None:
+    sub = p.add_subparsers(dest="action", required=True, parser_class=_DeviceParser)
+    sub.add_parser("list", help="List the ready devices of this chat")
+    p_run = sub.add_parser("run", help="Run one script on a device the person allowed")
+    p_run.add_argument("device", metavar="DEVICE", help="The device slug")
+    p_run.add_argument("--why", required=True, metavar="TEXT", help="Why, at most 200 bytes of UTF-8")
+    p_stop = sub.add_parser("stop", help="Stop a running command")
+    p_stop.add_argument("run", metavar="RUN", help="The run id")
+
+
 # ── Registry ──────────────────────────────────────────────────────────────
 
 _STATUS_ENDPOINT = ("PATCH /boards/{board_id}/tasks/{task_id}",)
@@ -4658,6 +5052,19 @@ REGISTRY: dict[str, CommandSpec] = {
         scope="",
         handler=_cmd_install,
         add_args=_add_install_args,
+    ),
+    "device": CommandSpec(
+        name="device",
+        help="Work on a device the person allowed — mc device list | run <device> --why … | stop <run>",
+        endpoints=(
+            "GET " + _DEVICE_BASE,
+            "POST " + _DEVICE_BASE + "/run",
+            "GET " + _DEVICE_BASE + "/runs/{run_id}",
+            "POST " + _DEVICE_BASE + "/runs/{run_id}/stop",
+        ),
+        scope="",
+        handler=_cmd_device,
+        add_args=_add_device_args,
     ),
     "docs": CommandSpec(
         name="docs",
