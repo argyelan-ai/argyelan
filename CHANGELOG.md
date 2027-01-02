@@ -133,6 +133,11 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   the name shown in the app.
 - Fix: when a chat message could not be sent, its text is put back into the
   field, in front of anything typed since. Before, it was lost outside a new chat.
+- Fix: logs now hide standalone provider keys, bare JWTs, private key blocks and
+  URL passwords with the same shared list of forms as transcript masking, on
+  every path (message, arguments, tracebacks, `uvicorn.access`) including a key
+  split across template and argument. Existing masked bytes and markers stay
+  unchanged; 64-hex ids and digests stay readable in logs.
 - Fix: `backup.sh restore` no longer leaves half a database when loading fails.
   The dump goes into a new database beside the live one, and the names are
   swapped in one transaction once it is complete. The old database goes only

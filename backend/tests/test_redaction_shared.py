@@ -1,0 +1,207 @@
+"""Shared secret forms: both maskers must know the same shapes.
+
+Every made-up secret is assembled from pieces so no scanner mistakes this
+file for a committed key. The list runs through BOTH ``redact_secrets``
+(logs) and ``mask_text`` (head transcripts).
+"""
+from __future__ import annotations
+
+import logging
+import sys
+
+import pytest
+
+from app.log_redaction import SecretRedactingFilter, redact_secrets
+from app.services.heads import redact as R
+
+
+def _secret_forms() -> list[str]:
+    sk = "sk-" + "ant-" + "A" * 40
+    return [
+        # prefixed keys (each shape at and near its bound)
+        "ghp_" + "a" * 20,
+        "gho_" + "a" * 20,
+        "github_pat_" + "a" * 20,
+        "sk-" + "a" * 20,
+        sk,
+        "hf_" + "a" * 30,
+        "xoxb-" + "a" * 10,
+        "rk_live_" + "a" * 16,
+        "pk_test_" + "a" * 16,
+        "AKIA" + "A1" * 8,
+        "ASIA" + "B2" * 8,
+        "AIza" + "a" * 35,
+        "glpat-" + "a" * 20,
+        "npm_" + "a" * 36,
+        "gsk_" + "a" * 20,
+        "xai-" + "a" * 20,
+        "whsec_" + "a" * 16,
+        "tskey-" + "client-" + "a" * 10,
+        "SG." + "a" * 16 + "." + "b" * 16,
+        "dop_v1_" + "a" * 32,
+        "AGE-SECRET-KEY-1" + "A" * 20,
+        "hooks.slack.com/services/" + "a" * 20,
+        # JWT on its own
+        "eyJ" + "a" * 20 + "." + "b" * 20 + "." + "c" * 20,
+        # private key block, across lines
+        "-----BEGIN " + "PRIVATE KEY-----\n" + "A" * 20 + "\n" + "-----END " + "PRIVATE KEY-----",
+        # password in an address
+        "postgresql://" + "dbuser" + ":" + "s3cr3t-passw0rd" + "@db.internal:5432/mc",
+        "http://" + "user" + ":" + "pw" + "@host/x",
+        # Telegram bot path
+        "/bot" + "123456789" + ":" + "ABC_123" + "/getUpdates",
+        # values behind a name
+        "token=" + "S" * 16,
+        "Bearer " + "abc123def456ghi",
+        "/mc/sessions/" + "a" * 32,
+        "/s/" + "b" * 32 + "/devtools",
+        "/deliverable-view/" + "tok" * 10 + "/index.html",
+        "dv1." + "a" * 16 + "." + "b" * 16,
+        "/chat-view/" + "x" * 20 + "/file.pdf",
+        "cv1." + "a" * 16 + "." + "b" * 16,
+        "https://engine/search?q=" + "private" + "&format=json",
+        "Cookie: " + "sid=abc; theme=dark",
+        "OPENAI_API_KEY=" + "value",
+        "AWS_SECRET_ACCESS_KEY=" + "value",
+        "x-api-key: " + "abc123",
+        "Authorization: Basic " + "dXNlcjpwYXNz",
+        "--api-key " + "abc",
+        '{"api_key":"' + "value" + '"}',
+        "password=" + "abc",
+    ]
+
+
+_SHARED_SECRETS = _secret_forms()
+
+
+@pytest.mark.parametrize("secret", _SHARED_SECRETS, ids=lambda s: s.split("\n")[0][:24])
+def test_both_maskers_hide_every_shared_form(secret):
+    for name, fn in (("log", redact_secrets), ("mask", R.mask_text)):
+        out = fn("before " + secret + " after")
+        assert secret not in out, f"{name} leaked: {out!r}"
+        assert "<REDACTED>" in out or "<redacted>" in out, f"{name} produced no marker: {out!r}"
+
+
+_REAL_LOG_LINES = [
+    'INFO 172.18.0.26:55584 - "GET /api/v1/tasks/bca6d5bd-4d1e-4575-90ea-75b7422702cb HTTP/1.1" 200 OK',
+    'HTTP Request: GET https://example.org/v1/models "HTTP/1.1 200 OK"',
+    "dispatched commit 3f9a0c1d2e4b5a6f7c8d9e0f1a2b3c4d5e6f7a8b for task-1234",
+    "digest sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    "path /srv/app/data/cache/7f3e9b2a1c4d5e6f7890/object.bin",
+    'HTTP Request: PUT http://localhost:3000/@vite/client "HTTP/1.1 200 OK"',
+    "payload c2hhMjU2LWRpZ2VzdC1vZi1zb21ldGhpbmctZWxzZQ==",
+]
+
+
+@pytest.mark.parametrize("line", _REAL_LOG_LINES)
+def test_real_log_lines_come_out_unchanged(line):
+    assert redact_secrets(line) == line
+    assert R.mask_text(line) == line
+
+
+def _filter_record(msg, *args, name="x", exc_info=None):
+    record = logging.LogRecord(
+        name=name, level=logging.INFO, pathname=__file__, lineno=1,
+        msg=msg, args=args or None, exc_info=exc_info,
+    )
+    assert SecretRedactingFilter().filter(record) is True
+    return record
+
+
+def test_standalone_key_in_message_and_argument_is_masked():
+    key = "sk-" + "ant-" + "A" * 40
+    assert key not in _filter_record("saw " + key).getMessage()
+    assert key not in _filter_record("saw %s", key).getMessage()
+
+
+def test_key_cut_in_two_by_an_argument_is_masked():
+    tail = "A" * 40
+    record = _filter_record("key is sk-" + "ant-%s", tail)
+    line = record.getMessage()
+    assert "sk-" + "ant-" + tail not in line
+    assert "<REDACTED>" in line
+
+
+def test_uvicorn_access_five_fields_keep_shape_and_mask_key():
+    key = "sk-" + "ant-" + "A" * 40
+    record = _filter_record(
+        '%s - "%s %s HTTP/%s" %d',
+        "1.2.3.4:5678", "GET", "/x/" + key, "1.1", 200,
+        name="uvicorn.access",
+    )
+    assert isinstance(record.args, tuple) and len(record.args) == 5
+    line = record.getMessage()
+    assert key not in line
+    assert "/x/" in line and "200" in line
+
+
+def test_uvicorn_access_split_across_arguments_keeps_five_fields():
+    tail = "A" * 40
+    record = _filter_record(
+        '%s - "%s %s HTTP/%s" %d',
+        "1.2.3.4:5678", "sk-" + "ant-", tail, "1.1", 200,
+        name="uvicorn.access",
+    )
+    assert isinstance(record.args, tuple) and len(record.args) == 5
+
+
+def test_standalone_key_in_traceback_is_masked():
+    key = "sk-" + "ant-" + "A" * 40
+    try:
+        raise RuntimeError("failed with " + key)
+    except RuntimeError:
+        record = _filter_record("failed", exc_info=sys.exc_info())
+    out = logging.Formatter("%(message)s").format(record)
+    assert key not in out
+    assert "<REDACTED>" in out
+
+
+def test_multiline_private_key_block_in_traceback_is_masked():
+    block = (
+        "-----BEGIN " + "PRIVATE KEY-----\n"
+        + "MIIEvQIBADANBgkq\n" + "MIIEvQIBADAN\n"
+        + "-----END " + "PRIVATE KEY-----"
+    )
+    try:
+        raise RuntimeError("key:\n" + block + "\nafter")
+    except RuntimeError:
+        record = _filter_record("failed", exc_info=sys.exc_info())
+    out = logging.Formatter("%(message)s").format(record)
+    assert "MIIEvQIBADAN" not in out
+    assert "<REDACTED>" in out
+    assert "after" in out
+
+
+def test_url_password_in_argument_traceback_and_uvicorn_access():
+    password = "Zx9-secret-pass"
+    url = "postgresql://" + "dbuser" + ":" + password + "@db.internal:5432/mc"
+    assert password not in _filter_record("connect %s", url).getMessage()
+    try:
+        raise RuntimeError("connect " + url)
+    except RuntimeError:
+        record = _filter_record("failed", exc_info=sys.exc_info())
+    assert password not in logging.Formatter("%(message)s").format(record)
+    access = _filter_record(
+        '%s - "%s %s HTTP/%s" %d',
+        "1.2.3.4:5678", "GET", "/db/" + url, "1.1", 200,
+        name="uvicorn.access",
+    )
+    assert password not in access.getMessage()
+
+
+def test_jwt_and_private_key_block_in_argument_and_uvicorn_access():
+    jwt = "eyJ" + "a" * 20 + "." + "b" * 20 + "." + "c" * 20
+    block = (
+        "-----BEGIN " + "PRIVATE KEY-----\n"
+        + "MIIEvQIBADANBgkq\n"
+        + "-----END " + "PRIVATE KEY-----"
+    )
+    assert jwt not in _filter_record("got %s", jwt).getMessage()
+    assert "MIIEvQIBADAN" not in _filter_record("got %s", block).getMessage()
+    access = _filter_record(
+        '%s - "%s %s HTTP/%s" %d',
+        "1.2.3.4:5678", "GET", "/x/" + jwt, "1.1", 200,
+        name="uvicorn.access",
+    )
+    assert jwt not in access.getMessage()
+    assert isinstance(access.args, tuple) and len(access.args) == 5
