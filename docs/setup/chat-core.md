@@ -205,7 +205,7 @@ drops it. Run an older image only after that downgrade: on the newer database it
 set aside of it.
 
 **Revisions and going back:** an older image knows nothing of `chat_revisions` and treats a revision's set-aside group as a
-normal move, cleaning it after 30 days. The downgrade from `0256`/`0257` therefore refuses only while entries really lie aside
+normal move, cleaning it after 30 days. The downgrade from `0256` therefore refuses only while entries really lie aside
 under a revision; revision rows or empty groups alone do not stop it. `alembic -x drop_revisions=yes downgrade …` goes anyway,
 drops those set-aside entries, their revision groups and the revision tables, and prints how many entries are lost from sight.
 Without that switch the real ways back are restoring the backup from before the update or bringing the database back while

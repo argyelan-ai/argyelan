@@ -110,7 +110,7 @@ marks of the session file. The command list offers `mc-revise`, as
 
 ### Server
 
-- Table `chat_revisions`: `revision_id` (unique), `chat_id`, `kind`,
+- Table `chat_revisions`: `revision_id` (unique), `chat_id`, `session_id`, `kind`,
   `anchor_key`, `anchor_ref`, `leaf_before`, `new_message_id`, `text`,
   `attachments`, `state` (`open | applied | refused | unclear`), `why`,
   `undone_by`, `created_at`, `applied_at`. Migration `0256_chat_revisions`
@@ -211,7 +211,7 @@ same revision id and anchor rather than adding a second path.
 ## References
 
 - Affected files: `docker/omp-bridge/mc-chat-ext.mjs`, `docker/omp-bridge/acp_chat.py`, `backend/app/services/chat_core/revisions.py`, `backend/app/services/chat_core/ingest.py`, `backend/app/services/chat_core/state.py`, `backend/app/services/chat_record.py`, `backend/app/models/chat_record.py`, `backend/app/routers/chat_record.py`
-- Migrations `0256_chat_revisions`, `0257_chat_revision_session`
+- Migration `0256_chat_revisions`
 - Related ADRs: ADR-093, ADR-117 (§5.5, §5.9), ADR-103
 - Measurement M0 on omp 18.14.2 (2027-01-02): 230 races, full synchronous
   check 0 wrong moves; without pending deliveries 35; without any check 138;
@@ -256,8 +256,7 @@ The second review closed the earlier findings and added these small changes:
   drops the set-aside entries, their groups and `chat_revisions`, and reports
   how many entries are lost from sight. The migration text, this ADR and the
   operator's updating/going-back page say so.
-- A revision belongs to its session (`chat_revisions.session_id`, migration
-  `0257_chat_revision_session`). When a session moves to another chat, only
+- A revision belongs to its session (`chat_revisions.session_id`). When a session moves to another chat, only
   that session's set-aside rows travel; a mixed group is split, the other
   session's rows staying in the old chat under a new revision move id. A
   revision with nothing aside still travels by its session binding.

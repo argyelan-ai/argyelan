@@ -2,8 +2,9 @@
 
 One movement of a person on their last own message — edit, again, remove or
 undo — with its anchor as ``source_key`` + ``native_ref`` (never a row id),
-the leaf it left, the state of the request and, for an edit/again, the new
-message. The entries from the anchor on are set aside in ``chat_set_aside``
+the leaf it left, the session whose journal wrote it (``session_id``), the
+state of the request and, for an edit/again, the new message. The entries
+from the anchor on are set aside in ``chat_set_aside``
 under a ``chat_moves`` row with the same id and direction ``revision``; that
 group is never cleaned up after 30 days, only with its chat.
 
@@ -41,6 +42,7 @@ def upgrade() -> None:
         "chat_revisions",
         sa.Column("revision_id", sa.Uuid(), primary_key=True),
         sa.Column("chat_id", sa.Uuid(), sa.ForeignKey("chats.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("session_id", sa.Uuid(), nullable=True),
         sa.Column("kind", sa.String(20), nullable=False),
         sa.Column("anchor_key", sa.String(300), nullable=True),
         sa.Column("anchor_ref", sa.String(200), nullable=True),
@@ -57,6 +59,7 @@ def upgrade() -> None:
         sa.CheckConstraint(_STATE_CHECK, name="ck_chat_revisions_state"),
     )
     op.create_index("ix_chat_revisions_chat_created", "chat_revisions", ["chat_id", "created_at"])
+    op.create_index("ix_chat_revisions_session", "chat_revisions", ["session_id"])
 
 
 def downgrade() -> None:

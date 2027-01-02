@@ -35,7 +35,7 @@ def test_up_down_and_model_matches(tmp_path):
     engine = sa.create_engine(f"sqlite:///{path}")
     insp = sa.inspect(engine)
     columns = {c["name"]: c for c in insp.get_columns("chat_revisions")}
-    model_columns = {c.name: c for c in ChatRevision.__table__.columns if c.name != "session_id"}
+    model_columns = {c.name: c for c in ChatRevision.__table__.columns}
     assert set(columns) == set(model_columns)
     for name, col in model_columns.items():
         got = columns[name]
@@ -46,7 +46,8 @@ def test_up_down_and_model_matches(tmp_path):
         assert "ck_chat_revisions_kind" in ddl and "ck_chat_revisions_state" in ddl
         assert "ix_chat_revisions_chat_created" in ddl or "ix_chat_revisions_chat_created" in {
             i["name"] for i in insp.get_indexes("chat_revisions")}
-    # session_id arrives in 0257.
+        assert "ix_chat_revisions_session" in {
+            i["name"] for i in insp.get_indexes("chat_revisions")}
     engine.dispose()
 
     _alembic(url, "downgrade", BEFORE)

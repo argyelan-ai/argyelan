@@ -353,10 +353,10 @@ async def test_list_header_and_search_say_the_same_title(chat):
         from app.services import chat_record_search
 
         best = await chat_record_search.search(s, _Admin(), "importer")
-    assert listed["title"] == viewed["title"] == want
-    assert [h["chatTitle"] for h in found] == [want]
-    assert [h["chatTitle"] for h in best] == [want]
-    assert (await read.state_of(s, row))["title"] == want
+        assert listed["title"] == viewed["title"] == want
+        assert [h["chatTitle"] for h in found] == [want]
+        assert [h["chatTitle"] for h in best] == [want]
+        assert (await read.state_of(s, row))["title"] == want
 
 
 async def test_the_list_keeps_a_name_given_by_hand_and_the_program_title(chat):
