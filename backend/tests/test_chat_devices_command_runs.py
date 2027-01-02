@@ -62,8 +62,8 @@ function Invoke-WebRequest { [CmdletBinding()]param($Uri, $Method, $ContentType,
   [pscustomobject]@{ StatusCode = 200 } }
 function Get-NetConnectionProfile { [CmdletBinding()]param()
   if ($env:T_PUBLIC) { [pscustomobject]@{ NetworkCategory = 'Public' } } else { [pscustomobject]@{ NetworkCategory = 'Private' } } }
-function reg { say "reg $args"; $global:LASTEXITCODE = 0 }
-function reg.exe { say "reg $args"; $global:LASTEXITCODE = 0 }
+function reg.exe { say "reg $args"; $global:LASTEXITCODE = [int]("$args" -like "$env:T_REG_FAILS *") }
+function cmd.exe { say "cmd $args"; $global:LASTEXITCODE = [int](-not ($env:T_AUTO_STAYS -and "$args" -like '*reg.exe query*')) }
 function Get-ScheduledTask { [CmdletBinding()]param()
   if ($env:T_TASK) { [pscustomobject]@{ TaskName = 'planted'; TaskPath = '\\'; Principal = [pscustomobject]@{ UserId = 'argyelan' } } } }
 function Unregister-ScheduledTask { [CmdletBinding()]param($TaskName, $TaskPath, [switch]$Confirm) say "untask $TaskName" }
@@ -179,7 +179,7 @@ def test_the_removal_takes_out_the_whole_key_folder(tmp_path):
     keys.write_text(f"restrict {PUB}\nssh-ed25519 AAAAother me@home\n")
     other = tmp_path / "home/.ssh/id_ed25519"
     other.write_text("a foreign key of the chat")
-    script = chat_devices._remove_command("argyelan", PUB)
+    script = chat_devices._remove_command("argyelan")
     assert "Get-LocalUser" not in script and "ProfileList" not in script
     assert "$env:USERPROFILE" in script
     done = _run_script(tmp_path, script, T_USER="Argyelan MC device access")
@@ -213,9 +213,25 @@ def test_public_network_is_said_and_rule_is_private_domain(tmp_path):
 def test_renewal_cleans_tasks_and_hive(tmp_path):
     told = _setup(tmp_path, T_USER="Argyelan MC device access", T_TASK="1")
     assert told["failed"] == "", told
-    assert any(x.startswith("reg load") for x in told["log"])
-    assert any(x.startswith("reg unload") for x in told["log"])
+    steps = [x for x in told["log"] if x.startswith(("reg ", "cmd "))]
+    key = f'"HKU\\ArgRenew-{SID}\\Software\\Microsoft\\Command Processor"'
+    assert [x.split()[:3][-1] if x.startswith("cmd") else x.split()[1] for x in steps] == [
+        "load", "C:\\Windows\\System32\\reg.exe", "C:\\Windows\\System32\\reg.exe", "unload"], steps
+    assert f"delete {key} /f" in steps[1] and f"query {key}" in steps[2]
     assert "untask planted" in told["log"]
+
+
+@pytest.mark.parametrize("env, says", [
+    ({"T_REG_FAILS": "load"}, "could not be loaded"),
+    ({"T_REG_FAILS": "unload"}, "restart this PC"),
+    ({"T_AUTO_STAYS": "1"}, "could not be removed"),
+])
+def test_a_renewal_that_could_not_clean_up_leaves_the_account_disabled(tmp_path, env, says):
+    told = _setup(tmp_path, T_USER="Argyelan MC device access", **env)
+    assert says in told["failed"] and told["enabled"] is False, told
+    assert not [x for x in told["log"] if x.startswith("report ")]
+    if "T_AUTO_STAYS" in env:
+        assert any(x.startswith("reg unload") for x in told["log"])
 
 
 def test_orphaned_group_entries_are_caught_per_group(tmp_path):

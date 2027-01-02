@@ -178,7 +178,7 @@ async def test_removal_script_takes_the_whole_key_folder_off(tmp_path):
     keys = ssh / "authorized_keys"
     keys.write_text(f"restrict {pub(KEY)}\nssh-ed25519 AAAAother\n", encoding="utf-8")
     (ssh / "id_rsa").write_text("foreign key\n", encoding="utf-8")
-    script = chat_devices._remove_command("argyelan", pub(KEY))
+    script = chat_devices._remove_command("argyelan")
     encoded = base64.b64encode(script.encode("utf-16-le")).decode()
     done = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
                           capture_output=True, timeout=60,

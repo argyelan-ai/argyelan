@@ -162,6 +162,17 @@ async def test_key_update_writes_state_over_stale_orm_row():
     assert row.host_key == new_key and row.state == "waiting"
 
 
+async def test_a_late_key_never_takes_a_removal_back():
+    host = await _host()
+    await _access(host, state="removing", host_key=pub(OTHER_KEY))
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        assert await chat_devices._write_key_update(s, host.id, pub(KEY), "waiting") is False
+        await s.commit()
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        row = await s.get(DeviceAccess, host.id)
+    assert row.state == "removing" and row.host_key == pub(OTHER_KEY)
+
+
 async def test_report_new_key_on_ready_goes_waiting(client):
     host = await _host()
     word = host.id.hex
@@ -237,7 +248,7 @@ async def test_report_stale_session_writes_state(monkeypatch):
 
 
 def test_remove_script_uses_userprofile_and_deletes_all_key_files():
-    text = chat_devices._remove_command("argyelan", pub(KEY))
+    text = chat_devices._remove_command("argyelan")
     assert "$env:USERPROFILE" in text
     assert "Get-LocalUser" not in text and "ProfileList" not in text and "Get-ItemProperty" not in text
     assert "authorized_keys" not in text or "Remove-Item" in text
@@ -296,7 +307,7 @@ async def test_removal_script_nonzero_exit_and_check_ok_stay_removing(monkeypatc
 
 
 def test_removal_whole_file_and_adr_note():
-    text = chat_devices._remove_command("argyelan", pub(KEY))
+    text = chat_devices._remove_command("argyelan")
     assert "Get-ChildItem" in text and "Remove-Item" in text
     adr = (Path(__file__).resolve().parents[2] / "docs/decisions/129-devices-a-chat-may-use.md").read_text(encoding="utf-8")
     assert "key of its own" in adr and "access is removed" in adr
@@ -321,7 +332,7 @@ def test_setup_block_refuses_wrong_windows_and_cleans_renewal():
     assert "SystemRoot" in text and r"'C:\Windows'" in text and "throw" in text
     assert "Command Processor" in text
     assert "Get-ScheduledTask" in text and "Unregister-ScheduledTask" in text
-    assert "NTUSER.DAT" in text and "reg load" in text and "reg unload" in text
+    assert "NTUSER.DAT" in text and "reg.exe load" in text and "reg.exe unload" in text
 
 
 # ── 5: guard pattern stays inside egress_proxy ──────────────────────────────
@@ -533,6 +544,7 @@ async def test_visit_command_and_run_output_are_masked(client):
     assert secret not in got.text
     assert "<redacted>" in doc["visits"][0]["command"]
     assert "<redacted>" in doc["visits"][0]["runs"][0]["output"]
+    assert doc["visits"][0]["runs"][0]["command"] == "echo token=<redacted>"
 
 
 # ── 9: report word/timeout and credentials delete error ─────────────────────

@@ -19,6 +19,7 @@ from app.config import settings
 from app.models.chat_device import DeviceAccess, DeviceVisit
 from app.models.credential import Credential
 from app.models.host import Host
+from app.services import device_exec
 from app.services.encryption import encrypt
 from app.utils import utcnow
 from tests.conftest import test_engine
@@ -131,7 +132,7 @@ async def test_word_twice_expired_and_every_no_looks_the_same(client, device):
 OTHER = asyncssh.generate_private_key("ssh-ed25519")
 
 
-async def test_bad_host_key_and_duplicate_consume_the_word(client, device):
+async def test_bad_host_key_and_duplicate_consume_the_word(client, device, monkeypatch):
     host, access = await _access(f"127.0.0.1:{device.port}")
     word = word_of(access)
     bad = await client.post("/api/v1/device-setup/report", json={"word": word, "hostKey": "ssh-rsa AAAA"})
@@ -144,6 +145,11 @@ async def test_bad_host_key_and_duplicate_consume_the_word(client, device):
     # same key as the first device? first has none (bad key consumed); use a device with its key
     other_host, other_access = await _access("192.0.2.101")
     key_other = asyncssh.generate_private_key("ssh-ed25519")
+
+    async def off(_target):
+        raise device_exec.Unreachable("off")
+
+    monkeypatch.setattr(device_exec, "check", off)
     ok = await client.post("/api/v1/device-setup/report",
                            json={"word": word_of(other_access), "hostKey": pub(key_other)})
     # the stand-in address is not reachable: word was still consumed, device stays waiting

@@ -472,7 +472,11 @@ async def test_removal_wait_is_per_device(client, monkeypatch):
             raise device_exec.Unreachable("off")
         return device_exec.Ended("done", 0, "", False, 0)
 
+    async def still_let_in(_target):
+        return None
+
     monkeypatch.setattr(device_exec, "run", fake_run)
+    monkeypatch.setattr(device_exec, "check", still_let_in)
     assert await chat_devices.removal_round() is True
     assert attempts == {"192.0.2.90": 1, "192.0.2.91": 1, "192.0.2.92": 0}
     c, _ = await seed("rem-c", "192.0.2.92")
@@ -503,5 +507,7 @@ async def test_visits_and_runs_have_contract_shape(client):
     v = doc["visits"][0]
     assert "openedBy" not in v
     r = v["runs"][0]
-    assert set(r) == {"id", "device", "state", "reason", "exitCode", "seconds", "output", "cut", "masked"}
+    assert set(r) == {"id", "device", "state", "reason", "exitCode", "seconds", "output", "cut", "masked",
+                      "command", "startedAt"}
+    assert r["startedAt"]
     assert r["device"] == host.slug and r["output"] == "hello" and r["cut"] is False

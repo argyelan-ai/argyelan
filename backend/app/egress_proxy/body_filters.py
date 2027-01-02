@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from app.egress_proxy import codes
+from app.egress_proxy.slug import SLUG_RE as DEVICE_SLUG_RE
 from app.egress_proxy.strict_json import StrictJsonError, dumps_canonical, loads_strict
 
 MAX_DEPTH = 64
@@ -756,7 +757,6 @@ def _mc_place_install(body: bytes, *, model: str = "") -> FilteredBody:
 # Base64 (canonical, padded) of UTF-8, at most 200 and 5600 bytes decoded.
 MAX_DEVICE_WHY_BYTES = 200
 MAX_DEVICE_SCRIPT_BYTES = 5600
-from app.egress_proxy.slug import SLUG_RE as DEVICE_SLUG_RE
 
 
 def _device_base64_text(v: Any, limit: int) -> str:

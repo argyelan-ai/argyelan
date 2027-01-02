@@ -313,7 +313,8 @@ def _run_view(r: DeviceRun, device: str) -> dict:
 
 def _visit_full(v: DeviceVisit, runs: Iterable[DeviceRun], device: str) -> dict:
     out = _visit_brief(v)
-    out["runs"] = [_run_view(r, device) for r in runs]
+    # The person's history also says what ran and when; a chat knows that of its own runs.
+    out["runs"] = [{**_run_view(r, device), "command": _mask(r.command), "startedAt": _iso(r.started_at)} for r in runs]
     return out
 
 
@@ -741,16 +742,25 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   $hive = Join-Path $folder 'NTUSER.DAT'
   if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys) -or (Reparse $hive)) { throw "The profile, .ssh, authorized_keys or NTUSER.DAT of '$name' is a reparse point; the account is disabled and nothing else was changed." }
   if ($u) {
-    $loaded = Test-Path -LiteralPath "Registry::HKEY_USERS\$sid"
+    # What cmd runs by itself at every start, set by the account. Through reg.exe, never the registry provider: that
+    # one keeps handles, and a hive that stays loaded gives the account an empty stand-in profile, without the key.
+    $hku = "HKU\\$sid"
+    $loaded = Test-Path -LiteralPath "Registry::HKEY_USERS\\$sid"
     if (-not $loaded) {
-      if (-not (Test-Path -LiteralPath $hive)) { throw "The profile hive of '$name' is missing; the account stays disabled." }
-      reg load "HKU\ArgRenew-$sid" $hive | Out-Null
-      if ($LASTEXITCODE -ne 0) { throw "Argyelan could not load the profile hive of '$name'; the account stays disabled." }
-      $root = "Registry::HKEY_USERS\ArgRenew-$sid"
-    } else {
-      $root = "Registry::HKEY_USERS\$sid"
+      if (-not (Test-Path -LiteralPath $hive)) { throw "The profile hive of '$name' is missing." }
+      $hku = "HKU\\ArgRenew-$sid"
+      reg.exe load $hku $hive | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "The profile hive of '$name' could not be loaded." }
     }
-    try { Remove-Item -LiteralPath "$root\Software\Microsoft\Command Processor" -Recurse -Force -ErrorAction SilentlyContinue } finally { if (-not $loaded) { reg unload "HKU\ArgRenew-$sid" | Out-Null } }
+    $auto = "$hku\\Software\\Microsoft\\Command Processor"
+    cmd.exe /c "C:\\Windows\\System32\\reg.exe delete `"$auto`" /f >nul 2>&1"
+    cmd.exe /c "C:\\Windows\\System32\\reg.exe query `"$auto`" >nul 2>&1"
+    $left = $LASTEXITCODE -eq 0
+    if (-not $loaded) {
+      reg.exe unload $hku | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "The profile hive of '$name' could not be closed; restart this PC and run the command again." }
+    }
+    if ($left) { throw "A command that '$name' starts by itself could not be removed." }
     Get-ScheduledTask | Where-Object { $_.Principal.UserId -and ((($_.Principal.UserId -split '[\\\\/]')[-1]) -in @($name, $sid)) } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }
   }
   [void](New-Item -ItemType Directory -Path $ssh -Force)
@@ -772,7 +782,7 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   } catch {
     $http = 0
     if ($_.Exception.Response -and $_.Exception.Response.StatusCode) { try { $http = [int]$_.Exception.Response.StatusCode } catch { $http = 0 } }
-    if (-not $http -and "$($_.Exception.Message)" -match 'HTTP (\d{3})') { $http = [int]$Matches[1] }
+    if (-not $http -and "$($_.Exception.Message)" -match 'HTTP (\\d{3})') { $http = [int]$Matches[1] }
     if ($http -ge 400 -and $http -lt 500) {
       Write-Host 'This setup command is too old; create a new one in Argyelan and run it.'
     } else {
@@ -843,15 +853,22 @@ async def setup_device(session: AsyncSession, ident: object) -> dict:
     return {"word": word, "command": command, "setup": access.state}
 
 
-async def _write_key_update(session: AsyncSession, host_id: uuid.UUID, host_key: str, state: str) -> None:
-    """Write the key, state, times and void word in one explicit UPDATE."""
+async def _locked(session: AsyncSession, host_id: uuid.UUID) -> DeviceAccess | None:
+    """The access as it is now, held until the commit: what follows is decided on the row, not on an older read."""
+    return await session.get(DeviceAccess, host_id, with_for_update=True, populate_existing=True)
+
+
+async def _write_key_update(session: AsyncSession, host_id: uuid.UUID, host_key: str, state: str) -> bool:
+    """Write the key, state, times and void word in one explicit UPDATE. False: the access is gone or being
+    removed, and nothing was written; a key that comes in late never takes a removal back."""
     now = utcnow()
-    await session.execute(
+    return (await session.execute(
         update(DeviceAccess)
-        .where(DeviceAccess.host_id == host_id)
+        .where(DeviceAccess.host_id == host_id, DeviceAccess.state != "removing")
         .values(host_key=host_key, host_key_at=now, state=state,
                 setup_hash=None, setup_until=None, updated_at=now)
-    )
+        .returning(DeviceAccess.host_id)
+    )).first() is not None
 
 
 def _expected_of(access: DeviceAccess, *, host_key: str | None = None,
@@ -921,18 +938,23 @@ async def _probe_and_store(session: AsyncSession, host_id: uuid.UUID, target: Ta
 
 async def set_host_key(session: AsyncSession, ident: object, line: object, route: str) -> dict:
     switched_on()
-    host, access = await get_device(session, ident)
-    if access.state == "removing":
-        raise Refused("not_ready")
+    host, _seen = await get_device(session, ident)
     canon = canonical_host_key(line)
     if canon is None:
-        raise Refused("bad_host_key")
+        raise Refused("bad_host_key" if _seen.state != "removing" else "not_ready")
+    access = await _locked(session, host.id)
+    if access is None:
+        raise Refused("device_unknown", 404)
+    if access.state == "removing":
+        raise Refused("not_ready")
     changed = access.host_key != canon
     new_state = "waiting" if changed else access.state
     expected = _expected_of(access, host_key=canon, state=new_state)
     target = _target(access.system, access.address, access.account, canon, access.credential_id)
     try:
-        await _write_key_update(session, host.id, canon, new_state)
+        if not await _write_key_update(session, host.id, canon, new_state):
+            await session.rollback()
+            raise Refused("not_ready")
         if changed:
             await end_use(session, host.id, "key_changed")
         await session.commit()
@@ -1162,7 +1184,7 @@ async def report_setup(session: AsyncSession, word: object, host_key: object, ro
     if canon is None:
         raise Refused("bad_host_key")
 
-    access = await session.get(DeviceAccess, host_id)
+    access = await _locked(session, host_id)
     if access is None:
         raise _no_word()
     if access.state == "removing":
@@ -1172,7 +1194,9 @@ async def report_setup(session: AsyncSession, word: object, host_key: object, ro
     expected = _expected_of(access, host_key=canon, state=new_state)
     target = _target(access.system, access.address, access.account, canon, access.credential_id)
     try:
-        await _write_key_update(session, host_id, canon, new_state)
+        if not await _write_key_update(session, host_id, canon, new_state):
+            await session.rollback()
+            raise _no_word()
         if changed:
             await end_use(session, host_id, "key_changed")
         await session.commit()
@@ -1189,15 +1213,9 @@ async def report_setup(session: AsyncSession, word: object, host_key: object, ro
 # ── removal in the background ───────────────────────────────────────────────
 
 
-def _remove_command(account: str, public_key: str | None = None) -> str:
+def _remove_command(account: str) -> str:
     if not _ACCOUNT.fullmatch(account or ""):
         raise ValueError("account")
-    if public_key is not None:
-        if not isinstance(public_key, str) or not _PUBKEY.fullmatch(public_key):
-            raise ValueError("public key")
-        canon = canonical_host_key(public_key)
-        if canon != public_key:
-            raise ValueError("public key")
     return """$ErrorActionPreference = 'Stop'
 try {
   $folder = $env:USERPROFILE
