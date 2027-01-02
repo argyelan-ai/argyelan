@@ -150,7 +150,8 @@ def has_entry(session: AsyncSession, *, after: datetime | None = None):
 
 def _turn_of(session: AsyncSession, *, earlier: bool):
     """Whether the journal has a turn of this message: of an earlier attempt
-    than the row's (``earlier``), else of this attempt or a later one."""
+    than the row's (``earlier``), else of this attempt or a later one. A turn
+    set aside under a revision has begun all the same."""
     postgres = session.bind is None or session.bind.dialect.name == "postgresql"
 
     def in_(t: Any) -> Any:
@@ -159,7 +160,7 @@ def _turn_of(session: AsyncSession, *, earlier: bool):
             t.c.chat_id == _rows.c.chat_id, t.c.kind == "turn", t.c.payload["message"].as_string() == _rows.c.message_id,
             attempt < _rows.c.attempt if earlier else attempt >= _rows.c.attempt)
 
-    return or_(*map(in_, _both_events if postgres else [_events]))
+    return or_(*map(in_, [*(_both_events if postgres else [_events]), _set_aside]))
 
 
 def _waits_beside_an_older_entry(session: AsyncSession):

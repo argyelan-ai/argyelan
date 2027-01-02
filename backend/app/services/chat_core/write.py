@@ -286,12 +286,17 @@ async def put_entries(
 
 
 async def copy_entries(
-    session: AsyncSession, chat: LockedChat, source: Any, from_session_id: uuid.UUID, to_session_id: uuid.UUID
+    session: AsyncSession, chat: LockedChat, source: Any, from_session_id: uuid.UUID, to_session_id: uuid.UUID,
+    *, skip: Any = None,
 ) -> int:
     """Copies the entries of a session row in ``source`` (the same table in
     another schema) into ``chat``, under a session row of its own, with fresh
-    numbers in the order of the chat. Returns the entries copied."""
+    numbers in the order of the chat. ``skip``: a condition on ``source``
+    left out (entries under a revision's set-aside group). Returns the entries
+    copied."""
     mine = source.c.session_id == from_session_id
+    if skip is not None:
+        mine = and_(mine, skip)
     count = (await session.execute(select(func.count()).select_from(source).where(mine))).scalar_one()
     if not count:
         return 0
@@ -390,6 +395,30 @@ async def lay_ready(
             {"turn_id": None, "native_ref": None, **r, "move_id": move_id, "id": uuid.uuid4(), "chat_id": chat_id,
              "session_id": session_row_id, "seq": start + i, "rev": 0, "created_at": now}
             for i, r in enumerate(rows[start : start + _CHUNK])])
+
+
+async def keep_aside(
+    session: AsyncSession, chat: LockedChat, session_row_id: uuid.UUID,
+    rows: list[tuple[uuid.UUID, dict[str, Any]]],
+) -> int:
+    """Puts prepared rows into the set-aside table under their revision's
+    ``move_id``. A new row of an abandoned turn arrives after the revision
+    and is kept here, never visible. Returns how many were written."""
+    now = utcnow()
+    values = [
+        {
+            "move_id": move_id, "id": uuid.uuid4(), "chat_id": chat.id, "session_id": session_row_id,
+            "seq": 0, "rev": 0, "source_key": row["source_key"], "ts": row["ts"],
+            "kind": row["kind"], "role": row["role"], "payload": row["payload"],
+            "turn_id": row.get("turn_id"), "native_ref": row.get("native_ref"),
+            "search_text": row["search_text"], "payload_bytes": row["payload_bytes"],
+            "payload_hash": row["payload_hash"], "created_at": now,
+        }
+        for move_id, row in rows
+    ]
+    if values:
+        await session.execute(insert(_aside).values(values))
+    return len(values)
 
 
 async def only_the_newest_copy(session: AsyncSession, chat_id: uuid.UUID, move_id: uuid.UUID) -> int:

@@ -45,6 +45,7 @@ from app.models.chat_record import (
     Chat,
     ChatEvent,
     ChatMove,
+    ChatRevision,
     ChatSentAnswer,
     ChatSentMessage,
     ChatSession,
@@ -761,6 +762,43 @@ async def _move_session(session: AsyncSession, row: ChatSession, target: Chat) -
     from app.services.chat_core import shadow as core_shadow
 
     moved = await core_write.move_entries(session, row.id, target.id, row.id)
+    # A revision belongs to the session whose journal wrote it. Only that
+    # session's set-aside rows travel; a group mixed with another session is
+    # split, the other session's rows staying in the old chat under a new
+    # move id. A revision with nothing aside travels by its session binding.
+    from app.services.chat_core.revisions import MOVE
+
+    old_chat_id = row.chat_id
+    revision_moves = sa_select(ChatMove.id).where(ChatMove.chat_id == old_chat_id, ChatMove.direction == MOVE)
+    bound = set((await session.execute(sa_select(ChatRevision.revision_id).where(
+        ChatRevision.chat_id == old_chat_id, ChatRevision.session_id == row.id))).scalars())
+    in_aside = set((await session.execute(sa_select(ChatSetAside.move_id).where(
+        ChatSetAside.chat_id == old_chat_id, ChatSetAside.session_id == row.id,
+        ChatSetAside.move_id.in_(revision_moves)).distinct())).scalars())
+    groups = bound | in_aside
+    for rid in sorted(groups):
+        old_move = await session.get(ChatMove, rid)
+        strangers = (await session.execute(sa_select(ChatSetAside.id).where(
+            ChatSetAside.move_id == rid, ChatSetAside.session_id != row.id))).first()
+        if strangers is not None:
+            rest = uuid.uuid4()
+            session.add(ChatMove(
+                id=rest, chat_id=old_chat_id, direction=MOVE,
+                at=old_move.at if old_move is not None else utcnow(),
+                counts=old_move.counts if old_move is not None else {},
+                copies=old_move.copies if old_move is not None else {},
+            ))
+            await session.flush()
+            await session.execute(update(ChatSetAside).where(
+                ChatSetAside.move_id == rid, ChatSetAside.session_id != row.id).values(move_id=rest))
+        await session.execute(update(ChatSetAside).where(
+            ChatSetAside.move_id == rid, ChatSetAside.session_id == row.id).values(chat_id=target.id))
+        if old_move is not None:
+            old_move.chat_id = target.id
+            session.add(old_move)
+    if groups:
+        await session.execute(update(ChatRevision).where(
+            ChatRevision.revision_id.in_(groups)).values(chat_id=target.id, session_id=row.id))
     await session.execute(
         update(ChatSession.__table__)
         .where(ChatSession.__table__.c.id == row.id)
@@ -1178,6 +1216,7 @@ async def purge_chat(session: AsyncSession, chat: Chat) -> None:
     # What a move set aside is the chat's as well: deleted is gone.
     await session.execute(delete(ChatSetAside).where(ChatSetAside.chat_id == chat.id))
     await session.execute(delete(ChatMove).where(ChatMove.chat_id == chat.id))
+    await session.execute(delete(ChatRevision).where(ChatRevision.chat_id == chat.id))
     sessions = ChatSession.__table__
     has_sessions = (
         await session.execute(sa_select(func.count()).select_from(sessions).where(sessions.c.chat_id == chat.id))
@@ -1205,7 +1244,11 @@ async def forget_set_aside(session: AsyncSession, *, before: datetime) -> int:
     message whose words MC still has, the bare key stays: it alone says that
     the agent has begun it, and without it the message would wait again."""
     rows, sent = ChatSetAside.__table__, ChatSentMessage.__table__
-    old = sa_select(ChatMove.__table__.c.id).where(ChatMove.__table__.c.at < before)
+    # A revision's group (direction ``revision``) goes only with its chat,
+    # never after this deadline; recognised by direction even when the
+    # ``chat_revisions`` row is gone.
+    old = sa_select(ChatMove.__table__.c.id).where(
+        ChatMove.__table__.c.at < before, ChatMove.__table__.c.direction != "revision")
     begun = exists().where(sent.c.chat_id == rows.c.chat_id, rows.c.source_key == "msg:" + sent.c.message_id)
     await session.execute(delete(rows).where(rows.c.move_id.in_(old), ~begun))
     await session.execute(update(rows).where(rows.c.move_id.in_(old), rows.c.payload_hash.is_distinct_from(ONLY_THE_KEY)).values(
@@ -1218,7 +1261,8 @@ async def forget_set_aside(session: AsyncSession, *, before: datetime) -> int:
     standing = sa_select(moves.c.id).where(moves.c.direction != "back", ~exists().where(
         later.c.chat_id == moves.c.chat_id, later.c.direction == "back", later.c.at > moves.c.at))
     gone = await session.execute(delete(ChatMove).where(
-        ChatMove.at < before, ChatMove.id.not_in(left), ChatMove.id.not_in(standing)))
+        ChatMove.at < before, ChatMove.id.not_in(left), ChatMove.id.not_in(standing),
+        ChatMove.direction != "revision"))
     await session.commit()
     return gone.rowcount
 
@@ -1380,7 +1424,13 @@ async def purge_cleared(session: AsyncSession, *, now: datetime | None = None, d
                 await core_write.forget_before(session, chat_id, point)
         aside = ChatSetAside.__table__
         await session.execute(delete(aside).where(
-            aside.c.chat_id == chat_id, or_(aside.c.ts <= point, and_(aside.c.ts.is_(None), aside.c.created_at <= point))))
+            aside.c.chat_id == chat_id,
+            or_(aside.c.ts <= point, and_(aside.c.ts.is_(None), aside.c.created_at <= point))))
+        await session.execute(update(ChatRevision).where(
+            ChatRevision.chat_id == chat_id,
+            or_(ChatRevision.created_at <= point,
+                and_(ChatRevision.applied_at.is_not(None), ChatRevision.applied_at <= point)))
+            .values(text=None, attachments=[]))
         # The words MC sent go with their entries. One that was sent before
         # the clear and whose turn began after it keeps both.
         sent = ChatSentMessage.__table__

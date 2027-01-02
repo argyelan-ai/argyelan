@@ -7,7 +7,7 @@ from app.models.install_log import InstallLog
 from app.models.chat import ChatMessage
 from app.models.chat_device import DeviceAccess, DeviceRun, DeviceVisit  # noqa: F401
 from app.models.chat_place import ChatPlace  # noqa: F401
-from app.models.chat_record import Chat, ChatEvent, ChatSentAnswer, ChatSentMessage, ChatSession, ChatMove, ChatSetAside, ChatStop, ChatWordsKept  # noqa: F401
+from app.models.chat_record import Chat, ChatEvent, ChatSentAnswer, ChatSentMessage, ChatSession, ChatMove, ChatRevision, ChatSetAside, ChatStop, ChatWordsKept  # noqa: F401
 from app.models.comms import CommsConversation, CommsCursor, CommsGuestCard, CommsSession  # noqa: F401
 from app.models.content import ContentPipeline
 from app.models.knowledge_entry import KnowledgeEntry  # noqa: F401

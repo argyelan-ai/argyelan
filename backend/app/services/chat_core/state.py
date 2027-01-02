@@ -234,6 +234,67 @@ def _request_closed(f: dict[str, Any], line: dict[str, Any]) -> None:
     f["requests"].pop(_text(line.get("key"), 300) or "", None)
 
 
+def _remember_stop(f: dict[str, Any], revision_id: Any, stop: dict[str, Any]) -> None:
+    """The newest 20 Stops a later undo can still need. JSONB does not keep
+    key order, so the oldest goes by its time, never by key order."""
+    if revision_id is None:
+        return
+    stops = f.setdefault("lastStops", {})
+    stops[str(revision_id)] = stop
+    while len(stops) > 20:
+        stops.pop(min(stops, key=lambda k: (stops[k].get("at") or "", k)))
+
+
+def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
+    """The path from the anchor on was abandoned: requests opened before the
+    move close, a Stop from before it leaves the new path, and cost stays (it
+    was spent). An undo brings the Stop of its named revision back. A line
+    ``apply_line`` did not apply (and a duplicate line later) does not close
+    what the new path opened in the meantime."""
+    if line.get("_applied", True) is False:
+        return
+    kind, revision_id = line.get("kind"), line.get("revision_id")
+    # A repeated line of a revision already undone must not clear the Stop
+    # that undo restored.
+    if line.get("_undone") and str(revision_id) in (f.get("lastStops") or {}):
+        return
+    when = parse_ts(line.get("_state_at") or line.get("at"))
+    newer = f.get("lastStop")
+    if line.get("_again") and newer and when:
+        at = parse_ts(newer.get("at"))
+        if at is not None and at > when:
+            pass  # said again: this Stop came after the move
+        elif kind == "undo":
+            current = f.get("lastStop")
+            if current is not None:
+                _remember_stop(f, revision_id, current)
+            target = line.get("undo_of")
+            f["lastStop"] = (f.get("lastStops") or {}).get(str(target)) if target is not None else None
+        else:
+            current = f.get("lastStop")
+            if current is not None:
+                _remember_stop(f, revision_id, current)
+                f["lastStop"] = None
+    elif kind == "undo":
+        current = f.get("lastStop")
+        if current is not None:
+            _remember_stop(f, revision_id, current)
+        target = line.get("undo_of")
+        f["lastStop"] = (f.get("lastStops") or {}).get(str(target)) if target is not None else None
+    else:
+        current = f.get("lastStop")
+        if current is not None:
+            _remember_stop(f, revision_id, current)
+            f["lastStop"] = None
+    if when is None:
+        f["requests"] = {}
+    else:
+        f["requests"] = {
+            key: request for key, request in f["requests"].items()
+            if (at := parse_ts(request.get("at"))) is not None and at > when
+        }
+
+
 def _state(f: dict[str, Any], line: dict[str, Any]) -> None:
     held = f["settings"]
     for name in ("model", "effort", "mode", "title"):
@@ -294,6 +355,7 @@ _LINES = {
     "opened": _opened, "closed": _closed, "message": _message, "alive": _still_open,
     "turn_started": _turn_started, "turn_ended": _turn_ended, "entry": _entry, "helper": _helper, "stopped": _stopped,
     "request_opened": _request_opened, "request_closed": _request_closed, "state": _state, "compaction": _compaction,
+    "revised": _revised,
 }
 
 

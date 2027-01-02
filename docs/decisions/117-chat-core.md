@@ -1,6 +1,6 @@
 # ADR-117 — One chat core: entries with an order and `rev`, turns, requests, server-side state, one adapter contract
 
-**Status:** Accepted (2026-12-22, operator go-ahead for the target picture of the chat and for its build) · Amendment 1 of 2026-12-22 worked in (see the section at the end) · amends ADR-103 §2–§3 (several writers → one) · amends ADR-068 and PRINCIPLES §8 rule 10 (print mode: one exception for chats, under a condition, §9) · amends PRINCIPLES §8 rule 7, ADR-106 §1 / §3 / §4 / §4a / §5 and ADR-109 §2.3 / E8 / E11 (§12, §13) · supersedes ADR-073 once the deletion list (§10) is done · amends the sink format of `docs/specs/chat-over-acp.md` · builds on ADR-102, ADR-107, ADR-113 · §9 amended 2026-12-27: a person's message steers the turn that runs · §9 amended 2026-12-28: until the agent's next step it can be taken back
+**Status:** Accepted (2026-12-22, operator go-ahead for the target picture of the chat and for its build) · Amendment 1 of 2026-12-22 worked in (see the section at the end) · amends ADR-103 §2–§3 (several writers → one) · amends ADR-068 and PRINCIPLES §8 rule 10 (print mode: one exception for chats, under a condition, §9) · amends PRINCIPLES §8 rule 7, ADR-106 §1 / §3 / §4 / §4a / §5 and ADR-109 §2.3 / E8 / E11 (§12, §13) · supersedes ADR-073 once the deletion list (§10) is done · amends the sink format of `docs/specs/chat-over-acp.md` · builds on ADR-102, ADR-107, ADR-113 · §9 amended 2026-12-27: a person's message steers the turn that runs · §9 amended 2026-12-28: until the agent's next step it can be taken back · §5.5 and §5.9 amended by [ADR-130](130-going-back-in-a-chat.md) (2027-01-02: anchors are `source_key` + `native_ref`, never row ids, while the old sink still exists)
 **Date:** 2026-12-22
 **Scope:** Architecture/Direction · Backend/DB · Backend/Services · Backend/API · Harness bridges · Frontend/Chat · Docs
 
@@ -304,6 +304,11 @@ ask in a side chat, time). The model carries them:
    `rev`). Editing an operator message is a rewind to just before it plus a
    new message with a **new** id. Lines that arrive later from a session the
    rewind has replaced are stored as superseded at once.
+   *Amended 2027-01-02 by [ADR-130](130-going-back-in-a-chat.md): a
+   movement goes back through the extension's synchronous tree check, and the
+   server records it as a revision (`chat_revisions`) whose set-aside group
+   is put back by undo; anchors are `source_key` + `native_ref`, never row
+   ids.*
 6. **[G] Native support.** Holds if the harness can fork or rewind its own
    session at a given message (by `native_ref`); otherwise the adapter
    reports `fork: handoff` / `rewind: handoff`, and the new native session
@@ -336,6 +341,9 @@ ask in a side chat, time). The model carries them:
    gone (§10): while the way back of the first stage may still replace rows,
    nothing may hang on entry ids. Their columns are added with them, not
    before — an early column would fix a model before it is proven.
+   *Amended 2027-01-02 by [ADR-130](130-going-back-in-a-chat.md): the old
+   sink still exists, therefore anchors of a revision are `source_key` +
+   `native_ref`, never row ids.*
 
 ### 6. One writer
 

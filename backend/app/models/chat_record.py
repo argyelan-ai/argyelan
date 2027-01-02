@@ -19,11 +19,19 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, Column, DateTime, Index, Integer, SmallInteger, Text, UniqueConstraint, false, text
+from sqlalchemy import (JSON, BigInteger, Boolean, CheckConstraint, Column, DateTime, Index, Integer, SmallInteger, String, Text,
+                        UniqueConstraint, false, text)
+from sqlalchemy import text as sa_text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
 from app.utils import utcnow
+
+#: What a revision does. A ``revised`` journal line carries one of these.; ``undo`` is ``put_back``.
+REVISION_KINDS = ("edit", "again", "remove", "undo")
+REVISION_STATES = ("open", "applied", "refused", "unclear")
+KIND_CHECK = "kind IN (" + ", ".join(f"'{k}'" for k in REVISION_KINDS) + ")"
+STATE_CHECK = "state IN (" + ", ".join(f"'{s}'" for s in REVISION_STATES) + ")"
 
 #: JSON on SQLite (test lane), JSONB on Postgres — same as the migration.
 JSONType = JSON().with_variant(JSONB(), "postgresql")
@@ -354,6 +362,50 @@ class ChatSetAside(SQLModel, table=True):
     payload_bytes: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     payload_hash: str | None = Field(default=None, max_length=64)
     created_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+
+
+class ChatRevision(SQLModel, table=True):
+    """One movement of a person on their last own message (ADR-130): edit,
+    again, remove or undo. The journal line ``revised`` writes it, and the
+    entries from its anchor on are set aside under it.
+
+    ``chat_set_aside`` names its group by a ``move_id`` that belongs to
+    ``chat_moves``. A revision is a move that is never cleaned up: its
+    ``ChatMove`` row has the same id and direction ``revision``, so the
+    existing ``set_aside``/``put_back`` group the rows by the revision without
+    a second grouping column or a second copy of the set-aside table. It goes
+    only with its chat."""
+
+    __tablename__ = "chat_revisions"
+    __table_args__ = (
+        CheckConstraint(KIND_CHECK, name="ck_chat_revisions_kind"),
+        CheckConstraint(STATE_CHECK, name="ck_chat_revisions_state"),
+        Index("ix_chat_revisions_chat_created", "chat_id", "created_at"),
+        Index("ix_chat_revisions_session", "session_id"),
+    )
+
+    revision_id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    chat_id: uuid.UUID = Field(foreign_key="chats.id", ondelete="CASCADE")
+    #: The session whose journal wrote this revision; it travels with the
+    #: session when the session moves to another chat, even with nothing aside.
+    session_id: uuid.UUID | None = Field(default=None)
+    kind: str = Field(max_length=20)
+    anchor_key: str | None = Field(default=None, max_length=300)
+    anchor_ref: str | None = Field(default=None, max_length=200)
+    leaf_before: str | None = Field(default=None, max_length=200)
+    new_message_id: str | None = Field(default=None, max_length=200)
+    text: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    attachments: list[dict[str, Any]] = Field(
+        default_factory=list, sa_column=Column(JSONType, nullable=False, server_default="[]")
+    )
+    state: str = Field(default="open", sa_column=Column(String(20), nullable=False, server_default="open"))
+    why: str | None = Field(default=None, max_length=40)
+    undone_by: uuid.UUID | None = Field(default=None)
+    created_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=sa_text("CURRENT_TIMESTAMP")),
+    )
+    applied_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True), nullable=True))
 
 
 class ChatStop(SQLModel, table=True):

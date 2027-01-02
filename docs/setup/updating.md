@@ -217,6 +217,11 @@ the [CHANGELOG](../../CHANGELOG.md) before jumping versions.
 ## Before big jumps
 
 - Migrations are forward-only — take a database backup first (`./backup.sh`).
+- Going back to an older image means restoring the backup from before the update (schema and data together). For chats that already
+  moved to the chat core and revisions (ADR-130), `alembic downgrade` from `0256` refuses only while entries really lie aside
+  under a revision; `alembic -x drop_revisions=yes downgrade …` drops those entries, their revision groups and the revision tables
+  and reports how many entries are lost from sight. Undoing a revision does not remove its row, and a deleted chat only goes after
+  its 30-day purge; neither is a way past that refusal.
 - Read the release notes; breaking changes are called out there.
 
 ## Coming from the fleet model?

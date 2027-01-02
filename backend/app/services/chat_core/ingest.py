@@ -38,15 +38,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import DBAPIError, NoResultFound, StatementError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import database
 from app.config import settings
-from app.models.chat_record import ChatEvent, ChatSession
+from app.models.chat_record import ChatEvent, ChatMove, ChatRevision, ChatSession, ChatSetAside
 from app.services import chat_record
-from app.services.chat_core import home, shadow, state, words, write
+from app.services.chat_core import home, revisions, shadow, state, words, write
 from app.services.chat_core.journal import (
     Cut,
     FILE_GONE,
@@ -83,6 +83,8 @@ ASK_AGAIN_S = 10.0
 WHOSE_AGAIN_S = 1.0
 #: ``chat_sessions.last_error`` of a session with something missing.
 INCOMPLETE = "journal_incomplete"
+#: ``chat_sessions.last_error`` of a session with a revision still unclear.
+REVISION_UNCLEAR = "revision_unclear"
 
 _sessions = ChatSession.__table__
 _entries = ChatEvent.__table__
@@ -259,15 +261,29 @@ async def _store(db: AsyncSession, chat_id: uuid.UUID, row_id: uuid.UUID, piece:
     if any(isinstance(i, Gap) and i.reason in (FILE_SHORTENED, FILE_REPLACED) for i in piece.items):
         # Another file under the old name: nothing in it is old.
         place["words_from"] = 0
-    held = (await db.execute(select(_sessions.c.journal_state).where(_sessions.c.id == row_id))).scalar_one()
-    missing = False
+    held_row = (await db.execute(select(_sessions.c.journal_state, _sessions.c.last_error)
+                                .where(_sessions.c.id == row_id))).one()
+    held, previous_error = held_row.journal_state, held_row.last_error
+    missing, unclear, rejected, state_items = False, False, False, piece.items
     if chat.purged_at is None:
         waited = {m["messageId"]: None if "chars" in m else m["text"] for m in (held or {}).get("queue", []) if m.get("before")}
-        missing = await _store_entries(db, chat, row_id, piece, words.Old(piece.old, waited))
-    if missing or any(isinstance(i, Gap) for i in piece.items):
+        missing, state_items, unclear, rejected = await _store_entries(db, chat, row_id, piece, words.Old(piece.old, waited))
+    if chat.purged_at is None and not (missing or unclear or rejected or any(isinstance(i, Gap) for i in piece.items)):
+        still_unclear = (
+            await db.execute(select(ChatRevision.revision_id).where(
+                ChatRevision.chat_id == chat.id, ChatRevision.state == "unclear",
+                or_(ChatRevision.session_id == row_id, ChatRevision.session_id.is_(None))).limit(1))
+        ).first() is not None
+        unclear = still_unclear
+    if missing or rejected or any(isinstance(i, Gap) for i in piece.items):
         place |= {"last_error": INCOMPLETE, "last_error_at": utcnow()}
+    elif unclear:
+        if previous_error in (None, REVISION_UNCLEAR):
+            place |= {"last_error": REVISION_UNCLEAR, "last_error_at": utcnow()}
+    elif previous_error == REVISION_UNCLEAR and chat.purged_at is None:
+        place |= {"last_error": None, "last_error_at": None}
     if chat.purged_at is None:
-        place["journal_state"] = facts = state.fold(held, piece.items)
+        place["journal_state"] = facts = state.fold(held, state_items)
         if piece.old:
             # Only what these lines put into the queue: the others are known.
             came = {i.get("id") for i in piece.items if isinstance(i, dict) and i["type"] == "message"}
@@ -278,27 +294,158 @@ async def _store(db: AsyncSession, chat_id: uuid.UUID, row_id: uuid.UUID, piece:
     return True
 
 
-async def _store_entries(
-    db: AsyncSession, chat: write.LockedChat, row_id: uuid.UUID, piece: Piece, old: words.Old,
+async def _stored_with_aside(
+    db: AsyncSession, chat_id: uuid.UUID, keys: set[str],
+) -> tuple[dict[str, Entry], set[str]]:
+    """What the chat has for these keys, visible and set aside by a revision
+    (or a move). ``keys`` found aside are returned so a late line updates them
+    there and never becomes visible."""
+    stored = {
+        r.source_key: Entry(chat_record._aware(r.ts), r.payload, r.turn_id, r.native_ref)
+        for r in (
+            await db.execute(
+                select(_entries.c.source_key, _entries.c.ts, _entries.c.payload,
+                       _entries.c.turn_id, _entries.c.native_ref)
+                .where(_entries.c.chat_id == chat_id, _entries.c.source_key.in_(sorted(keys)))
+            )
+        ).all()
+    }
+    aside_keys: set[str] = set()
+    if not keys:
+        return stored, aside_keys
+    revision_moves = select(ChatMove.id).where(ChatMove.chat_id == chat_id, ChatMove.direction == revisions.MOVE)
+    rows = (
+        await db.execute(
+            select(ChatSetAside.source_key, ChatSetAside.ts, ChatSetAside.payload,
+                   ChatSetAside.turn_id, ChatSetAside.native_ref)
+            .where(ChatSetAside.chat_id == chat_id, ChatSetAside.source_key.in_(sorted(keys)),
+                   ChatSetAside.move_id.in_(revision_moves))
+        )
+    ).all()
+    for r in rows:
+        if r.source_key in stored:
+            continue  # visible wins if somehow both exist
+        aside_keys.add(r.source_key)
+        stored[r.source_key] = Entry(chat_record._aware(r.ts), r.payload, r.turn_id, r.native_ref)
+    return stored, aside_keys
+
+
+async def _update_aside(db: AsyncSession, chat_id: uuid.UUID, rows: list[dict[str, Any]]) -> None:
+    """A late line of an abandoned path updates the set-aside row itself."""
+    revision_moves = select(ChatMove.id).where(ChatMove.chat_id == chat_id, ChatMove.direction == revisions.MOVE)
+    for row in rows:
+        await db.execute(
+            update(ChatSetAside.__table__)
+            .where(ChatSetAside.__table__.c.chat_id == chat_id,
+                   ChatSetAside.__table__.c.source_key == row["source_key"],
+                   ChatSetAside.__table__.c.move_id.in_(revision_moves))
+            .values(
+                kind=row["kind"], role=row["role"], payload=row["payload"],
+                turn_id=row.get("turn_id"), native_ref=row.get("native_ref"),
+                search_text=row["search_text"], payload_bytes=row["payload_bytes"],
+                payload_hash=row["payload_hash"],
+            )
+        )
+
+
+async def _store_batch(
+    db: AsyncSession, chat: write.LockedChat, row_id: uuid.UUID, items: list[Any], old: words.Old,
 ) -> bool:
-    """Returns whether something is missing that the lines alone do not say:
-    a turn ended here whose beginning is not in the chat, or a line was
-    refused by what the chat holds."""
-    keys = keys_of(piece.items)
+    keys = keys_of(items)
     if not keys:
         return False
-    stored = await _stored(db, chat.id, keys)
+    stored, aside_keys = await _stored_with_aside(db, chat.id, keys)
     held = {k: e.payload for k, e in stored.items()}
     fold = Fold(stored, last_ts=chat_record._aware(await write.last_ts(db, chat.id)), now=utcnow())
-    for item in piece.items:
+    for item in items:
         fold.apply(item)
     changed = fold.changed()
+    if not changed:
+        return fold.missing
     await words.put_in(db, chat.id, changed, held, old=old)
-    rows = chat_record.kept_by_clear(chat.cleared_at, _rows_of(changed))
+    aside_now = aside_keys & set(changed)
+    # A new row whose turn belongs to an abandoned turn row joins the same
+    # revision's set-aside group instead of becoming visible.
+    new_turned = {k: e for k, e in changed.items() if k not in stored and e.turn}
+    new_aside: dict[str, uuid.UUID] = {}
+    if new_turned:
+        turns = sorted({e.turn for e in new_turned.values() if e.turn})
+        revision_moves = select(ChatMove.id).where(ChatMove.chat_id == chat.id, ChatMove.direction == revisions.MOVE)
+        found = (
+            await db.execute(
+                select(ChatSetAside.move_id, ChatSetAside.turn_id, ChatSetAside.source_key).where(
+                    ChatSetAside.chat_id == chat.id, ChatSetAside.move_id.in_(revision_moves),
+                    ChatSetAside.kind == "turn",
+                    or_(ChatSetAside.turn_id.in_(turns),
+                        ChatSetAside.source_key.in_([f"turn:{t}" for t in turns])),
+                )
+            )
+        ).all()
+        turn_move: dict[str, uuid.UUID] = {}
+        for r in found:
+            name = r.turn_id or (r.source_key[5:] if r.source_key.startswith("turn:") else None)
+            if name:
+                turn_move.setdefault(name, r.move_id)
+        new_aside = {k: turn_move[e.turn] for k, e in new_turned.items() if e.turn in turn_move}
+    all_rows = _rows_of(changed)
+    by_key = {r["source_key"]: r for r in all_rows}
+    aside_rows = [by_key[k] for k in sorted(aside_now) if k in by_key]
+    if aside_rows:
+        await _update_aside(db, chat.id, aside_rows)
+    if new_aside:
+        kept = [(move_id, by_key[key]) for key, move_id in new_aside.items() if key in by_key]
+        await write.keep_aside(db, chat, row_id, kept)
+    unseen = aside_now | set(new_aside)
+    rows = chat_record.kept_by_clear(chat.cleared_at, [r for r in all_rows if r["source_key"] not in unseen])
     if rows:
         await write.put_entries(db, chat, row_id, rows, last_state_counts=True)
         await chat_record.touch_activity(db, chat.id, rows)
     return fold.missing
+
+
+async def _store_entries(
+    db: AsyncSession, chat: write.LockedChat, row_id: uuid.UUID, piece: Piece, old: words.Old,
+) -> tuple[bool, list[Any], bool, bool]:
+    """Returns whether something is missing that the lines alone do not say
+    (a turn ended here whose beginning is not in the chat, or a line refused
+    by what the chat holds), the lines to fold into the state, whether a
+    revision did not apply, and whether a line of another chat was rejected.
+    Lines are kept in order around a ``revised`` line: entries before it are
+    stored first, then the revision moves them, then a late line updates the
+    set-aside row. Only an applied revision (or the same line read again)
+    reaches the state fold; an unclear one does not."""
+    missing, unclear, rejected = False, False, False
+    batch: list[Any] = []
+    state_items: list[Any] = []
+
+    async def flush() -> None:
+        nonlocal missing
+        if batch:
+            missing = await _store_batch(db, chat, row_id, list(batch), old) or missing
+            batch.clear()
+
+    for item in piece.items:
+        if isinstance(item, dict) and item.get("type") == "revised":
+            await flush()
+            row, status = await revisions.apply_line(db, chat, item, row_id)
+            if status in (revisions.APPLIED, revisions.DUPLICATE):
+                state_at = row.applied_at.isoformat() if row is not None and row.applied_at is not None else item.get("at")
+                state_items.append({
+                    **item, "_applied": True, "_state_at": state_at,
+                    "_undone": row is not None and row.undone_by is not None,
+                    "_again": status == revisions.DUPLICATE,
+                })
+            elif status == revisions.REJECTED:
+                rejected = True
+                state_items.append({**item, "_applied": False})
+            else:
+                unclear = True
+                state_items.append({**item, "_applied": False})
+        else:
+            batch.append(item)
+            state_items.append(item)
+    await flush()
+    return missing, state_items, unclear, rejected
 
 
 async def reword(chat_id: uuid.UUID, key: str) -> None:

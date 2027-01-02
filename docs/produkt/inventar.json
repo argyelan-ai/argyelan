@@ -794,6 +794,7 @@
     "chat_events",
     "chat_messages",
     "chat_moves",
+    "chat_revisions",
     "chat_sent_answers",
     "chat_sent_messages",
     "chat_sessions",
