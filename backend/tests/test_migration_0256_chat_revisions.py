@@ -1,5 +1,7 @@
 """Migration 0256: ``chat_revisions`` up and down through real alembic on
-SQLite; the model and the migration say the same."""
+SQLite; the model and the migration say the same. Going back only refuses
+while entries really lie aside under a revision; revision rows alone do not
+stop it, and ``-x drop_revisions=yes`` drops them deliberately."""
 from __future__ import annotations
 
 import sqlite3
@@ -15,6 +17,8 @@ def _before(path) -> str:
     con.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (BEFORE,))
     con.execute("CREATE TABLE chats (id CHAR(32) PRIMARY KEY)")
     con.execute("INSERT INTO chats (id) VALUES (?)", ("a" * 32,))
+    con.execute("CREATE TABLE chat_moves (id CHAR(32) PRIMARY KEY, chat_id CHAR(32), direction VARCHAR(20))")
+    con.execute("CREATE TABLE chat_set_aside (move_id CHAR(32), id CHAR(32) PRIMARY KEY, chat_id CHAR(32))")
     con.commit()
     con.close()
     return f"sqlite+aiosqlite:///{path}"
@@ -31,7 +35,7 @@ def test_up_down_and_model_matches(tmp_path):
     engine = sa.create_engine(f"sqlite:///{path}")
     insp = sa.inspect(engine)
     columns = {c["name"]: c for c in insp.get_columns("chat_revisions")}
-    model_columns = {c.name: c for c in ChatRevision.__table__.columns}
+    model_columns = {c.name: c for c in ChatRevision.__table__.columns if c.name != "session_id"}
     assert set(columns) == set(model_columns)
     for name, col in model_columns.items():
         got = columns[name]
@@ -42,6 +46,7 @@ def test_up_down_and_model_matches(tmp_path):
         assert "ck_chat_revisions_kind" in ddl and "ck_chat_revisions_state" in ddl
         assert "ix_chat_revisions_chat_created" in ddl or "ix_chat_revisions_chat_created" in {
             i["name"] for i in insp.get_indexes("chat_revisions")}
+    # session_id arrives in 0257.
     engine.dispose()
 
     _alembic(url, "downgrade", BEFORE)
@@ -50,7 +55,7 @@ def test_up_down_and_model_matches(tmp_path):
     con.close()
 
 
-def test_downgrade_refuses_while_revisions_exist(tmp_path):
+def test_rows_alone_do_not_stop_the_downgrade(tmp_path):
     path = tmp_path / "revisions.db"
     url = _before(path)
     _alembic(url, "upgrade", THIS)
@@ -60,15 +65,39 @@ def test_downgrade_refuses_while_revisions_exist(tmp_path):
         "VALUES (?, ?, 'edit', '[]', 'applied')",
         ("b" * 32, "a" * 32),
     )
-    con.commit()
-    done = _run_alembic(url, "downgrade", BEFORE)
-    assert done.returncode != 0
-    assert "revisions and 0 revision groups exist" in (done.stdout + done.stderr)
-    assert con.execute("SELECT count(*) FROM chat_revisions").fetchone() == (1,)
-    con.execute("DELETE FROM chat_revisions")
+    con.execute("INSERT INTO chat_moves (id, chat_id, direction) VALUES (?, ?, 'revision')", ("c" * 32, "a" * 32))
     con.commit()
     con.close()
     _alembic(url, "downgrade", BEFORE)
     con = sqlite3.connect(path)
     assert "chat_revisions" not in {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+    con.close()
+
+
+def test_aside_under_a_revision_stops_the_downgrade_until_dropped(tmp_path):
+    path = tmp_path / "revisions.db"
+    url = _before(path)
+    _alembic(url, "upgrade", THIS)
+    con = sqlite3.connect(path)
+    con.execute("INSERT INTO chat_moves (id, chat_id, direction) VALUES (?, ?, 'revision')", ("c" * 32, "a" * 32))
+    con.execute("INSERT INTO chat_set_aside (move_id, id, chat_id) VALUES (?, ?, ?)",
+                ("c" * 32, "d" * 32, "a" * 32))
+    con.commit()
+    done = _run_alembic(url, "downgrade", BEFORE)
+    assert done.returncode != 0
+    out = done.stdout + done.stderr
+    assert "1 entries" in out and "drop_revisions=yes" in out and "lost from sight" in out
+    assert "Undo " not in out
+    assert con.execute("SELECT count(*) FROM chat_set_aside").fetchone() == (1,)
+    assert con.execute("SELECT count(*) FROM chat_moves").fetchone() == (1,)
+    con.close()
+
+    done = _run_alembic(url, "-x", "drop_revisions=yes", "downgrade", BEFORE)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "1 entries" in (done.stdout + done.stderr) and "lost from sight" in (done.stdout + done.stderr)
+    con = sqlite3.connect(path)
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+    assert "chat_revisions" not in tables
+    assert con.execute("SELECT count(*) FROM chat_set_aside").fetchone() == (0,)
+    assert con.execute("SELECT count(*) FROM chat_moves").fetchone() == (0,)
     con.close()

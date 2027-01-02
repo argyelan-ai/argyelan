@@ -397,6 +397,30 @@ async def lay_ready(
             for i, r in enumerate(rows[start : start + _CHUNK])])
 
 
+async def keep_aside(
+    session: AsyncSession, chat: LockedChat, session_row_id: uuid.UUID,
+    rows: list[tuple[uuid.UUID, dict[str, Any]]],
+) -> int:
+    """Puts prepared rows into the set-aside table under their revision's
+    ``move_id``. A new row of an abandoned turn arrives after the revision
+    and is kept here, never visible. Returns how many were written."""
+    now = utcnow()
+    values = [
+        {
+            "move_id": move_id, "id": uuid.uuid4(), "chat_id": chat.id, "session_id": session_row_id,
+            "seq": 0, "rev": 0, "source_key": row["source_key"], "ts": row["ts"],
+            "kind": row["kind"], "role": row["role"], "payload": row["payload"],
+            "turn_id": row.get("turn_id"), "native_ref": row.get("native_ref"),
+            "search_text": row["search_text"], "payload_bytes": row["payload_bytes"],
+            "payload_hash": row["payload_hash"], "created_at": now,
+        }
+        for move_id, row in rows
+    ]
+    if values:
+        await session.execute(insert(_aside).values(values))
+    return len(values)
+
+
 async def only_the_newest_copy(session: AsyncSession, chat_id: uuid.UUID, move_id: uuid.UUID) -> int:
     """A chat that moves again and again sets the same aside each time: the
     move at hand has it now, so the ones before need no copy of their own.

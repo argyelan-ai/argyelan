@@ -762,18 +762,43 @@ async def _move_session(session: AsyncSession, row: ChatSession, target: Chat) -
     from app.services.chat_core import shadow as core_shadow
 
     moved = await core_write.move_entries(session, row.id, target.id, row.id)
-    # A revision belongs to the session whose journal wrote it: its set-aside
-    # group travels with the session row.
+    # A revision belongs to the session whose journal wrote it. Only that
+    # session's set-aside rows travel; a group mixed with another session is
+    # split, the other session's rows staying in the old chat under a new
+    # move id. A revision with nothing aside travels by its session binding.
     from app.services.chat_core.revisions import MOVE
 
-    revision_moves = sa_select(ChatMove.id).where(ChatMove.chat_id == row.chat_id, ChatMove.direction == MOVE)
-    groups = set((await session.execute(sa_select(ChatSetAside.move_id).where(
-        ChatSetAside.chat_id == row.chat_id, ChatSetAside.session_id == row.id,
+    old_chat_id = row.chat_id
+    revision_moves = sa_select(ChatMove.id).where(ChatMove.chat_id == old_chat_id, ChatMove.direction == MOVE)
+    bound = set((await session.execute(sa_select(ChatRevision.revision_id).where(
+        ChatRevision.chat_id == old_chat_id, ChatRevision.session_id == row.id))).scalars())
+    in_aside = set((await session.execute(sa_select(ChatSetAside.move_id).where(
+        ChatSetAside.chat_id == old_chat_id, ChatSetAside.session_id == row.id,
         ChatSetAside.move_id.in_(revision_moves)).distinct())).scalars())
+    groups = bound | in_aside
+    for rid in sorted(groups):
+        old_move = await session.get(ChatMove, rid)
+        strangers = (await session.execute(sa_select(ChatSetAside.id).where(
+            ChatSetAside.move_id == rid, ChatSetAside.session_id != row.id))).first()
+        if strangers is not None:
+            rest = uuid.uuid4()
+            session.add(ChatMove(
+                id=rest, chat_id=old_chat_id, direction=MOVE,
+                at=old_move.at if old_move is not None else utcnow(),
+                counts=old_move.counts if old_move is not None else {},
+                copies=old_move.copies if old_move is not None else {},
+            ))
+            await session.flush()
+            await session.execute(update(ChatSetAside).where(
+                ChatSetAside.move_id == rid, ChatSetAside.session_id != row.id).values(move_id=rest))
+        await session.execute(update(ChatSetAside).where(
+            ChatSetAside.move_id == rid, ChatSetAside.session_id == row.id).values(chat_id=target.id))
+        if old_move is not None:
+            old_move.chat_id = target.id
+            session.add(old_move)
     if groups:
-        await session.execute(update(ChatSetAside).where(ChatSetAside.move_id.in_(groups)).values(chat_id=target.id))
-        await session.execute(update(ChatMove).where(ChatMove.id.in_(groups)).values(chat_id=target.id))
-        await session.execute(update(ChatRevision).where(ChatRevision.revision_id.in_(groups)).values(chat_id=target.id))
+        await session.execute(update(ChatRevision).where(
+            ChatRevision.revision_id.in_(groups)).values(chat_id=target.id, session_id=row.id))
     await session.execute(
         update(ChatSession.__table__)
         .where(ChatSession.__table__.c.id == row.id)

@@ -381,10 +381,14 @@ class ChatRevision(SQLModel, table=True):
         CheckConstraint(KIND_CHECK, name="ck_chat_revisions_kind"),
         CheckConstraint(STATE_CHECK, name="ck_chat_revisions_state"),
         Index("ix_chat_revisions_chat_created", "chat_id", "created_at"),
+        Index("ix_chat_revisions_session", "session_id"),
     )
 
     revision_id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     chat_id: uuid.UUID = Field(foreign_key="chats.id", ondelete="CASCADE")
+    #: The session whose journal wrote this revision; it travels with the
+    #: session when the session moves to another chat, even with nothing aside.
+    session_id: uuid.UUID | None = Field(default=None)
     kind: str = Field(max_length=20)
     anchor_key: str | None = Field(default=None, max_length=300)
     anchor_ref: str | None = Field(default=None, max_length=200)

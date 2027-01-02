@@ -234,6 +234,16 @@ def _request_closed(f: dict[str, Any], line: dict[str, Any]) -> None:
     f["requests"].pop(_text(line.get("key"), 300) or "", None)
 
 
+def _remember_stop(f: dict[str, Any], revision_id: Any, stop: dict[str, Any]) -> None:
+    """The newest 20 Stops a later undo can still need."""
+    if revision_id is None:
+        return
+    stops = f.setdefault("lastStops", {})
+    stops[str(revision_id)] = stop
+    while len(stops) > 20:
+        stops.pop(next(iter(stops)))
+
+
 def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
     """The path from the anchor on was abandoned: requests opened before the
     move close, a Stop from before it leaves the new path, and cost stays (it
@@ -242,24 +252,26 @@ def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
     what the new path opened in the meantime."""
     if line.get("_applied", True) is False:
         return
-    when = parse_ts(line.get("_state_at") or line.get("at"))
     kind, revision_id = line.get("kind"), line.get("revision_id")
-    stops = f.setdefault("lastStops", {})
+    # A repeated line of a revision already undone must not clear the Stop
+    # that undo restored.
+    if line.get("_undone") and str(revision_id) in (f.get("lastStops") or {}):
+        return
+    when = parse_ts(line.get("_state_at") or line.get("at"))
     if kind == "undo":
         current = f.get("lastStop")
         at = parse_ts(current.get("at")) if isinstance(current, dict) else None
         if when is None or current is None or at is None or at <= when:
-            if revision_id is not None and current is not None:
-                stops.setdefault(str(revision_id), current)
+            if current is not None:
+                _remember_stop(f, revision_id, current)
             target = line.get("undo_of")
-            f["lastStop"] = stops.get(str(target)) if target is not None else None
+            f["lastStop"] = (f.get("lastStops") or {}).get(str(target)) if target is not None else None
     else:
         current = f.get("lastStop")
         if current is not None:
             at = parse_ts(current.get("at")) if isinstance(current, dict) else None
             if when is None or at is None or at <= when:
-                if revision_id is not None:
-                    stops[str(revision_id)] = current
+                _remember_stop(f, revision_id, current)
                 f["lastStop"] = None
     if when is None:
         f["requests"] = {}

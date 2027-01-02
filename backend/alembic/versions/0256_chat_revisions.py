@@ -7,11 +7,13 @@ message. The entries from the anchor on are set aside in ``chat_set_aside``
 under a ``chat_moves`` row with the same id and direction ``revision``; that
 group is never cleaned up after 30 days, only with its chat.
 
-Way back: the table goes, unless revisions still exist. Refusing while any
-revision row or revision group (``chat_moves.direction = 'revision'``) exists
-keeps the old code from cleaning their set-aside entries after 30 days with no
-way to put them back; undo/delete those chats first, or restore the backup from
-before the update.
+Way back: the table goes. It refuses only while entries really lie aside
+under a revision (``chat_set_aside`` rows of a ``chat_moves`` row with
+direction ``revision``): revision rows or empty groups alone do not stop it.
+With ``alembic -x drop_revisions=yes downgrade ...`` it goes anyway and says
+how many entries are lost from sight; that drops those set-aside entries,
+their revision groups and ``chat_revisions`` deliberately. Otherwise restore
+the backup from before the update (or delete a chat only once it is purged).
 
 Revision ID: 0256_chat_revisions
 Revises: 0255_chat_devices
@@ -58,18 +60,36 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    asked = context.get_x_argument(as_dictionary=True)
+    drop = asked.get("drop_revisions") == "yes"
     if not context.is_offline_mode():
         bind = op.get_bind()
         insp = sa.inspect(bind)
-        revisions = bind.execute(sa.text("SELECT count(*) FROM chat_revisions")).scalar_one()
-        moves = 0
-        if insp.has_table("chat_moves"):
-            moves = bind.execute(sa.text(
-                "SELECT count(*) FROM chat_moves WHERE direction = 'revision'")).scalar_one()
-        if revisions or moves:
+        aside = 0
+        if insp.has_table("chat_moves") and insp.has_table("chat_set_aside"):
+            aside = bind.execute(sa.text(
+                "SELECT count(*) FROM chat_set_aside a JOIN chat_moves m ON m.id = a.move_id "
+                "WHERE m.direction = 'revision'")).scalar_one()
+        if aside and not drop:
             raise RuntimeError(
-                f"{revisions} revisions and {moves} revision groups exist: going back would drop chat_revisions "
-                "and leave their set-aside entries to the old code, which cleans them after 30 days and cannot "
-                "undo them. Undo or delete those revisions and their chats first, or restore the backup from "
-                "before the update.")
+                f"{aside} entries lie aside under revisions: going back would leave them to the old code, "
+                "which cleans them after 30 days and cannot undo them. Run "
+                "'alembic -x drop_revisions=yes downgrade ...' to drop these entries (lost from sight), their "
+                "revision groups and chat_revisions, or restore the backup from before the update.")
+        if drop:
+            print(f"drop_revisions: {aside} entries set aside under revisions are lost from sight; "
+                  "their groups and chat_revisions go too.")
+            if insp.has_table("chat_set_aside") and insp.has_table("chat_moves"):
+                bind.execute(sa.text(
+                    "DELETE FROM chat_set_aside WHERE move_id IN "
+                    "(SELECT id FROM chat_moves WHERE direction = 'revision')"))
+            if insp.has_table("chat_moves"):
+                bind.execute(sa.text("DELETE FROM chat_moves WHERE direction = 'revision'"))
+        elif insp.has_table("chat_moves"):
+            if insp.has_table("chat_set_aside"):
+                bind.execute(sa.text(
+                    "DELETE FROM chat_moves WHERE direction = 'revision' "
+                    "AND id NOT IN (SELECT move_id FROM chat_set_aside)"))
+            else:
+                bind.execute(sa.text("DELETE FROM chat_moves WHERE direction = 'revision'"))
     op.drop_table("chat_revisions")

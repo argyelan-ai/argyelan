@@ -119,7 +119,7 @@ async def _cut_of(
 async def _save(
     db: AsyncSession, revision_id: uuid.UUID, chat_id: uuid.UUID, kind: str, *, anchor_key: str | None,
     anchor_ref: str | None, leaf_before: str | None, at: datetime, line: dict[str, Any],
-    state: str = "applied", why: str | None = None,
+    session_id: uuid.UUID | None = None, state: str = "applied", why: str | None = None,
 ) -> ChatRevision:
     row = await db.get(ChatRevision, revision_id)
     if row is None:
@@ -128,6 +128,8 @@ async def _save(
         )
         db.add(row)
     row.kind = kind
+    if session_id is not None and row.session_id is None:
+        row.session_id = session_id
     row.anchor_key = anchor_key
     row.anchor_ref = anchor_ref
     row.leaf_before = leaf_before
@@ -156,7 +158,9 @@ def _unclear_why_target(line: dict[str, Any]) -> tuple[uuid.UUID | None, str]:
         return None, "bad_undo_of"
 
 
-async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> tuple[ChatRevision | None, str]:
+async def apply_line(
+    db: AsyncSession, chat: Chat, line: dict[str, Any], session_id: uuid.UUID | None = None,
+) -> tuple[ChatRevision | None, str]:
     """Read one ``revised`` journal line. Called under the chat's lock, in the
     same transaction as the entries of the piece. Does not commit.
 
@@ -193,13 +197,14 @@ async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> tupl
         if found is None:
             return await _save(
                 db, revision_id, chat.id, kind, anchor_key=anchor_key, anchor_ref=anchor_ref,
-                leaf_before=leaf_before, at=at, line=line, state="unclear", why="unknown_anchor",
+                leaf_before=leaf_before, at=at, line=line, session_id=session_id,
+                state="unclear", why="unknown_anchor",
             ), UNCLEAR
         await _ensure_move(db, chat.id, revision_id, at)
         await write.set_aside(db, chat, revision_id, _cut(found.ts, int(found.seq), _message_id(anchor_key)))
         return await _save(
             db, revision_id, chat.id, kind, anchor_key=anchor_key, anchor_ref=anchor_ref,
-            leaf_before=leaf_before, at=at, line=line,
+            leaf_before=leaf_before, at=at, line=line, session_id=session_id,
         ), APPLIED
 
     # undo: only undo_of names the revision; a missing or unknown target
@@ -210,7 +215,8 @@ async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> tupl
         logger.warning("chat %s: undo %s names a revision of another chat; line rejected", chat.id, revision_id)
         return await _save(
             db, revision_id, chat.id, "undo", anchor_key=anchor_key, anchor_ref=anchor_ref,
-            leaf_before=leaf_before, at=at, line=line, state="unclear", why="foreign_target",
+            leaf_before=leaf_before, at=at, line=line, session_id=session_id,
+            state="unclear", why="foreign_target",
         ), UNCLEAR
     if why is None and target_id is not None and target_row is None:
         move = await db.get(ChatMove, target_id)
@@ -224,15 +230,21 @@ async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> tupl
     if why is not None:
         return await _save(
             db, revision_id, chat.id, "undo", anchor_key=anchor_key, anchor_ref=anchor_ref,
-            leaf_before=leaf_before, at=at, line=line, state="unclear", why=why,
+            leaf_before=leaf_before, at=at, line=line, session_id=session_id,
+            state="unclear", why=why,
         ), UNCLEAR
 
     target_key = (target_row.anchor_key if target_row is not None else None) or anchor_key
     target_ref = (target_row.anchor_ref if target_row is not None else None) or anchor_ref
     cut = await _cut_of(db, chat.id, target_id, target_key)
-    if cut is not None:
-        await _ensure_move(db, chat.id, revision_id, at)
-        await write.set_aside(db, chat, revision_id, _cut(cut[0], cut[1], _message_id(target_key)))
+    if cut is None:
+        return await _save(
+            db, revision_id, chat.id, "undo", anchor_key=target_key, anchor_ref=target_ref,
+            leaf_before=leaf_before, at=at, line=line, session_id=session_id,
+            state="unclear", why="anchor_gone",
+        ), UNCLEAR
+    await _ensure_move(db, chat.id, revision_id, at)
+    await write.set_aside(db, chat, revision_id, _cut(cut[0], cut[1], _message_id(target_key)))
     await write.put_back(db, chat, target_id, _aside.c.chat_id == chat.id)
     if target_row is not None:
         target_row.undone_by = revision_id
@@ -240,5 +252,5 @@ async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> tupl
         await db.flush()
     return await _save(
         db, revision_id, chat.id, "undo", anchor_key=target_key, anchor_ref=target_ref,
-        leaf_before=leaf_before, at=at, line=line,
+        leaf_before=leaf_before, at=at, line=line, session_id=session_id,
     ), APPLIED
