@@ -46,7 +46,7 @@ is the short path. Where the project is heading and the rules it builds by:
 | [Runtimes](concepts/runtimes.md) | Claude vs. OpenAI-compatible, harness decoupling, switching |
 | [Dispatch lifecycle](concepts/dispatch-lifecycle.md) | ACK handshake, watchdogs, re-assignment, review gates, recovery |
 | [Scopes & security](concepts/scopes-and-security.md) | The 21 per-agent scopes, tokens, vault, localhost-first networking |
-| [Devices a chat may use](concepts/devices-a-chat-may-use.md) | A machine you own a chat may use (still being built, switched off) |
+| [Devices a chat may use](concepts/devices-a-chat-may-use.md) | A machine you own a chat may use (off by default) |
 | [Knowledge](concepts/knowledge.md) | Vault, board memory, lessons, hybrid search, insights |
 
 ## How-tos — get something done

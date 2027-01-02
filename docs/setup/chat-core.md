@@ -42,8 +42,8 @@ Measured on 23 December 2026, three runs in a throwaway box of the agents' image
 
 `PLACES_PER_CHAT`, `CHAT_PROJECTS` and `CHAT_DEVICES` sit in `.env` beside these lines and are off by
 default. `CHAT_PROJECTS` needs `PLACES_PER_CHAT=true` and `CHAT_CORE_MODE=on`. `CHAT_DEVICES` needs
-the same two; it is still being built and has no page yet, and its contract is
-[chat-devices.md](../specs/chat-devices.md).
+the same two; it has Settings › Devices, the admin routes and `mc device` in a chat's computer, and its
+contract is [chat-devices.md](../specs/chat-devices.md).
 
 ## Switch it on
 

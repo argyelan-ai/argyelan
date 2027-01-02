@@ -91,7 +91,7 @@ The rule of thumb: a system token for a provider (LLM key, GitHub, Discord) is a
 
 Agents cannot currently *create* credentials — you add them in the UI. That is a known gap, not an oversight.
 
-Devices a chat may use (`CHAT_DEVICES`, off by default, still being built) keep MC's private key for each device as an `ssh_key` credential in this vault, encrypted with `SECRETS_ENCRYPTION_KEY`. The chat never receives the key. See [Devices a chat may use](devices-a-chat-may-use.md).
+Devices a chat may use (`CHAT_DEVICES`, off by default) keep MC's private key for each device as an `ssh_key` credential in this vault, encrypted with `SECRETS_ENCRYPTION_KEY`. The chat never receives the key. In an open window a misled chat can do all that the device account can and reach the home network through the PC; a scheduled task or service a command made outlives the window. See [Devices a chat may use](devices-a-chat-may-use.md).
 
 ## Docker access
 

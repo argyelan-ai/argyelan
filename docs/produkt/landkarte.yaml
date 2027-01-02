@@ -931,8 +931,8 @@ internal:
   # on the chat itself (/chat-record/chats/{chat_id}/project).
   - "endpoint:GET /api/v1/chat-projects"
   # ADR-129: devices a chat may use, part 3: set one up, check it, lock it, take
-  # its access away. Behind CHAT_DEVICES (default off); its page comes later and
-  # makes this a feature of its own. The report is the one route without a login.
+  # its access away. Behind CHAT_DEVICES (default off); Settings › Devices sets
+  # them up. The report is the one route without a login.
   - "endpoint:* /api/v1/devices"
   - "endpoint:* /api/v1/devices/*"
   - "endpoint:POST /api/v1/device-setup/report"
@@ -957,8 +957,9 @@ internal:
   - "table:places"
   # Devices a chat may use (docs/specs/chat-devices.md, migration 0255): the
   # access to a machine, the windows a chat got, the commands in them. Behind
-  # CHAT_DEVICES (default off; needs PLACES_PER_CHAT and CHAT_CORE_MODE=on);
-  # still being built. Tables only; nothing writes them yet and no screen shows them.
+  # CHAT_DEVICES (default off; needs PLACES_PER_CHAT and CHAT_CORE_MODE=on).
+  # Used by the admin routes, Settings › Devices and `mc device` in a chat's
+  # computer.
   - "table:device_access"
   - "table:device_visits"
   - "table:device_runs"

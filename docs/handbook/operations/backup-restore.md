@@ -148,9 +148,9 @@ The first line of the output is `MC-ENV-BACKUP v1`; the rest is the `.env`.
 
 ## Devices a chat may use
 
-This covers the `CHAT_DEVICES` feature. It is still being built and switched off (`CHAT_DEVICES` off by
-default; it needs `PLACES_PER_CHAT` and `CHAT_CORE_MODE=on`), and its settings
-page does not exist yet. See
+This covers the `CHAT_DEVICES` feature. It is off by default: `CHAT_DEVICES`
+is off and needs `PLACES_PER_CHAT` and `CHAT_CORE_MODE=on`. Settings › Devices
+sets a PC up and takes it away. See
 [Devices a chat may use](../concepts/devices-a-chat-may-use.md).
 
 **What a backup holds.** The database dump (the whole `mission_control`
@@ -162,8 +162,13 @@ vault (`credentials.encrypted_data`, Fernet with `SECRETS_ENCRYPTION_KEY`);
 is encrypted with your passphrase; without it a restore
 cannot decrypt those keys on another machine.
 
-**Restore.** The contract says that restoring a backup ends every open window
-and ask (`restored`) and marks a running command `unknown`
+**Restore.** Before it swaps the database, `backup.sh` runs this in the
+restored dump: every `device_visits` row in state `asked` or `open` becomes
+`ended` with `ended_why = 'restored'` and `ended_at = now()`; every
+`device_runs` row in state `running` becomes `unknown` with
+`reason = 'restarted'`. It does this only when the device tables exist in that
+dump (`to_regclass`). So no window or ask is open after a restore, and a
+command that was running is `unknown` and never repeated
 ([chat-devices.md](../../specs/chat-devices.md), "What ends a running
 command").
 
