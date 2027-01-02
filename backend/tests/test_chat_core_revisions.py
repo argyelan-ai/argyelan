@@ -39,7 +39,10 @@ from tests.test_chat_core_handover import moved_case, place  # noqa: F401
 from tests.test_chat_core_write import _db
 from tests.test_chat_record import flag_on, host_home  # noqa: F401
 
-pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("flag_on", "from_before")]
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("flag_on", "from_before"),
+]
 
 ADMIN = type("U", (), {"role": "admin", "id": None})()
 
@@ -707,12 +710,12 @@ async def test_revision_undo_of_missing_target_is_unclear(tmp_path):
 
 
 async def chain(tmp_path, leaf, anchors=True):
-    """leaf=True: leaf_after is the left leaf; False: it is the mark's own id."""
+    """leaf=True: leaf_after is the left leaf; False: it is the marker's own id."""
     j, c = await start(tmp_path)
     await feed(j, c, *turn(j, "t1", "m1", "one", answer="a1"), *turn(j, "t2", "m2", "A", answer="aA"))
     ids = [uuid.uuid4() for _ in range(6)]
     targets = {2: ids[1], 3: ids[0], 5: ids[4]}
-    la = lambda x, i: x if leaf else f"mark{i}"
+    la = lambda x, i: x if leaf else f"marker{i}"
 
     def rv(i, kind, m, b, a):
         more = {"undo_of": str(targets[i])} if kind == "undo" else {}
@@ -1037,7 +1040,11 @@ async def test_last_stops_keep_only_the_newest_twenty(tmp_path):
 @pytest.mark.postgres
 @pytest.mark.parametrize("case", [
     "compact", "four",
-    pytest.param("image", marks=pytest.mark.skip(reason="recorded image media file is not in the fixture")),
+    pytest.param(
+        "image",
+        marks=
+        pytest.mark.skip(reason="recorded image media file is not in the fixture"),
+    ),
     "plan", "queue", "slash", "stop", "story", "tools", "wake", "restart-1", "kill-1",
 ])
 async def test_recorded_real_session_revision_and_undo(place, case):  # noqa: F811

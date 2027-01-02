@@ -56,7 +56,7 @@ Input `{revision_id, kind, anchor_ref, expect_last_ref}`; `undo` gives
 `{target_leaf}` instead of `anchor_ref`.
 
 1. Drain the extension's own report queue first.
-2. If a mark with this `revision_id` is already on the active branch, move
+2. If a marker with this `revision_id` is already on the active branch, move
    nothing and report the stored result.
 3. Call `ctx.navigateTree(target, {summarize: false})`. The decisive check is
    a **synchronous** `session_before_tree` handler armed for this command
@@ -68,9 +68,9 @@ Input `{revision_id, kind, anchor_ref, expect_last_ref}`; `undo` gives
    example a web server) does not refuse.
 4. Directly after it, with no await in between:
    `api.appendEntry("mc-revision", {revision_id, kind, anchor_ref, leaf_before, at})`.
-   Without the mark a killed process loads the old place.
+   Without the marker a killed process loads the old place.
 5. Check idle once more. A turn has begun by itself: go back to `leaf_before`,
-   mark it, report `refused: busy`.
+   note it, report `refused: busy`.
 6. For `kind` `edit` or `again`, if the abandoned path used tools or has
    running commands: one hidden entry for the model, in English: files may
    have changed since, and which background commands still run. That is why
@@ -262,7 +262,7 @@ The second review closed the earlier findings and added these small changes:
   revision with nothing aside still travels by its session binding.
 - An undo whose anchor position is gone (`cut is None`) moves nothing and is
   recorded `unclear` with `why = anchor_gone`; nothing is put back.
-- A session with an unclear revision gets its own `last_error` mark
+- A session with an unclear revision gets its own `last_error` marker
   `revision_unclear`, which clears once no revision of that session is unclear.
 - A repeated `revised` line of an already undone revision does not clear a
   restored `lastStop`; `lastStops` keeps only the newest 20 a later undo can
