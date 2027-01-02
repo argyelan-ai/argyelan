@@ -65,10 +65,12 @@ CODE_STATUS = {
     "too_long": 422,
     "bad_request": 422,
     "bad_slug": 409,
+    "not_ready": 409,
 }
 
 _removal_due: dict[uuid.UUID, float] = {}
 _removal_waits: dict[uuid.UUID, float] = {}
+_removal_hold_logged: set[uuid.UUID] = set()
 _removal_wake_event: asyncio.Event | None = None
 _removal_wake_loop: asyncio.AbstractEventLoop | None = None
 
@@ -639,6 +641,7 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
     script = """& {
   $ErrorActionPreference = 'Stop'
   $ProgressPreference = 'SilentlyContinue'
+  if ($env:SystemRoot -ne 'C:\\Windows') { throw 'Argyelan needs Windows installed in C:\\Windows; this command was not run.' }
   # MEASURED prerequisite: these actions need administrator rights.
   if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this command in an administrator PowerShell.' }
   $name = '__ACCOUNT__'
@@ -653,6 +656,7 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   $u = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
   # Never touch an account of the same name that does not carry our tag (MEASURED rule).
   if ($u -and (($u.Description -as [string]) -notlike "*$tag*")) { throw "An account '$name' exists that Argyelan does not manage; nothing was changed." }
+  try {
   if ($u) {
     $sid = $u.SID.Value
     Disable-LocalUser -Name $name
@@ -661,7 +665,8 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
     if ($folder) {
       $ssh = Join-Path $folder '.ssh'
       $keys = Join-Path $ssh 'authorized_keys'
-      if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys)) { throw "The profile, .ssh or authorized_keys of '$name' is a reparse point; the account is disabled and nothing else was changed." }
+      $hive = Join-Path $folder 'NTUSER.DAT'
+      if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys) -or (Reparse $hive)) { throw "The profile, .ssh, authorized_keys or NTUSER.DAT of '$name' is a reparse point; the account is disabled and nothing else was changed." }
     }
   }
   # NOT MEASURED: installing/enabling OpenSSH Server was not in the measured scripts.
@@ -670,10 +675,12 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
     $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($cap -and $cap.State -ne 'Installed') { Add-WindowsCapability -Online -Name $cap.Name | Out-Null }
     $fw = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
-    if (-not $fw) { New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null }
+    if (-not $fw) { New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' -Profile Private,Domain -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null }
     $svc = Get-Service -Name sshd -ErrorAction SilentlyContinue
     if (-not $svc) { throw 'OpenSSH server is still missing after install.' }
   }
+  try { $netPublic = @(Get-NetConnectionProfile -ErrorAction Stop | Where-Object { $_.NetworkCategory -eq 'Public' }).Count -gt 0 } catch { $netPublic = $false }
+  if ($netPublic) { Write-Host 'The present network is Public; Argyelan adds the SSH rule for Private and Domain only.' }
   Set-Service -Name sshd -StartupType Automatic
   if ($svc.Status -ne 'Running') { Start-Service -Name sshd }
   $hostPub = 'C:\\ProgramData\\ssh\\ssh_host_ed25519_key.pub'
@@ -700,13 +707,25 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   }
   $sid = (Get-LocalUser -Name $name).SID.Value
   # No administrator rights: standard Users only; all other local groups are removed.
+  $groupsOk = $true
   Get-LocalGroup | Where-Object { $_.SID.Value -ne 'S-1-5-32-545' } | ForEach-Object {
     $gid = $_.SID
-    $inGroup = @(Get-LocalGroupMember -SID $gid -ErrorAction SilentlyContinue | Where-Object { $_.SID.Value -eq $sid })
-    if ($inGroup) { Remove-LocalGroupMember -SID $gid -Member $name -ErrorAction SilentlyContinue }
+    try {
+      $inGroup = @(Get-LocalGroupMember -SID $gid -ErrorAction Stop | Where-Object { $_.SID.Value -eq $sid })
+      if ($inGroup.Count) { Remove-LocalGroupMember -SID $gid -Member $name -ErrorAction Stop }
+    } catch {
+      try {
+        Remove-LocalGroupMember -SID $gid -Member $name -ErrorAction Stop
+        try {
+          $still = @(Get-LocalGroupMember -SID $gid -ErrorAction Stop | Where-Object { $_.SID.Value -eq $sid })
+          if ($still.Count) { $groupsOk = $false }
+        } catch { }
+      } catch { $groupsOk = $false }
+    }
   }
-  $inUsers = @(Get-LocalGroupMember -SID 'S-1-5-32-545' -ErrorAction SilentlyContinue | Where-Object { $_.SID.Value -eq $sid })
-  if (-not $inUsers) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name }
+  try { $inUsers = @(Get-LocalGroupMember -SID 'S-1-5-32-545' -ErrorAction Stop | Where-Object { $_.SID.Value -eq $sid }) } catch { $inUsers = @() }
+  if (-not $inUsers) { try { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $name -ErrorAction Stop } catch { throw "Argyelan could not put '$name' into the Users group." } }
+  if (-not $groupsOk) { throw "Argyelan could not remove '$name' from every other local group." }
   # MEASURED: profile, folder and key file of the account.
   Add-Type -Namespace A -Name Profil -MemberDefinition '[DllImport("userenv.dll", CharSet=CharSet.Unicode)] public static extern int CreateProfile(string sid, string user, System.Text.StringBuilder path, uint size);'
   $reg = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$sid"
@@ -719,7 +738,21 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   }
   $ssh = Join-Path $folder '.ssh'
   $keys = Join-Path $ssh 'authorized_keys'
-  if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys)) { throw "The profile, .ssh or authorized_keys of '$name' is a reparse point; the account is disabled and nothing else was changed." }
+  $hive = Join-Path $folder 'NTUSER.DAT'
+  if ((Reparse $folder) -or (Reparse $ssh) -or (Reparse $keys) -or (Reparse $hive)) { throw "The profile, .ssh, authorized_keys or NTUSER.DAT of '$name' is a reparse point; the account is disabled and nothing else was changed." }
+  if ($u) {
+    $loaded = Test-Path -LiteralPath "Registry::HKEY_USERS\$sid"
+    if (-not $loaded) {
+      if (-not (Test-Path -LiteralPath $hive)) { throw "The profile hive of '$name' is missing; the account stays disabled." }
+      reg load "HKU\ArgRenew-$sid" $hive | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "Argyelan could not load the profile hive of '$name'; the account stays disabled." }
+      $root = "Registry::HKEY_USERS\ArgRenew-$sid"
+    } else {
+      $root = "Registry::HKEY_USERS\$sid"
+    }
+    try { Remove-Item -LiteralPath "$root\Software\Microsoft\Command Processor" -Recurse -Force -ErrorAction SilentlyContinue } finally { if (-not $loaded) { reg unload "HKU\ArgRenew-$sid" | Out-Null } }
+    Get-ScheduledTask | Where-Object { $_.Principal.UserId -and ((($_.Principal.UserId -split '[\\\\/]')[-1]) -in @($name, $sid)) } | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath $_.TaskPath -Confirm:$false }
+  }
   [void](New-Item -ItemType Directory -Path $ssh -Force)
   if (Test-Path -LiteralPath $keys) { Remove-Item -LiteralPath $keys -Force }
   [IO.File]::WriteAllText($keys, "restrict $pub`n")
@@ -732,12 +765,24 @@ def setup_command(base_url: str, word: str, public_key: str) -> str:
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $body = @{ word = $word; hostKey = $hostKey } | ConvertTo-Json -Compress
   try {
-    $r = Invoke-WebRequest -Uri "$base/api/v1/device-setup/report" -Method Post -ContentType 'application/json' -Body $body -MaximumRedirection 0 -UseBasicParsing
-    if ($r.StatusCode -lt 200 -or $r.StatusCode -ge 300) { throw "HTTP $($r.StatusCode)" }
+    $r = Invoke-WebRequest -Uri "$base/api/v1/device-setup/report" -Method Post -ContentType 'application/json' -Body $body -MaximumRedirection 0 -UseBasicParsing -ErrorAction Stop
+    $http = [int]$r.StatusCode
+    if ($http -lt 200 -or $http -ge 300) { throw "HTTP $http" }
     Write-Host 'Argyelan has the host key.'
   } catch {
-    try { Set-Clipboard -Value $hostKey } catch { Write-Host "Host key line: $hostKey" }
-    Write-Host 'Argyelan could not be reached. The host key line is on the clipboard; paste it into Argyelan under Devices (host key) to finish setup.'
+    $http = 0
+    if ($_.Exception.Response -and $_.Exception.Response.StatusCode) { try { $http = [int]$_.Exception.Response.StatusCode } catch { $http = 0 } }
+    if (-not $http -and "$($_.Exception.Message)" -match 'HTTP (\d{3})') { $http = [int]$Matches[1] }
+    if ($http -ge 400 -and $http -lt 500) {
+      Write-Host 'This setup command is too old; create a new one in Argyelan and run it.'
+    } else {
+      try { Set-Clipboard -Value $hostKey } catch { Write-Host "Host key line: $hostKey" }
+      Write-Host 'Argyelan could not be reached. The host key line is on the clipboard; paste it into Argyelan under Devices (host key) to finish setup.'
+    }
+  }
+  } catch {
+    if ($u) { throw "Argyelan could not renew '$name'; the account stays disabled: $($_.Exception.Message)" }
+    throw
   }
 }"""
     script = (script.replace('__ACCOUNT__', ACCOUNT).replace('__TAG__', ACCOUNT_MARK)
@@ -759,6 +804,8 @@ async def setup_device(session: AsyncSession, ident: object) -> dict:
     access = await session.get(DeviceAccess, host.id)
     if access is None:
         raise Refused("device_unknown", 404)
+    if access.state == "removing":
+        raise Refused("not_ready")
     base = https_base_url()
     if base is None:
         raise Refused("https_needed")
@@ -779,10 +826,6 @@ async def setup_device(session: AsyncSession, ident: object) -> dict:
         public, _ = _credential_key(credential)
     if public is None:
         raise Refused("no_key")
-    if access.state == "removing":
-        access.state = "waiting"
-        access.removing_since = None
-        _forget_removal_schedule(host.id)
     word = secrets.token_urlsafe(WORD_BYTES)
     try:
         command = setup_command(base, word, public)
@@ -798,6 +841,17 @@ async def setup_device(session: AsyncSession, ident: object) -> dict:
         await session.rollback()
         raise Refused("device_known") from None
     return {"word": word, "command": command, "setup": access.state}
+
+
+async def _write_key_update(session: AsyncSession, host_id: uuid.UUID, host_key: str, state: str) -> None:
+    """Write the key, state, times and void word in one explicit UPDATE."""
+    now = utcnow()
+    await session.execute(
+        update(DeviceAccess)
+        .where(DeviceAccess.host_id == host_id)
+        .values(host_key=host_key, host_key_at=now, state=state,
+                setup_hash=None, setup_until=None, updated_at=now)
+    )
 
 
 def _expected_of(access: DeviceAccess, *, host_key: str | None = None,
@@ -868,26 +922,19 @@ async def _probe_and_store(session: AsyncSession, host_id: uuid.UUID, target: Ta
 async def set_host_key(session: AsyncSession, ident: object, line: object, route: str) -> dict:
     switched_on()
     host, access = await get_device(session, ident)
+    if access.state == "removing":
+        raise Refused("not_ready")
     canon = canonical_host_key(line)
     if canon is None:
         raise Refused("bad_host_key")
     changed = access.host_key != canon
-    now = utcnow()
-    new_state = "waiting" if changed or access.state == "removing" else access.state
+    new_state = "waiting" if changed else access.state
     expected = _expected_of(access, host_key=canon, state=new_state)
     target = _target(access.system, access.address, access.account, canon, access.credential_id)
     try:
-        access.host_key = canon
-        access.host_key_at = now
-        access.setup_hash = None
-        access.setup_until = None
-        if access.state == "removing":
-            access.state = "waiting"
-            access.removing_since = None
+        await _write_key_update(session, host.id, canon, new_state)
         if changed:
-            access.state = "waiting"
             await end_use(session, host.id, "key_changed")
-        access.updated_at = now
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -929,8 +976,17 @@ async def lock_device(session: AsyncSession, ident: object, locked: bool | None)
     return await device_view(session, host, access)
 
 
-async def _finalize_removal(session: AsyncSession, host_id: uuid.UUID) -> bool:
+async def _finalize_removal(session: AsyncSession, host_id: uuid.UUID, *, ignore_holds: bool = False) -> bool:
     """Delete access and key, hide the host; one transaction, race safe."""
+    if not ignore_holds:
+        held = (await session.exec(
+            select(DeviceRun.id).where(DeviceRun.host_id == host_id, DeviceRun.holds.is_(True))
+        )).first()
+        if held is not None:
+            if host_id not in _removal_hold_logged:
+                logger.warning("device removal of %s waits for a run that still holds it", host_id)
+                _removal_hold_logged.add(host_id)
+            return False
     done = await session.execute(
         delete(DeviceAccess).where(DeviceAccess.host_id == host_id, DeviceAccess.state == "removing")
         .returning(DeviceAccess.credential_id)
@@ -953,6 +1009,7 @@ async def _finalize_removal(session: AsyncSession, host_id: uuid.UUID) -> bool:
         await session.delete(credential)
     await _purge_old_visits(session, host_id)
     await session.commit()
+    _removal_hold_logged.discard(host_id)
     return True
 
 
@@ -992,10 +1049,11 @@ async def delete_device(session: AsyncSession, ident: object, *, forget: bool = 
             access.setup_until = None
             await end_use(session, host.id, "removed")
             await session.commit()
-        await _finalize_removal(session, host.id)
+        await _finalize_removal(session, host.id, ignore_holds=True)
         _forget_removal_schedule(host.id)
         host = await session.get(Host, host.id)
         return await device_view(session, host, None, with_visits=False)
+    never_issued = access.host_key is None
     if access.state != "removing":
         access.state = "removing"
         access.removing_since = utcnow()
@@ -1008,7 +1066,14 @@ async def delete_device(session: AsyncSession, ident: object, *, forget: bool = 
         except IntegrityError:
             await session.rollback()
             raise Refused("device_known") from None
-    _forget_removal_schedule(host.id)
+    if never_issued:
+        if await _finalize_removal(session, host.id):
+            _forget_removal_schedule(host.id)
+            host = await session.get(Host, host.id)
+            return await device_view(session, host, None, with_visits=False)
+        _schedule_removal(host.id, time.monotonic())
+    else:
+        _forget_removal_schedule(host.id)
     wake_removal()
     return await device_view(session, host, access)
 
@@ -1074,7 +1139,9 @@ async def report_setup(session: AsyncSession, word: object, host_key: object, ro
     """Redeem one word and pin the reported key, in one atomic step."""
     if not enabled():
         raise _no_word()
-    text = word if isinstance(word, str) else ""
+    if not isinstance(word, str) or not _WORD.fullmatch(word):
+        raise _no_word()
+    text = word
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     now = utcnow()
     fetched = await session.execute(
@@ -1105,12 +1172,9 @@ async def report_setup(session: AsyncSession, word: object, host_key: object, ro
     expected = _expected_of(access, host_key=canon, state=new_state)
     target = _target(access.system, access.address, access.account, canon, access.credential_id)
     try:
-        access.host_key = canon
-        access.host_key_at = utcnow()
+        await _write_key_update(session, host_id, canon, new_state)
         if changed:
-            access.state = "waiting"
             await end_use(session, host_id, "key_changed")
-        access.updated_at = utcnow()
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -1125,31 +1189,29 @@ async def report_setup(session: AsyncSession, word: object, host_key: object, ro
 # ── removal in the background ───────────────────────────────────────────────
 
 
-def _remove_command(account: str, public_key: str) -> str:
+def _remove_command(account: str, public_key: str | None = None) -> str:
     if not _ACCOUNT.fullmatch(account or ""):
         raise ValueError("account")
-    if not isinstance(public_key, str) or not _PUBKEY.fullmatch(public_key):
-        raise ValueError("public key")
-    canon = canonical_host_key(public_key)
-    if canon != public_key:
-        raise ValueError("public key")
-    _kind, body = canon.split(" ", 1)
-    return f"""$ErrorActionPreference = 'Stop'
-$name = '{account}'
-$u = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
-if (-not $u) {{ exit 0 }}
-$sid = $u.SID.Value
-$folder = (Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\$sid" -ErrorAction SilentlyContinue).ProfileImagePath
-if (-not $folder) {{ exit 0 }}
-$ssh = Join-Path $folder '.ssh'
-$keys = Join-Path $ssh 'authorized_keys'
-if (-not (Test-Path -LiteralPath $keys)) {{ exit 0 }}
-$body = '{body}'
-$pattern = '(^|\\s)ssh-ed25519 ' + [regex]::Escape($body) + '(\\s|$)'
-$lines = @([IO.File]::ReadAllLines($keys))
-$left = @($lines | Where-Object {{ -not ($_ -match $pattern) }})
-if ($left.Count -ne $lines.Count) {{ [IO.File]::WriteAllLines($keys, [string[]]$left) }}
-exit 0"""
+    if public_key is not None:
+        if not isinstance(public_key, str) or not _PUBKEY.fullmatch(public_key):
+            raise ValueError("public key")
+        canon = canonical_host_key(public_key)
+        if canon != public_key:
+            raise ValueError("public key")
+    return """$ErrorActionPreference = 'Stop'
+try {
+  $folder = $env:USERPROFILE
+  if (-not $folder) { exit 20 }
+  $ssh = Join-Path $folder '.ssh'
+  if (-not (Test-Path -LiteralPath $ssh)) { exit 0 }
+  $item = Get-Item -LiteralPath $ssh -Force -ErrorAction Stop
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 21 }
+  foreach ($child in @(Get-ChildItem -LiteralPath $ssh -Force -ErrorAction Stop)) {
+    Remove-Item -LiteralPath $child.FullName -Recurse -Force -ErrorAction Stop
+  }
+  if (@(Get-ChildItem -LiteralPath $ssh -Force -ErrorAction Stop).Count -ne 0) { exit 22 }
+  exit 0
+} catch { exit 23 }"""
 
 
 async def _reading_of_removing() -> list[dict]:
@@ -1169,13 +1231,23 @@ async def _reading_of_removing() -> list[dict]:
         return out
 
 
+async def _finalize_in_db(host_id: uuid.UUID) -> bool:
+    from app.database import async_session_maker
+
+    async with async_session_maker() as session:
+        return await _finalize_removal(session, host_id)
+
+
 async def removal_round(force: bool = False) -> bool:
     """Try every due device in ``removing`` once. True while one is still removing."""
+    if not enabled():
+        return False
     items = await _reading_of_removing()
     ids = {item["host_id"] for item in items}
     for stale in list(set(_removal_due) | set(_removal_waits)):
         if stale not in ids:
             _forget_removal_schedule(stale)
+    _removal_hold_logged.intersection_update(ids)
     now = time.monotonic()
     still = False
     for item in items:
@@ -1183,12 +1255,20 @@ async def removal_round(force: bool = False) -> bool:
         if not force and _removal_due.get(host_id, 0.0) > now:
             still = True
             continue
-        if not item["host_key"] or not item["public_key"]:
-            _schedule_removal(host_id, now)
-            still = True
+        if not item["host_key"]:
+            try:
+                finalized = await _finalize_in_db(host_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.error("device removal finalize of %s failed: %s", host_id, type(exc).__name__)
+                finalized = False
+            if finalized:
+                _forget_removal_schedule(host_id)
+            else:
+                _schedule_removal(host_id, now)
+                still = True
             continue
         try:
-            script = _remove_command(item["account"], item["public_key"])
+            script = _remove_command(item["account"])
         except ValueError:
             _schedule_removal(host_id, now)
             still = True
@@ -1200,28 +1280,40 @@ async def removal_round(force: bool = False) -> bool:
             return True
 
         stop = asyncio.Event()
-        done = False
+        verified = False
         try:
             ended = await device_exec.run(target, script, REMOVE_LIMIT_S, started=yes, stop=stop)
-            done = ended.word == "done" and ended.exit_code == 0
         except device_exec.NoKey:
-            done = False
+            verified = False
         except device_exec.Unreachable as exc:
-            done = exc.why == "refused"
+            verified = exc.why == "refused"
         except Exception as exc:  # noqa: BLE001 — one bad device must not stop the round
             logger.warning("device removal of %s failed: %s", host_id, type(exc).__name__)
-            done = False
-        if done:
-            from app.database import async_session_maker
+            verified = False
+        else:
+            if ended.word == "done" and ended.exit_code == 0:
+                # Done is no proof: connect once more; only a refused key finishes.
+                try:
+                    await device_exec.check(target)
+                    verified = False
+                except device_exec.NoKey:
+                    verified = False
+                except device_exec.Unreachable as exc:
+                    verified = exc.why == "refused"
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("device removal proof of %s failed: %s", host_id, type(exc).__name__)
+                    verified = False
+        if verified:
             try:
-                async with async_session_maker() as session:
-                    await _finalize_removal(session, host_id)
+                finalized = await _finalize_in_db(host_id)
             except Exception as exc:  # noqa: BLE001
                 logger.error("device removal finalize of %s failed: %s", host_id, type(exc).__name__)
+                finalized = False
+            if finalized:
+                _forget_removal_schedule(host_id)
+            else:
                 _schedule_removal(host_id, now)
                 still = True
-            else:
-                _forget_removal_schedule(host_id)
         else:
             _schedule_removal(host_id, now)
             still = True

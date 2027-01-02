@@ -51,8 +51,9 @@ def starter(compiler: str = "", **calls: str) -> str:
                             "$i=New-Object IO.StreamReader([Console]::OpenStandardInput(),$u)", text("start"))
     source, jobs = re.subn(r"(?m)^\$d=.*\nAdd-Type .*$",
                            lambda _: compiler or f"Add-Type -TypeDefinition '{job}'", source)
-    assert (pipes, jobs, source.count("powershell.exe")) == (1, 1, 1)
-    return source.replace("powershell.exe", "pwsh")
+    full = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    assert (pipes, jobs, source.count(full)) == (1, 1, 1)
+    return source.replace(full, "pwsh")
 
 
 def pwsh(source: str, lines: str = "") -> str:

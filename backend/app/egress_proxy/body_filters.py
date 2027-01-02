@@ -756,7 +756,7 @@ def _mc_place_install(body: bytes, *, model: str = "") -> FilteredBody:
 # Base64 (canonical, padded) of UTF-8, at most 200 and 5600 bytes decoded.
 MAX_DEVICE_WHY_BYTES = 200
 MAX_DEVICE_SCRIPT_BYTES = 5600
-DEVICE_SLUG_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+from app.egress_proxy.slug import SLUG_RE as DEVICE_SLUG_RE
 
 
 def _device_base64_text(v: Any, limit: int) -> str:

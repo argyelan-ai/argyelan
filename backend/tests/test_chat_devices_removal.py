@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import uuid
@@ -114,12 +115,23 @@ async def test_removing_runs_script_and_forgets_only_when_key_is_off(client, dev
     assert r.state == "unknown" and r.holds is True
     assert r.stop_asked_at is not None and r.ended_at is None
 
-    assert await chat_devices.removal_round() is False
+    async def removes_key(dev, process, n: bytes) -> None:
+        await dev.hears(process)  # the script line
+        dev.fits = []  # the next connection must refuse MC's key
+        process.stdout.write(b"\r\n" + n + b" end 0 done 1\r\n")
+        await dev.hears(process)
+
+    device.talk = removes_key
+    assert await chat_devices.removal_round() is True  # the unknown run still holds it
     assert device.received, "the removal script never reached the device"
     script = base64.b64decode(device.received[0].split(b" ")[1]).decode("utf-8")
-    body = pub(KEY).split(" ", 1)[1]
-    assert body in script and "authorized_keys" in script and "WriteAllLines" in script
-    assert "-not ($_ -match $pattern)" in script
+    assert "$env:USERPROFILE" in script and "Get-ChildItem" in script and "Remove-Item" in script
+    assert "Get-LocalUser" not in script and "authorized_keys" not in script
+    async with AsyncSession(test_engine, expire_on_commit=False) as s:
+        row = await s.get(DeviceRun, run_id)
+        row.holds = False
+        await s.commit()
+    assert await chat_devices.removal_round(force=True) is False
 
     async with AsyncSession(test_engine, expire_on_commit=False) as s:
         assert await s.get(DeviceAccess, host.id) is None
@@ -159,27 +171,21 @@ async def test_off_device_stays_removing_and_round_returns_pending(client, devic
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs pwsh")
-async def test_removal_script_takes_only_mc_key_line_off_the_file(tmp_path):
+async def test_removal_script_takes_the_whole_key_folder_off(tmp_path):
     profile = tmp_path / "profile"
     ssh = profile / ".ssh"
     ssh.mkdir(parents=True)
     keys = ssh / "authorized_keys"
-    body = pub(KEY).split(" ", 1)[1]
     keys.write_text(f"restrict {pub(KEY)}\nssh-ed25519 AAAAother\n", encoding="utf-8")
+    (ssh / "id_rsa").write_text("foreign key\n", encoding="utf-8")
     script = chat_devices._remove_command("argyelan", pub(KEY))
-    mocks = (
-        "function Get-LocalUser { param($Name, $ErrorActionPreference) "
-        "[pscustomobject]@{ SID = [pscustomobject]@{ Value = 'S-1-5-18' } } }\n"
-        f"function Get-ItemProperty {{ param($Path, $ErrorActionPreference) "
-        f"[pscustomobject]@{{ ProfileImagePath = '{profile}' }} }}\n"
-    )
-    encoded = base64.b64encode((mocks + script).encode("utf-16-le")).decode()
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
     done = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-                          capture_output=True, timeout=60)
+                          capture_output=True, timeout=60,
+                          env={**os.environ, "USERPROFILE": str(profile)})
     assert done.returncode == 0, done.stderr.decode()
-    left = keys.read_text(encoding="utf-8").splitlines()
-    assert left == ["ssh-ed25519 AAAAother"]
-    assert body in pub(KEY)
+    assert not keys.exists() and not (ssh / "id_rsa").exists()
+    assert ssh.is_dir()
 
 
 async def test_forget_does_not_wait_for_the_device(client, monkeypatch):

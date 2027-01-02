@@ -18,7 +18,12 @@ follow [SemVer](https://semver.org/) with a `0.x` "expect movement" caveat.
   the key is off the device, and vault/host deletion answers `device_access_first`.
   Device slugs are lowercase ASCII in the door's form (accents transliterated,
   taken slugs numbered); existing hosts with slugs outside `[A-Za-z0-9_-]{1,64}`
-  are refused at setup with `bad_slug`. Behind `CHAT_DEVICES` (still off by default).
+  are refused at setup with `bad_slug`. Setup and removal are hardened: renewal
+  removes the account's cmd AutoRun and its scheduled tasks, setup refuses a
+  non-`C:\Windows` SystemRoot or a reparse-point hive, removal deletes the whole
+  `.ssh` key folder and proves the key is refused before finishing, and report
+  reads time out while word and key updates stay race-safe. Behind
+  `CHAT_DEVICES` (still off by default).
 - Fix: the local speech-to-text server (`scripts/stt-server`) treated a short
   sentence in a long silence as silence, so 2.4 s of speech in 45 s or 2 s in
   10 minutes came back as empty text (loudness was read at the 95th percentile

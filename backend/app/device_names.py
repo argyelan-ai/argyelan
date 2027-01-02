@@ -12,8 +12,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-#: Shared by the egress profile's path parameters and device setup.
-SLUG_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+from app.egress_proxy.slug import SLUG_RE
 
 # German umlauts are spelled out (ae/oe/ue), sharp s -> ss; common Latin
 # letters without a canonical decomposition (o-slash, ae, oe, l-stroke, ...)

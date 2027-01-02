@@ -36,7 +36,9 @@ function Enable-LocalUser { [CmdletBinding()]param($Name) say 'enable'; $global:
 function Get-LocalGroup { foreach ($s in 'S-1-5-32-544', 'S-1-5-32-545', 'S-1-5-32-555') { [pscustomobject]@{ SID = [pscustomobject]@{ Value = $s } } } }
 $global:members = @{ 'S-1-5-32-544' = [bool]$env:T_ADMIN; 'S-1-5-32-545' = $false; 'S-1-5-32-555' = [bool]$env:T_ADMIN }
 function sidtext($s) { if ($s.Value) { $s.Value } else { [string]$s } }
-function Get-LocalGroupMember { [CmdletBinding()]param($SID) if ($global:members[(sidtext $SID)]) { [pscustomobject]@{ SID = [pscustomobject]@{ Value = $env:T_SID } } } }
+function Get-LocalGroupMember { [CmdletBinding()]param($SID)
+  if ($env:T_ORPHAN -and (sidtext $SID) -ne 'S-1-5-32-545') { throw 'orphaned entries' }
+  if ($global:members[(sidtext $SID)]) { [pscustomobject]@{ SID = [pscustomobject]@{ Value = $env:T_SID } } } }
 function Remove-LocalGroupMember { [CmdletBinding()]param($SID, $Member) $global:members[(sidtext $SID)] = $false }
 function Add-LocalGroupMember { [CmdletBinding()]param($SID, $Member) $global:members[(sidtext $SID)] = $true }
 function Get-CimInstance { [CmdletBinding()]param($ClassName) [pscustomobject]@{ ProcessId = 4242 } }
@@ -50,7 +52,21 @@ Microsoft.PowerShell.Utility\Add-Type -TypeDefinition 'namespace A { public stat
 function Add-Type { }
 function Set-Clipboard { [CmdletBinding()]param($Value) say "clipboard $Value" }
 function Invoke-WebRequest { [CmdletBinding()]param($Uri, $Method, $ContentType, $Body, $MaximumRedirection, [switch]$UseBasicParsing)
-  say "report enabled=$($global:user.Enabled) $Body"; if ($env:T_OFFLINE) { throw 'no way' }; [pscustomobject]@{ StatusCode = 200 } }
+  say "report enabled=$($global:user.Enabled) $Body"
+  if ($env:T_OFFLINE) { throw 'no way' }
+  if ($env:T_STATUS) {
+    $ex = New-Object System.Exception("HTTP $($env:T_STATUS)")
+    $ex | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = [int]$env:T_STATUS })
+    throw $ex
+  }
+  [pscustomobject]@{ StatusCode = 200 } }
+function Get-NetConnectionProfile { [CmdletBinding()]param()
+  if ($env:T_PUBLIC) { [pscustomobject]@{ NetworkCategory = 'Public' } } else { [pscustomobject]@{ NetworkCategory = 'Private' } } }
+function reg { say "reg $args"; $global:LASTEXITCODE = 0 }
+function reg.exe { say "reg $args"; $global:LASTEXITCODE = 0 }
+function Get-ScheduledTask { [CmdletBinding()]param()
+  if ($env:T_TASK) { [pscustomobject]@{ TaskName = 'planted'; TaskPath = '\\'; Principal = [pscustomobject]@{ UserId = 'argyelan' } } } }
+function Unregister-ScheduledTask { [CmdletBinding()]param($TaskName, $TaskPath, [switch]$Confirm) say "untask $TaskName" }
 """
 TELL = r"""
 @{ log = @($global:log); enabled = [bool]$global:user.Enabled; members = $global:members; failed = "$failed" } | ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $env:T_OUT
@@ -63,12 +79,17 @@ def _run(tmp_path: Path, script: str, **env: str) -> dict:
     file.write_text(STAND_INS + "$failed = $null\ntry {\n" + script + "\n} catch { $failed = $_ }\n" + TELL)
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
+    (home / "NTUSER.DAT").write_text("hive", encoding="utf-8")
     ran = subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(file)], capture_output=True, text=True,
                          timeout=90, env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "T_SID": SID,
                                           "T_HOME": str(home), "T_OUT": str(out),
-                                          "SystemRoot": "/none", "ProgramFiles": "/none", **env})
+                                          "USERPROFILE": str(home),
+                                          "SystemRoot": "C:\\Windows", "ProgramFiles": "/none", **env})
     assert out.exists(), ran.stdout + ran.stderr
-    return json.loads(out.read_text())
+    told = json.loads(out.read_text())
+    told["stdout"] = ran.stdout
+    told["stderr"] = ran.stderr
+    return told
 
 
 def _setup(tmp_path: Path, **env: str) -> dict:
@@ -141,15 +162,64 @@ def test_without_a_way_to_argyelan_the_line_is_on_the_clipboard(tmp_path):
     assert f"clipboard {HOST_KEY}" in told["log"]
 
 
-def test_the_removal_takes_out_only_its_own_key(tmp_path):
+def _run_script(tmp_path: Path, script: str, **env: str) -> subprocess.CompletedProcess:
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    file = tmp_path / "r.ps1"
+    file.write_text(STAND_INS + script)
+    return subprocess.run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(file)], capture_output=True, text=True,
+                          timeout=90, env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
+                                           "USERPROFILE": str(home), "T_SID": SID,
+                                           "SystemRoot": "C:\\Windows", "ProgramFiles": "/none", **env})
+
+
+def test_the_removal_takes_out_the_whole_key_folder(tmp_path):
     keys = tmp_path / "home/.ssh/authorized_keys"
     keys.parent.mkdir(parents=True)
     keys.write_text(f"restrict {PUB}\nssh-ed25519 AAAAother me@home\n")
+    other = tmp_path / "home/.ssh/id_ed25519"
+    other.write_text("a foreign key of the chat")
     script = chat_devices._remove_command("argyelan", PUB)
-    assert script.endswith("exit 0")
-    told = _run(tmp_path, script.removesuffix("exit 0"), T_USER="Argyelan MC device access")
+    assert "Get-LocalUser" not in script and "ProfileList" not in script
+    assert "$env:USERPROFILE" in script
+    done = _run_script(tmp_path, script, T_USER="Argyelan MC device access")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not keys.exists() and not other.exists()
+    assert keys.parent.is_dir()
+    assert _run_script(tmp_path, script, T_USER="Argyelan MC device access").returncode == 0
+    bad = _run_script(tmp_path, script, USERPROFILE="", T_USER="Argyelan MC device access")
+    assert bad.returncode == 20
+
+
+def test_setup_refuses_wrong_system_root(tmp_path):
+    told = _setup(tmp_path, SystemRoot="/somewhere")
+    assert "C:\\Windows" in told["failed"] and told["log"] == []
+
+
+def test_report_4xx_says_command_is_too_old(tmp_path):
+    told = _setup(tmp_path, T_STATUS="404")
+    assert told["failed"] == "" and told["enabled"] is True
+    assert "too old" in told["stdout"] and "new one" in told["stdout"], told
+
+
+def test_public_network_is_said_and_rule_is_private_domain(tmp_path):
+    told = _setup(tmp_path, T_PUBLIC="1")
     assert told["failed"] == ""
-    assert keys.read_text() == "ssh-ed25519 AAAAother me@home\n"
-    keys.write_text(f"restrict {PUB}\n")
-    assert _run(tmp_path, script.removesuffix("exit 0"), T_USER="Argyelan MC device access")["failed"] == ""
-    assert keys.read_text().strip() == ""
+    assert "Public" in told["stdout"] and "Private" in told["stdout"], told
+    script = chat_devices.setup_command("https://mc.example.test", "A" * 43, PUB)
+    assert "-Profile Private,Domain" in script
+
+
+def test_renewal_cleans_tasks_and_hive(tmp_path):
+    told = _setup(tmp_path, T_USER="Argyelan MC device access", T_TASK="1")
+    assert told["failed"] == "", told
+    assert any(x.startswith("reg load") for x in told["log"])
+    assert any(x.startswith("reg unload") for x in told["log"])
+    assert "untask planted" in told["log"]
+
+
+def test_orphaned_group_entries_are_caught_per_group(tmp_path):
+    told = _setup(tmp_path, T_USER="Argyelan MC device access", T_ADMIN="1", T_ORPHAN="1")
+    assert told["failed"] == "", told
+    assert told["enabled"] is True
+    assert told["members"]["S-1-5-32-545"] is True

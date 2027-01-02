@@ -137,7 +137,8 @@ def _windows() -> Shell:
     start, work, end = ((folder / f"windows_{n}.ps1").read_text(encoding="utf-8") for n in ("start", "work", "end"))
 
     def powershell(text: str) -> str:
-        return f"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {_utf16(text)}"
+        return ("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe "
+                f"-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {_utf16(text)}")
 
     return Shell(powershell(start), work, lambda pid, started: powershell(f"$N={pid:d};$T={started:d};\n{end}"))
 

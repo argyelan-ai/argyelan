@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, model_validator
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -261,18 +262,16 @@ async def delete_credential(
     await session.delete(credential)
     try:
         await session.commit()
-    except Exception as exc:
-        from sqlalchemy.exc import IntegrityError
-
-        if not isinstance(exc, IntegrityError):
-            raise
+    except IntegrityError:
         await session.rollback()
         access = (await session.exec(
             select(DeviceAccess).where(DeviceAccess.credential_id == credential_id)
         )).first()
-        host = await session.get(Host, access.host_id) if access is not None else None
+        if access is None:
+            raise
+        host = await session.get(Host, access.host_id)
         raise HTTPException(
             status_code=409,
             detail={"reason": "device_access_first",
-                    "name": host.display_name if host else (str(access.host_id) if access else "")},
+                    "name": host.display_name if host else str(access.host_id)},
         ) from None

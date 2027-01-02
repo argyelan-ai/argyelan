@@ -8,6 +8,7 @@ SHA-256, redeemed once in one atomic step, and every "no" is the same 404.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections import defaultdict
@@ -25,6 +26,7 @@ from app.database import get_session
 from app.services import chat_devices as devices
 
 setup_router = APIRouter(prefix="/api/v1/device-setup", tags=["devices"])
+REPORT_READ_S = 10.0
 
 # ── setup report rate limit (same numbers as sign-in) ───────────────────────
 _setup_attempts: dict[str, list[float]] = defaultdict(list)
@@ -219,11 +221,15 @@ async def _read_report_body(request: Request) -> bytes:
             raise HTTPException(status_code=413, detail={"reason": "too_long"})
     chunks: list[bytes] = []
     total = 0
-    async for chunk in request.stream():
-        total += len(chunk)
-        if total > devices.MAX_REPORT_BODY:
-            raise HTTPException(status_code=413, detail={"reason": "too_long"})
-        chunks.append(chunk)
+    try:
+        async with asyncio.timeout(REPORT_READ_S):
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > devices.MAX_REPORT_BODY:
+                    raise HTTPException(status_code=413, detail={"reason": "too_long"})
+                chunks.append(chunk)
+    except TimeoutError:
+        raise HTTPException(status_code=408, detail={"reason": "bad_request"}) from None
     return b"".join(chunks)
 
 

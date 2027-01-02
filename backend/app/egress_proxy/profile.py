@@ -27,8 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.device_names import SLUG_RE
 from app.egress_proxy.body_filters import BODY_FILTERS
+from app.egress_proxy.slug import SLUG_RE
 from app.egress_proxy.refusals import REFUSAL_SETS
 from app.egress_proxy.strict_json import StrictJsonError, loads_strict
 
