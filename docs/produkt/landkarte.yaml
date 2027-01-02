@@ -936,6 +936,15 @@ internal:
   - "endpoint:* /api/v1/devices"
   - "endpoint:* /api/v1/devices/*"
   - "endpoint:POST /api/v1/device-setup/report"
+  # ADR-129: a chat's own device route (person) and the four routes of a
+  # chat's computer (place token only, `mc device`).
+  - "endpoint:PUT /api/v1/chat-record/chats/{chat_id}/devices/{device_id}"
+  - "endpoint:DELETE /api/v1/chat-record/chats/{chat_id}/devices/{device_id}"
+  - "endpoint:POST /api/v1/chat-record/chats/{chat_id}/devices/{device_id}/decline"
+  - "endpoint:GET /api/v1/chat-record/agent/me/place/devices"
+  - "endpoint:POST /api/v1/chat-record/agent/me/place/devices/run"
+  - "endpoint:GET /api/v1/chat-record/agent/me/place/devices/runs/{run_id}"
+  - "endpoint:POST /api/v1/chat-record/agent/me/place/devices/runs/{run_id}/stop"
   - "table:chats"
   - "table:chat_sessions"
   - "table:chat_events"

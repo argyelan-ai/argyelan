@@ -17,16 +17,20 @@ for the product until the flag is on. The two lists (``GET /chats``,
 """
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import logging
 import re
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
+from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.auth import Role, require_role
@@ -40,6 +44,7 @@ from app.services import (
     chat_record_search,
     chat_switch,
     chat_turn_state,
+    device_visits,
     reference_cleanup,
 )
 from app.services.chat_core import read as core_read
@@ -1091,3 +1096,131 @@ async def place_install_status(place=Depends(require_place())):
     if status is None:
         raise HTTPException(status_code=404, detail={"code": "no_install"})
     return status
+
+
+# ── devices of a chat's computer (ADR-129 §8) ────────────────────────────────
+
+MAX_DEVICE_RUN_BODY = 16 * 1024
+
+
+async def _read_device_body(request: Request) -> bytes:
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            length = int(declared)
+        except ValueError:
+            raise device_visits.Refused("bad_request", 422) from None
+        if length < 0 or length > MAX_DEVICE_RUN_BODY:
+            raise device_visits.Refused("bad_request", 422)
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_DEVICE_RUN_BODY:
+            raise device_visits.Refused("bad_request", 422)
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _raise_device_refused(exc: device_visits.Refused) -> None:
+    raise HTTPException(exc.status, detail={"reason": exc.reason, **exc.more}) from None
+
+
+def _device_b64_text(value: object) -> str:
+    if not isinstance(value, str):
+        raise device_visits.Refused("bad_request", 422)
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError):
+        raise device_visits.Refused("bad_request", 422) from None
+    if base64.b64encode(raw).decode("ascii") != value:
+        raise device_visits.Refused("bad_request", 422)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise device_visits.Refused("bad_request", 422) from None
+
+
+def _device_run_form(raw: bytes) -> tuple[str, str, str, str]:
+    try:
+        doc = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        raise device_visits.Refused("bad_request", 422) from None
+    if not isinstance(doc, dict) or set(doc) != {"id", "device", "why", "script"}:
+        raise device_visits.Refused("bad_request", 422)
+    if any(not isinstance(doc[key], str) for key in ("id", "device", "why", "script")):
+        raise device_visits.Refused("bad_request", 422)
+    return (doc["id"], doc["device"], _device_b64_text(doc["why"]), _device_b64_text(doc["script"]))
+
+
+def _set_run_status(response: Response, run: dict[str, Any]) -> dict[str, Any]:
+    response.status_code = 202 if run.get("state") == "running" else 200
+    return run
+
+
+@router.get("/agent/me/place/devices")
+async def place_devices(place=Depends(require_place()), session: AsyncSession = Depends(get_session)):
+    try:
+        chat_id = await _place_chat_for(session, place)
+        return await device_visits.devices_for_chat(chat_id)
+    except device_visits.Refused as exc:
+        _raise_device_refused(exc)
+
+
+@router.post("/agent/me/place/devices/run")
+async def place_device_run(
+    request: Request,
+    response: Response,
+    place=Depends(require_place()),
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        raw = await _read_device_body(request)
+        run_id, device, why, script = _device_run_form(raw)
+        chat_id = await _place_chat_for(session, place)
+        await release_session(session, route=request.url.path)
+        out = await device_visits.ask_or_run(chat_id, run_id, device, why, script)
+        return _set_run_status(response, out)
+    except device_visits.Refused as exc:
+        _raise_device_refused(exc)
+
+
+@router.get("/agent/me/place/devices/runs/{run_id}")
+async def place_device_run_status(
+    run_id: str,
+    response: Response,
+    place=Depends(require_place()),
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        chat_id = await _place_chat_for(session, place)
+        out = await device_visits.run_for_chat(chat_id, run_id)
+        return _set_run_status(response, out)
+    except device_visits.Refused as exc:
+        _raise_device_refused(exc)
+
+
+@router.post("/agent/me/place/devices/runs/{run_id}/stop")
+async def place_device_run_stop(
+    run_id: str,
+    request: Request,
+    response: Response,
+    place=Depends(require_place()),
+    session: AsyncSession = Depends(get_session),
+):
+    try:
+        chat_id = await _place_chat_for(session, place)
+        await release_session(session, route=request.url.path)
+        out = await device_visits.stop_run(chat_id, run_id)
+        return _set_run_status(response, out)
+    except device_visits.Refused as exc:
+        _raise_device_refused(exc)
+
+
+async def _place_chat_for(session: AsyncSession, place) -> uuid.UUID:
+    chat = (await session.exec(
+        select(Chat).where(Chat.place_id == place.id, Chat.deleted_at.is_(None))
+    )).first()
+    if chat is None:
+        raise device_visits.Refused("device_unknown", 404)
+    return chat.id

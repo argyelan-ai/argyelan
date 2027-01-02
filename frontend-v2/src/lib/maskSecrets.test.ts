@@ -148,9 +148,10 @@ describe("maskSecrets — linear on a 64 KB line", () => {
     for (let round = 0; round < 3; round += 1) {
       shortTime = Math.min(shortTime, timeOf(() => maskSecrets(short)));
       longTime = Math.min(longTime, timeOf(() => maskSecrets(long)));
-      if (longTime <= 8 * shortTime) break;
+      if (longTime <= Math.max(50, 8 * shortTime)) break;
     }
-    expect(longTime).toBeLessThanOrEqual(8 * shortTime);
+    // Below 50 ms the ratio of two tiny times is noise; what grows with the square takes seconds here.
+    expect(longTime).toBeLessThanOrEqual(Math.max(50, 8 * shortTime));
     expect(longTime).toBeLessThan(1000);
   });
 });

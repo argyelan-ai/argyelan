@@ -319,11 +319,33 @@ def _visit_full(v: DeviceVisit, runs: Iterable[DeviceRun], device: str) -> dict:
 
 
 async def _open_visits(session: AsyncSession, host_id: uuid.UUID) -> list[dict]:
+    """Open windows and visits whose run still holds the device, each with
+    ``ending`` by the rule of ``chat_devices_state.devices_of``."""
+    now = utcnow()
     rows = (await session.exec(
-        select(DeviceVisit).where(DeviceVisit.host_id == host_id, DeviceVisit.state == "open")
+        select(DeviceVisit, DeviceRun.state)
+        .outerjoin(DeviceRun, and_(DeviceRun.visit_id == DeviceVisit.id, DeviceRun.holds.is_(True)))
+        .where(DeviceVisit.host_id == host_id)
+        .where(or_(DeviceVisit.state == "open", DeviceRun.id.is_not(None)))
         .order_by(DeviceVisit.opened_at.desc(), DeviceVisit.created_at.desc())
     )).all()
-    return [_visit_brief(v) for v in rows]
+    states: dict[uuid.UUID, list[str | None]] = {}
+    found: dict[uuid.UUID, DeviceVisit] = {}
+    for visit, run_state in rows:
+        found[visit.id] = visit
+        if run_state is not None:
+            states.setdefault(visit.id, []).append(run_state)
+    out = []
+    for vid, visit in found.items():
+        open_window = (visit.state == "open" and visit.until is not None
+                       and ensure_aware(visit.until) > now)
+        held = states.get(vid) or []
+        if open_window or not held:
+            ending = None
+        else:
+            ending = "unsure" if any(state == "unknown" for state in held) else "running"
+        out.append({**_visit_brief(visit), "ending": ending})
+    return out
 
 
 async def device_view(session: AsyncSession, host: Host, access: DeviceAccess | None,
@@ -331,7 +353,7 @@ async def device_view(session: AsyncSession, host: Host, access: DeviceAccess | 
     if access is None:
         return {
             "id": str(host.id), "slug": host.slug, "name": host.display_name,
-            "address": None, "account": None, "setup": "none", "reach": None,
+            "address": host.ssh_host, "account": None, "setup": "none", "reach": None,
             "locked": False, "hostKey": None, "checkedAt": None,
             "openVisits": [],
         }

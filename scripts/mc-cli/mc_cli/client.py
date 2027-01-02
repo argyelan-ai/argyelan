@@ -1,6 +1,7 @@
 """Minimal HTTP client — stdlib only, retry on 5xx, hard-fail on 4xx."""
 from __future__ import annotations
 
+import http.client
 import json
 import mimetypes
 import os
@@ -14,8 +15,24 @@ from .config import Config
 from .errors import ClientError, ServerError, TimeoutError_
 
 DEFAULT_TIMEOUT = 30  # seconds
-MAX_RETRIES = 3
-RETRY_BACKOFF = 1.5  # seconds, grows linearly: 1.5, 3.0, 4.5
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except ValueError:
+        return default
+
+
+MAX_RETRIES = _env_int("MC_CLI_MAX_RETRIES", 3)
+RETRY_BACKOFF = _env_float("MC_CLI_RETRY_BACKOFF", 1.5)  # seconds, grows linearly
 
 
 class Client:
@@ -41,6 +58,8 @@ class Client:
         body: dict[str, Any] | None = None,
         query: dict[str, Any] | None = None,
         allow_empty: bool = False,
+        *,
+        same_twice: bool = False,
     ) -> Any:
         """Send a request. An empty 2xx body is a FAILURE unless `allow_empty`.
 
@@ -57,7 +76,8 @@ class Client:
 
         data = json.dumps(body).encode("utf-8") if body is not None else None
         return self._send(
-            method, path, url, data, self._headers(), allow_empty=allow_empty
+            method, path, url, data, self._headers(), allow_empty=allow_empty,
+            same_twice=same_twice,
         )
 
     def upload(self, path: str, file_path: str, field: str = "file") -> Any:
@@ -79,7 +99,7 @@ class Client:
 
     def _send(
         self, method: str, path: str, url: str, data: bytes | None, headers: dict[str, str],
-        allow_empty: bool = False,
+        allow_empty: bool = False, same_twice: bool = False,
     ) -> Any:
         """Empty 2xx body → `None` only when `allow_empty`; otherwise hard-fail.
 
@@ -118,18 +138,51 @@ class Client:
                 if 400 <= e.code < 500:
                     # Hard-fail on 4xx — retry won't help.
                     raise ClientError(f"HTTP {e.code} {method} {path}: {body_txt[:400]}") from e
+                if _has_refusal_reason(body_txt):
+                    # A contract refusal is final even when its status is 5xx.
+                    raise ClientError(f"HTTP {e.code} {method} {path}: {body_txt[:400]}") from e
                 last_error = ServerError(f"HTTP {e.code} {method} {path}: {body_txt[:400]}")
             except urllib.error.URLError as e:
                 # Network / DNS / connection refused.
                 last_error = ServerError(f"Network error {method} {path}: {e.reason}")
             except TimeoutError:
                 last_error = TimeoutError_(f"Timeout {method} {path} after {DEFAULT_TIMEOUT}s")
+            except OSError as e:
+                # A lost connection (RemoteDisconnected / reset). Only a caller
+                # whose request may safely go twice asks for this repeat.
+                err = ServerError(f"Network error {method} {path}: {e}")
+                if not same_twice:
+                    raise err from e
+                last_error = err
+            except http.client.HTTPException as e:
+                # A torn response (IncompleteRead / BadStatusLine).
+                err = ServerError(f"Network error {method} {path}: {type(e).__name__}")
+                if not same_twice:
+                    raise err from e
+                last_error = err
+            except ValueError as e:
+                # JSON cut off by a connection that closed in the middle.
+                err = ServerError(f"Network error {method} {path}: {type(e).__name__}")
+                if not same_twice:
+                    raise err from e
+                last_error = err
 
             if attempt < MAX_RETRIES:
                 time.sleep(RETRY_BACKOFF * attempt)
 
         assert last_error is not None
         raise last_error
+
+
+def _has_refusal_reason(body_txt: str) -> bool:
+    try:
+        doc = json.loads(body_txt)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(doc, dict):
+        return False
+    detail = doc.get("detail")
+    return isinstance(detail, dict) and isinstance(detail.get("reason"), str)
 
 
 def encode_multipart(

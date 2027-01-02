@@ -185,9 +185,14 @@ def test_the_backend_can_tell_the_place_the_exact_memory_text(fleet, monkeypatch
 
 def test_what_a_place_is_told_names_the_real_ways():
     """The words an agent acts on must be the ones that work."""
-    text = (ROOT / "place-prompt.md").read_text(encoding="utf-8")
-    for way in ("mc install", "/workspace/files", "GitHub access"):
+    text = " ".join((ROOT / "place-prompt.md").read_text(encoding="utf-8").split())
+    for way in ("mc install", "/workspace/files", "GitHub access",
+                "mc device list", "mc device", "PowerShell 5.1", "5600",
+                "-Encoding utf8", "Get-Content", "Set-Content", "BOM", "<redacted>",
+                "mc device run <device> --why \"…\" <<'EOF'", "as small as the task needs"):
         assert way in text, way
+    assert "no device in the person's home network" not in text
+    assert "Nothing else leaves it: no ssh." in text
 
 
 def test_the_image_ships_what_a_place_is_told():

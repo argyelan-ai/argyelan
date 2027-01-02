@@ -155,6 +155,8 @@ def test_registry_verbs_all_documented_or_intentionally_absent():
         # Only a chat's own place (ADR-121 §8) can install; a fleet agent's
         # docs must not offer it. Its sudo/apt wrapper points there.
         "install",
+        # The same (ADR-129 §8): a device is asked for by a chat's own place.
+        "device",
     }
     unexpected = undocumented - intentionally_absent
     assert not unexpected, (
