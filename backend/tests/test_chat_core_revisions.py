@@ -1135,3 +1135,102 @@ async def test_revision_and_next_turn_on_a_large_chat(tmp_path):
     await feed(j, chat, *turn(j, "t3", "m3", "three"))
     assert time.time() - started < 10
     assert "turn:t2" not in await keys(chat.id)
+
+
+async def test_a_gap_mark_survives_an_unclear_revision_and_its_settling(tmp_path):
+    j, chat = await start(tmp_path)
+    await feed(j, chat, *turn(j, "t1", "m1", "one"), *turn(j, "t2", "m2", "two"))
+    j.n += 3
+    await feed(j, chat, *turn(j, "t3", "m3", "three"))
+    assert (await session_row(chat.session)).last_error == "journal_incomplete"
+    rid = uuid.uuid4()
+    await feed(j, chat, revised(j, rid, "edit", message="nope"))
+    await feed(j, chat, revised(j, rid, "edit", message="m3"))
+    assert (await session_row(chat.session)).last_error == "journal_incomplete"
+
+
+async def test_another_session_error_is_not_overwritten(tmp_path):
+    j, chat = await start(tmp_path)
+    await feed(j, chat, *turn(j, "t1", "m1", "one"))
+    async with _db() as s:
+        await s.execute(update(ChatSession.__table__).where(ChatSession.id == chat.session)
+                        .values(last_error="late_rows_aside"))
+        await s.commit()
+    await feed(j, chat, *turn(j, "t2", "m2", "two"))
+    assert (await session_row(chat.session)).last_error == "late_rows_aside"
+
+
+async def test_rejected_foreign_line_stays_marked_after_the_next_piece(tmp_path):
+    j1, c1 = await start(tmp_path)
+    j, chat = await start(tmp_path / "b")
+    rid = uuid.uuid4()
+    await feed(j1, c1, *turn(j1, "t1", "m1", "one"), revised(j1, rid, "edit", message="m1"))
+    await feed(j, chat, *turn(j, "t1", "m1", "one"), revised(j, rid, "edit", message="m1"))
+    assert (await session_row(chat.session)).last_error
+    await feed(j, chat, *turn(j, "t2", "m2", "two"))
+    assert (await session_row(chat.session)).last_error
+
+
+async def test_repeated_revised_line_keeps_a_later_stop(tmp_path):
+    j, chat = await start(tmp_path)
+    rid = uuid.uuid4()
+    await feed(j, chat, *turn(j, "t1", "m1", "one"), revised(j, rid, "edit", message="m1"),
+               *turn(j, "t2", "m2", "two"), j.line("stopped", turn="t2", confirmed=True))
+    stop = (await session_row(chat.session)).journal_state["lastStop"]
+    assert stop
+    await feed(j, chat, revised(j, rid, "edit", message="m1"))
+    assert (await session_row(chat.session)).journal_state["lastStop"] == stop
+
+
+async def test_repeated_undo_keeps_a_later_stop(tmp_path):
+    j, chat = await start(tmp_path)
+    rid, undo = uuid.uuid4(), uuid.uuid4()
+    await feed(j, chat, *turn(j, "t1", "m1", "one"), j.line("stopped", turn="t1", confirmed=True),
+               revised(j, rid, "remove", message="m1", before="L0", after="P"),
+               revised(j, undo, "undo", message="m1", before="P", after="L0", undo_of=str(rid)),
+               *turn(j, "t2", "m2", "two"), j.line("stopped", turn="t2", confirmed=True))
+    stop = (await session_row(chat.session)).journal_state["lastStop"]
+    assert stop["turn"] == "t2"
+    await feed(j, chat, revised(j, undo, "undo", message="m1", before="P", after="L0", undo_of=str(rid)))
+    assert (await session_row(chat.session)).journal_state["lastStop"] == stop
+
+
+async def test_newest_twenty_stops_through_the_database(tmp_path):
+    j, chat = await start(tmp_path)
+    await feed(j, chat, *turn(j, "t0", "m0", "zero"))
+    ids = []
+    for i in range(1, 31):
+        rid = uuid.uuid4()
+        ids.append(str(rid))
+        await feed(j, chat, *turn(j, f"t{i}", f"m{i}", "x"),
+                   j.line("stopped", turn=f"t{i}", confirmed=True),
+                   revised(j, rid, "edit", message=f"m{i}"))
+    have = (await session_row(chat.session)).journal_state["lastStops"]
+    assert set(have) == set(ids[-20:])
+
+
+async def test_read_again_from_the_start_keeps_stops_with_undone(tmp_path):
+    j, chat = await start(tmp_path)
+    rid, undo = uuid.uuid4(), uuid.uuid4()
+    await feed(j, chat, *turn(j, "t1", "m1", "one"), j.line("stopped", turn="t1", confirmed=True),
+               revised(j, rid, "remove", message="m1", before="L0", after="P"),
+               revised(j, undo, "undo", message="m1", before="P", after="L0", undo_of=str(rid)))
+    state_before = (await session_row(chat.session)).journal_state
+    async with _db() as s:
+        await s.execute(update(ChatSession.__table__).where(ChatSession.id == chat.session).values(
+            journal_offset=0, journal_n=0, journal_tail=None, journal_state=None))
+        await s.commit()
+    await to_end(source(j, chat.id))
+    assert (await session_row(chat.session)).journal_state == state_before
+
+
+async def test_unclear_mark_stays_while_another_revision_is_unclear(tmp_path):
+    j, chat = await start(tmp_path)
+    await feed(j, chat, *base(j))
+    r1, r2 = uuid.uuid4(), uuid.uuid4()
+    await feed(j, chat, revised(j, r1, "edit", message="nope1"), revised(j, r2, "edit", message="nope2"))
+    assert (await session_row(chat.session)).last_error == "revision_unclear"
+    await feed(j, chat, revised(j, r1, "edit", message="m2"))
+    assert (await session_row(chat.session)).last_error == "revision_unclear"
+    await feed(j, chat, revised(j, r2, "edit", message="m1"))
+    assert (await session_row(chat.session)).last_error is None

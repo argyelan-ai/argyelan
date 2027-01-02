@@ -235,13 +235,14 @@ def _request_closed(f: dict[str, Any], line: dict[str, Any]) -> None:
 
 
 def _remember_stop(f: dict[str, Any], revision_id: Any, stop: dict[str, Any]) -> None:
-    """The newest 20 Stops a later undo can still need."""
+    """The newest 20 Stops a later undo can still need. JSONB does not keep
+    key order, so the oldest goes by its time, never by key order."""
     if revision_id is None:
         return
     stops = f.setdefault("lastStops", {})
     stops[str(revision_id)] = stop
     while len(stops) > 20:
-        stops.pop(next(iter(stops)))
+        stops.pop(min(stops, key=lambda k: (stops[k].get("at") or "", k)))
 
 
 def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
@@ -258,7 +259,23 @@ def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
     if line.get("_undone") and str(revision_id) in (f.get("lastStops") or {}):
         return
     when = parse_ts(line.get("_state_at") or line.get("at"))
-    if kind == "undo":
+    newer = f.get("lastStop")
+    if line.get("_again") and newer and when:
+        at = parse_ts(newer.get("at"))
+        if at is not None and at > when:
+            pass  # said again: this Stop came after the move
+        elif kind == "undo":
+            current = f.get("lastStop")
+            if current is not None:
+                _remember_stop(f, revision_id, current)
+            target = line.get("undo_of")
+            f["lastStop"] = (f.get("lastStops") or {}).get(str(target)) if target is not None else None
+        else:
+            current = f.get("lastStop")
+            if current is not None:
+                _remember_stop(f, revision_id, current)
+                f["lastStop"] = None
+    elif kind == "undo":
         current = f.get("lastStop")
         if current is not None:
             _remember_stop(f, revision_id, current)
