@@ -14,6 +14,7 @@ def _before(path) -> str:
     con.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
     con.execute("INSERT INTO alembic_version (version_num) VALUES (?)", (BEFORE,))
     con.execute("CREATE TABLE chats (id CHAR(32) PRIMARY KEY)")
+    con.execute("INSERT INTO chats (id) VALUES (?)", ("a" * 32,))
     con.commit()
     con.close()
     return f"sqlite+aiosqlite:///{path}"
@@ -43,6 +44,30 @@ def test_up_down_and_model_matches(tmp_path):
             i["name"] for i in insp.get_indexes("chat_revisions")}
     engine.dispose()
 
+    _alembic(url, "downgrade", BEFORE)
+    con = sqlite3.connect(path)
+    assert "chat_revisions" not in {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+    con.close()
+
+
+def test_downgrade_refuses_while_revisions_exist(tmp_path):
+    path = tmp_path / "revisions.db"
+    url = _before(path)
+    _alembic(url, "upgrade", THIS)
+    con = sqlite3.connect(path)
+    con.execute(
+        "INSERT INTO chat_revisions (revision_id, chat_id, kind, attachments, state) "
+        "VALUES (?, ?, 'edit', '[]', 'applied')",
+        ("b" * 32, "a" * 32),
+    )
+    con.commit()
+    done = _run_alembic(url, "downgrade", BEFORE)
+    assert done.returncode != 0
+    assert "revisions and 0 revision groups exist" in (done.stdout + done.stderr)
+    assert con.execute("SELECT count(*) FROM chat_revisions").fetchone() == (1,)
+    con.execute("DELETE FROM chat_revisions")
+    con.commit()
+    con.close()
     _alembic(url, "downgrade", BEFORE)
     con = sqlite3.connect(path)
     assert "chat_revisions" not in {r[0] for r in con.execute("SELECT name FROM sqlite_master")}

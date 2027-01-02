@@ -286,12 +286,17 @@ async def put_entries(
 
 
 async def copy_entries(
-    session: AsyncSession, chat: LockedChat, source: Any, from_session_id: uuid.UUID, to_session_id: uuid.UUID
+    session: AsyncSession, chat: LockedChat, source: Any, from_session_id: uuid.UUID, to_session_id: uuid.UUID,
+    *, skip: Any = None,
 ) -> int:
     """Copies the entries of a session row in ``source`` (the same table in
     another schema) into ``chat``, under a session row of its own, with fresh
-    numbers in the order of the chat. Returns the entries copied."""
+    numbers in the order of the chat. ``skip``: a condition on ``source``
+    left out (entries under a revision's set-aside group). Returns the entries
+    copied."""
     mine = source.c.session_id == from_session_id
+    if skip is not None:
+        mine = and_(mine, skip)
     count = (await session.execute(select(func.count()).select_from(source).where(mine))).scalar_one()
     if not count:
         return 0

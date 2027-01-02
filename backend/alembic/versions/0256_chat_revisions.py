@@ -7,8 +7,11 @@ message. The entries from the anchor on are set aside in ``chat_set_aside``
 under a ``chat_moves`` row with the same id and direction ``revision``; that
 group is never cleaned up after 30 days, only with its chat.
 
-Way back: the table goes. Entries already set aside under a revision stay in
-``chat_set_aside`` until their chat goes too.
+Way back: the table goes, unless revisions still exist. Refusing while any
+revision row or revision group (``chat_moves.direction = 'revision'``) exists
+keeps the old code from cleaning their set-aside entries after 30 days with no
+way to put them back; undo/delete those chats first, or restore the backup from
+before the update.
 
 Revision ID: 0256_chat_revisions
 Revises: 0255_chat_devices
@@ -16,7 +19,7 @@ Revises: 0255_chat_devices
 from __future__ import annotations
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 revision = "0256_chat_revisions"
 down_revision = "0255_chat_devices"
@@ -55,4 +58,18 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if not context.is_offline_mode():
+        bind = op.get_bind()
+        insp = sa.inspect(bind)
+        revisions = bind.execute(sa.text("SELECT count(*) FROM chat_revisions")).scalar_one()
+        moves = 0
+        if insp.has_table("chat_moves"):
+            moves = bind.execute(sa.text(
+                "SELECT count(*) FROM chat_moves WHERE direction = 'revision'")).scalar_one()
+        if revisions or moves:
+            raise RuntimeError(
+                f"{revisions} revisions and {moves} revision groups exist: going back would drop chat_revisions "
+                "and leave their set-aside entries to the old code, which cleans them after 30 days and cannot "
+                "undo them. Undo or delete those revisions and their chats first, or restore the backup from "
+                "before the update.")
     op.drop_table("chat_revisions")

@@ -28,7 +28,7 @@ from sqlmodel import select
 
 from app import database
 from app.config import settings
-from app.models.chat_record import Chat, ChatEvent, ChatSession
+from app.models.chat_record import Chat, ChatEvent, ChatMove, ChatSession, ChatSetAside
 from app.services import chat_journals, chat_turn_state, sealed_chat_mirror
 from app.services.acp_chat_transport import headless_chat_kind
 from app.services.chat_core import compare as cc
@@ -403,6 +403,12 @@ async def _alone(chat: Chat, files: _Files, out: ChatReport) -> ChatReport | _Co
         # Read past it is not the same as having it. Only as far as the core
         # has read: whoever writes now changes nothing about that.
         here = {r.source_key for side in core[1:] for r in side}
+        # Entries set aside under a revision are still in the chat's record.
+        async with await home.session_of(chat.id) as db:
+            here |= set((await db.exec(select(ChatSetAside.source_key).join(
+                ChatMove, ChatMove.id == ChatSetAside.move_id).where(
+                ChatSetAside.chat_id == chat.id, ChatMove.chat_id == chat.id,
+                ChatMove.direction == "revision"))).all())
         begun = begun_in(await asyncio.to_thread(_lines, files.journal, upto=core[0].journal_offset))
         gone = [k for k, ts in begun.items() if k not in here and not (chat.cleared_at and ts and ts <= _utc(chat.cleared_at))]
         if gone:

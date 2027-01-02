@@ -186,6 +186,18 @@ def _cores(t: Any) -> Any:
     return or_(*map(begins, CORE_KEYS))
 
 
+def _revision_move_ids(chat_id: uuid.UUID) -> Any:
+    return select(ChatMove.id).where(ChatMove.chat_id == chat_id, ChatMove.direction == REVISION_MOVE)
+
+
+async def _revision_keys(db: AsyncSession, chat_id: uuid.UUID) -> set[str]:
+    """The keys currently set aside under a revision of this chat."""
+    aside = ChatSetAside.__table__
+    rows = await db.execute(select(aside.c.source_key).where(
+        aside.c.chat_id == chat_id, aside.c.move_id.in_(_revision_move_ids(chat_id))))
+    return set(rows.scalars())
+
+
 def _parts(keys: list[str]) -> Iterable[list[str]]:
     """Keys a few thousand at a time: one statement has room for so many."""
     for i in range(0, len(keys), 5000):
@@ -505,7 +517,12 @@ async def _move(
             aside, only_here = aside + went, only_here + stay
             await db.execute(update(_sessions).where(_sessions.c.id == own).values(
                 writer=write.CORE, **{k: row[k] for k in _PLACE}))
-            came += await write.copy_entries(db, locked, _shadow_entries, row["id"], own)
+            rev_keys = select(ChatSetAside.__table__.c.source_key).where(
+                ChatSetAside.__table__.c.chat_id == chat_id,
+                ChatSetAside.__table__.c.move_id.in_(_revision_move_ids(chat_id)))
+            came += await write.copy_entries(
+                db, locked, _shadow_entries, row["id"], own,
+                skip=~_shadow_entries.c.source_key.in_(rev_keys))
         chat.core_since = utcnow()
         db.add(chat)
         await db.flush()
@@ -749,7 +766,8 @@ async def _planned(db: AsyncSession, chat_id: uuid.UUID, copy: _Copy, cleared: d
     standing = set((await db.execute(_standing(copy.row_id, _entries.c.source_key))).scalars())
     stood = len(standing)
     in_copy = {r["source_key"] for r in copy.rows}
-    rows = chat_record.kept_by_clear(cleared, copy.rows)
+    hidden = await _revision_keys(db, chat_id)
+    rows = [r for r in chat_record.kept_by_clear(cleared, copy.rows) if r["source_key"] not in hidden]
     if copy.anew is not None:
         # Asked for all the same: the copy as it is, and nothing beside it.
         return _Plan(ready=[r for r in rows if r["source_key"] not in standing], aside=sorted(standing - in_copy), standing=stood)
@@ -807,7 +825,8 @@ async def take_back(chat_id: uuid.UUID, *, all_the_same: bool = False) -> dict[s
     else:
         _step("reads today's copy, and compares it")
         files = await chat_journals.old_copies(agent)
-        copies = [await _read_copy(agent, files, r.id, r.native_session_id, then.get(r.native_session_id)) for r in rows]
+        copies = [await _read_copy(agent, files, chat_id, r.id, r.native_session_id, then.get(r.native_session_id))
+                  for r in rows]
         missing = [f"{c.native}: {m}" for c in copies for m in c.lacks.missing]
         anew = [f"{c.native}: {c.anew}" for c in copies if c.anew is not None]
         if not all_the_same and missing:
@@ -917,7 +936,9 @@ async def _since_the_last_way_back(db: AsyncSession, chat_id: uuid.UUID) -> tupl
     return since, then
 
 
-async def _read_copy(agent: Any, files: Any, row_id: uuid.UUID, native: str, then: dict[str, Any] | None) -> _Copy:
+async def _read_copy(
+    agent: Any, files: Any, chat_id: uuid.UUID, row_id: uuid.UUID, native: str, then: dict[str, Any] | None,
+) -> _Copy:
     """``then``: the copy's fingerprint when the session moved; ``None`` =
     there was no copy, so it cannot have other ids."""
     from app.services import chat_journals
@@ -957,6 +978,8 @@ async def _read_copy(agent: Any, files: Any, row_id: uuid.UUID, native: str, the
         rows = (await db.execute(select(ChatEvent).where(
             ChatEvent.session_id == row_id, _cores(_entries), ~_mcs_own()))).scalars().all()
         entries = {r.source_key: Entry(chat_record._aware(r.ts), r.payload, r.turn_id, r.native_ref) for r in rows}
+        hidden = await _revision_keys(db, chat_id)
+    items = [(key, ev) for key, ev in items if key not in hidden]
 
     def compared() -> _Copy:
         # What was there before the journal the core never said.

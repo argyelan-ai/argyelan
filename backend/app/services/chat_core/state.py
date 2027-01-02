@@ -235,12 +235,39 @@ def _request_closed(f: dict[str, Any], line: dict[str, Any]) -> None:
 
 
 def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
-    """The path from the anchor on was abandoned: what waited there closes.
-    A Stop's note stays out of the new path, and cost stays (it was spent)."""
-    f["requests"] = {}
-    f["lastStop"] = None
-    for name in ("todo", "todos", "plan", "plans"):
-        f.pop(name, None)
+    """The path from the anchor on was abandoned: requests opened before the
+    move close, a Stop from before it leaves the new path, and cost stays (it
+    was spent). An undo brings the Stop of its named revision back. A line
+    ``apply_line`` did not apply (and a duplicate line later) does not close
+    what the new path opened in the meantime."""
+    if line.get("_applied", True) is False:
+        return
+    when = parse_ts(line.get("_state_at") or line.get("at"))
+    kind, revision_id = line.get("kind"), line.get("revision_id")
+    stops = f.setdefault("lastStops", {})
+    if kind == "undo":
+        current = f.get("lastStop")
+        at = parse_ts(current.get("at")) if isinstance(current, dict) else None
+        if when is None or current is None or at is None or at <= when:
+            if revision_id is not None and current is not None:
+                stops.setdefault(str(revision_id), current)
+            target = line.get("undo_of")
+            f["lastStop"] = stops.get(str(target)) if target is not None else None
+    else:
+        current = f.get("lastStop")
+        if current is not None:
+            at = parse_ts(current.get("at")) if isinstance(current, dict) else None
+            if when is None or at is None or at <= when:
+                if revision_id is not None:
+                    stops[str(revision_id)] = current
+                f["lastStop"] = None
+    if when is None:
+        f["requests"] = {}
+    else:
+        f["requests"] = {
+            key: request for key, request in f["requests"].items()
+            if (at := parse_ts(request.get("at"))) is not None and at > when
+        }
 
 
 def _state(f: dict[str, Any], line: dict[str, Any]) -> None:

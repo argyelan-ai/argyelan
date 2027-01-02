@@ -1,19 +1,23 @@
 """The server's record of a revision (ADR-130).
 
 A ``revised`` journal line is read here: the entries from its anchor on leave
-sight through :func:`chat_core.write.set_aside` under the revision, and an
-``undo`` line puts them back through ``put_back``. ``set_aside`` names its
-group by a ``move_id`` that belongs to ``chat_moves``, so each revision gets a
-``ChatMove`` row with the revision's own id and direction :data:`MOVE`. That
-reuses the existing grouping, foreign key and the very same set-aside table,
-and the clean-up skips this direction because revisions go only with their
-chat.
+sight through :func:`chat_core.write.set_aside` under the revision, together
+with every turn row whose message is the anchor (the bridge writes
+``turn_started`` before the message entry), and an ``undo`` line puts them
+back through ``put_back``. ``set_aside`` names its group by a ``move_id`` that
+belongs to ``chat_moves``, so each revision gets a ``ChatMove`` row with the
+revision's own id and direction :data:`MOVE`. That reuses the existing
+grouping, foreign key and the very same set-aside table; the group is
+recognised by that direction (not by a ``chat_revisions`` row), and goes only
+with its chat.
 
-Late lines of an abandoned path are handled by the ingester: an entry whose
-key lies in ``chat_set_aside`` is updated there and never becomes visible.
+A missing anchor or undo target moves nothing and is recorded ``unclear``
+with a reason; the caller marks the session incomplete. ``undo`` must name
+its target in ``undo_of`` — nothing is guessed.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime
 from typing import Any
@@ -34,11 +38,16 @@ from app.services.chat_core import write
 from app.services.chat_core.journal import parse_ts
 from app.utils import utcnow
 
+logger = logging.getLogger(__name__)
+
 #: ``ChatMove.direction`` of a revision's set-aside group.
 MOVE = "revision"
 
 _entries = ChatEvent.__table__
 _aside = ChatSetAside.__table__
+
+#: What ``apply_line`` reports about a journal line.
+APPLIED, DUPLICATE, UNCLEAR, REJECTED = "applied", "duplicate", "unclear", "rejected"
 
 
 def anchor_parts(anchor: Any) -> tuple[str | None, str | None]:
@@ -54,15 +63,25 @@ def anchor_parts(anchor: Any) -> tuple[str | None, str | None]:
     return key if key and len(key) <= 300 else None, ref if isinstance(ref, str) and len(ref) <= 200 else None
 
 
+def _message_id(anchor_key: str | None) -> str | None:
+    return anchor_key.removeprefix("msg:") if anchor_key and anchor_key.startswith("msg:") else None
+
+
 def _at(line: dict[str, Any]) -> datetime:
     return parse_ts(line.get("at")) or utcnow()
 
 
-def _cut(ts: datetime | None, seq: int):
-    """Entries at or behind a place in the chat's order ``(ts, seq)``."""
+def _cut(ts: datetime | None, seq: int, message_id: str | None = None):
+    """Entries at or behind a place in the chat's order ``(ts, seq)``, and
+    all turn rows whose message is the anchor (``turn_started`` stands before
+    the message entry)."""
     if ts is None:
-        return _entries.c.seq >= seq
-    return or_(_entries.c.ts > ts, and_(_entries.c.ts == ts, _entries.c.seq >= seq))
+        behind = _entries.c.seq >= seq
+    else:
+        behind = or_(_entries.c.ts > ts, and_(_entries.c.ts == ts, _entries.c.seq >= seq))
+    if message_id is None:
+        return behind
+    return or_(behind, and_(_entries.c.kind == "turn", _entries.c.payload["message"].as_string() == message_id))
 
 
 async def _ensure_move(db: AsyncSession, chat_id: uuid.UUID, revision_id: uuid.UUID, at: datetime) -> None:
@@ -100,20 +119,21 @@ async def _cut_of(
 async def _save(
     db: AsyncSession, revision_id: uuid.UUID, chat_id: uuid.UUID, kind: str, *, anchor_key: str | None,
     anchor_ref: str | None, leaf_before: str | None, at: datetime, line: dict[str, Any],
+    state: str = "applied", why: str | None = None,
 ) -> ChatRevision:
     row = await db.get(ChatRevision, revision_id)
     if row is None:
         row = ChatRevision(
-            revision_id=revision_id, chat_id=chat_id, kind=kind, created_at=at, attachments=[], state="applied",
+            revision_id=revision_id, chat_id=chat_id, kind=kind, created_at=at, attachments=[], state=state,
         )
         db.add(row)
     row.kind = kind
     row.anchor_key = anchor_key
     row.anchor_ref = anchor_ref
     row.leaf_before = leaf_before
-    row.state = "applied"
-    row.why = None
-    row.applied_at = at
+    row.state = state
+    row.why = why
+    row.applied_at = at if state == "applied" else None
     # Fields the route may already have written (open row) stay; if a journal
     # line names them, they are taken too.
     if isinstance(line.get("new_message_id"), str):
@@ -126,65 +146,40 @@ async def _save(
     return row
 
 
-async def _undo_target(
-    db: AsyncSession, chat_id: uuid.UUID, line: dict[str, Any], anchor_key: str | None, anchor_ref: str | None,
-    leaf_after: str | None,
-) -> ChatRevision | None:
-    rows = list(
-        (
-            await db.exec(
-                model_select(ChatRevision).where(
-                    ChatRevision.chat_id == chat_id,
-                    ChatRevision.state == "applied",
-                    ChatRevision.undone_by.is_(None),
-                )
-            )
-        ).all()
-    )
-    if not rows:
-        return None
-
-    def newest(found: list[ChatRevision]) -> ChatRevision | None:
-        return max(found, key=lambda r: (r.applied_at or r.created_at), default=None)
-
-    if (given := line.get("undo_of") or line.get("target_revision_id")) is not None:
-        try:
-            wanted = uuid.UUID(str(given))
-        except (ValueError, TypeError):
-            wanted = None
-        if wanted is not None:
-            same = [r for r in rows if r.revision_id == wanted]
-            if same:
-                return same[0]
-    if leaf_after is not None:
-        if found := [r for r in rows if r.leaf_before == leaf_after]:
-            return newest(found)
-    if anchor_key is not None:
-        if found := [r for r in rows if r.anchor_key == anchor_key]:
-            return newest(found)
-    if anchor_ref is not None:
-        if found := [r for r in rows if r.anchor_ref == anchor_ref]:
-            return newest(found)
-    return newest(rows)
+def _unclear_why_target(line: dict[str, Any]) -> tuple[uuid.UUID | None, str]:
+    value = line.get("undo_of")
+    if value is None:
+        return None, "missing_undo_of"
+    try:
+        return uuid.UUID(str(value)), None
+    except (ValueError, TypeError):
+        return None, "bad_undo_of"
 
 
-async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> ChatRevision | None:
+async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> tuple[ChatRevision | None, str]:
     """Read one ``revised`` journal line. Called under the chat's lock, in the
-    same transaction as the entries of the piece. Does not commit."""
+    same transaction as the entries of the piece. Does not commit.
+
+    Returns the revision row and one of :data:`APPLIED`, :data:`DUPLICATE`,
+    :data:`UNCLEAR`, :data:`REJECTED`."""
     try:
         revision_id = uuid.UUID(str(line.get("revision_id")))
     except (ValueError, TypeError):
-        return None
+        logger.warning("chat %s: revised line without a revision_id", chat.id)
+        return None, REJECTED
     kind = line.get("kind") if line.get("kind") in REVISION_KINDS else None
     if kind is None:
-        return None
+        logger.warning("chat %s: revised %s has an unknown kind %.20r", chat.id, revision_id, line.get("kind"))
+        return None, REJECTED
     existing = await db.get(ChatRevision, revision_id)
+    if existing is not None and existing.chat_id != chat.id:
+        logger.warning("chat %s: revision %s belongs to another chat; line rejected", chat.id, revision_id)
+        return None, REJECTED
     if existing is not None and existing.state == "applied":
-        return existing  # the same line read again moves nothing
+        return existing, DUPLICATE
 
     anchor_key, anchor_ref = anchor_parts(line.get("anchor"))
     leaf_before = line.get("leaf_before") if isinstance(line.get("leaf_before"), str) else None
-    leaf_after = line.get("leaf_after") if isinstance(line.get("leaf_after"), str) else None
     at = _at(line)
 
     if kind in ("edit", "again", "remove"):
@@ -195,30 +190,55 @@ async def apply_line(db: AsyncSession, chat: Chat, line: dict[str, Any]) -> Chat
                 )
             )
         ).first() if anchor_key else None
-        if found is not None:
-            await _ensure_move(db, chat.id, revision_id, at)
-            await write.set_aside(db, chat, revision_id, _cut(found.ts, int(found.seq)))
+        if found is None:
+            return await _save(
+                db, revision_id, chat.id, kind, anchor_key=anchor_key, anchor_ref=anchor_ref,
+                leaf_before=leaf_before, at=at, line=line, state="unclear", why="unknown_anchor",
+            ), UNCLEAR
+        await _ensure_move(db, chat.id, revision_id, at)
+        await write.set_aside(db, chat, revision_id, _cut(found.ts, int(found.seq), _message_id(anchor_key)))
         return await _save(
             db, revision_id, chat.id, kind, anchor_key=anchor_key, anchor_ref=anchor_ref,
             leaf_before=leaf_before, at=at, line=line,
-        )
+        ), APPLIED
 
-    # undo: put the last chosen revision's path back, and set the path left
-    # behind aside under this undo revision so a later undo can return to it.
-    target = await _undo_target(db, chat.id, line, anchor_key, anchor_ref, leaf_after)
-    if target is not None:
-        cut = await _cut_of(db, chat.id, target.revision_id, target.anchor_key or anchor_key)
-        if cut is not None:
-            await _ensure_move(db, chat.id, revision_id, at)
-            await write.set_aside(db, chat, revision_id, _cut(cut[0], cut[1]))
-        await write.put_back(db, chat, target.revision_id)
-        target.undone_by = revision_id
-        db.add(target)
+    # undo: only undo_of names the revision; a missing or unknown target
+    # moves nothing and is recorded unclear, never applied.
+    target_id, why = _unclear_why_target(line)
+    target_row = await db.get(ChatRevision, target_id) if target_id is not None else None
+    if target_id is not None and target_row is not None and target_row.chat_id != chat.id:
+        logger.warning("chat %s: undo %s names a revision of another chat; line rejected", chat.id, revision_id)
+        return await _save(
+            db, revision_id, chat.id, "undo", anchor_key=anchor_key, anchor_ref=anchor_ref,
+            leaf_before=leaf_before, at=at, line=line, state="unclear", why="foreign_target",
+        ), UNCLEAR
+    if why is None and target_id is not None and target_row is None:
+        move = await db.get(ChatMove, target_id)
+        if move is None or move.chat_id != chat.id or move.direction != MOVE:
+            why = "unknown_target"
+    if why is None and target_row is not None:
+        if target_row.state != "applied":
+            why = "target_not_applied"
+        elif target_row.undone_by is not None:
+            why = "already_undone"
+    if why is not None:
+        return await _save(
+            db, revision_id, chat.id, "undo", anchor_key=anchor_key, anchor_ref=anchor_ref,
+            leaf_before=leaf_before, at=at, line=line, state="unclear", why=why,
+        ), UNCLEAR
+
+    target_key = (target_row.anchor_key if target_row is not None else None) or anchor_key
+    target_ref = (target_row.anchor_ref if target_row is not None else None) or anchor_ref
+    cut = await _cut_of(db, chat.id, target_id, target_key)
+    if cut is not None:
+        await _ensure_move(db, chat.id, revision_id, at)
+        await write.set_aside(db, chat, revision_id, _cut(cut[0], cut[1], _message_id(target_key)))
+    await write.put_back(db, chat, target_id, _aside.c.chat_id == chat.id)
+    if target_row is not None:
+        target_row.undone_by = revision_id
+        db.add(target_row)
         await db.flush()
-        undo_key, undo_ref = target.anchor_key or anchor_key, target.anchor_ref or anchor_ref
-    else:
-        undo_key, undo_ref = anchor_key, anchor_ref
     return await _save(
-        db, revision_id, chat.id, "undo", anchor_key=undo_key, anchor_ref=undo_ref,
+        db, revision_id, chat.id, "undo", anchor_key=target_key, anchor_ref=target_ref,
         leaf_before=leaf_before, at=at, line=line,
-    )
+    ), APPLIED
