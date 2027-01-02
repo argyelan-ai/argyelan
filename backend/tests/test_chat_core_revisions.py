@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 import uuid
 from datetime import timedelta, timezone
 
 import pytest
+from sqlalchemy import text as sqltext
 from sqlalchemy import update
 from sqlmodel import select
 
@@ -993,6 +995,7 @@ async def test_moving_a_session_carries_revisions_without_aside(tmp_path):
     await to_end(source(j, target_id))
     row = next(r for r in await revision_rows(target_id) if r.revision_id == u2)
     assert row.state == "applied"
+    assert await texts(target_id) == ["first message", "first answer"]
 
 
 async def test_repeated_revised_line_after_undo_keeps_the_restored_stop(tmp_path):
@@ -1013,54 +1016,122 @@ async def test_last_stops_keep_only_the_newest_twenty(tmp_path):
 
     facts = state.empty()
     revision_ids = []
-    for i in range(25):
+    for i in range(1000):
+        at = f"2026-12-22T{i // 3600:02d}:{i // 60 % 60:02d}:{i % 60:02d}"
         facts = state.fold(facts, [{
-            "n": i * 2 + 1, "at": f"2026-12-22T12:{i:02d}:00.000Z", "type": "stopped",
-            "turn": f"t{i}", "confirmed": True,
+            "n": i * 2 + 1, "at": at + ".000Z", "type": "stopped", "turn": "t", "confirmed": True,
         }])
         rid = str(uuid.uuid4())
         revision_ids.append(rid)
         facts = state.fold(facts, [{
-            "n": i * 2 + 2, "at": f"2026-12-22T12:{i:02d}:30.000Z", "type": "revised",
+            "n": i * 2 + 2, "at": at + ".500Z", "type": "revised",
             "revision_id": rid, "kind": "edit", "anchor": {"message": "m", "native_ref": "r"},
             "leaf_before": "L", "leaf_after": "P", "_applied": True,
         }])
     kept = facts["lastStops"]
     assert len(kept) == 20
-    assert all(rid not in kept for rid in revision_ids[:5])
-    assert all(rid in kept for rid in revision_ids[5:])
+    assert all(rid not in kept for rid in revision_ids[:980])
+    assert all(rid in kept for rid in revision_ids[980:])
 
 
 @pytest.mark.postgres
 @pytest.mark.parametrize("case", [
-    "stop", "tools", "wake", "queue", "restart-1", "kill-1", "compact", "four", "plan", "slash", "story",
+    "compact", "four",
+    pytest.param("image", marks=pytest.mark.skip(reason="recorded image media file is not in the fixture")),
+    "plan", "queue", "slash", "stop", "story", "tools", "wake", "restart-1", "kill-1",
 ])
 async def test_recorded_real_session_revision_and_undo(place, case):  # noqa: F811
     chat = await moved_case(place, case)
     await handover.hand_over(chat.id)
-    before = [(e["key"], e["event"]) for e in await entries(chat.id)]
-    assert before
-    anchor = next((e for e in reversed(await entries(chat.id))
-                   if e["key"].startswith("msg:") and e["event"].get("role") == "user"), None)
-    assert anchor is not None
-    message = anchor["key"].removeprefix("msg:")
-    turn_id = anchor.get("turn")
     path = chat.paths["journal"]
+    whole = await keys(chat.id)
+    messages = [k for k in whole if k.startswith("msg:")]
+    lines = [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
+    last = messages[-1]
+    starts = [i for i, x in enumerate(lines)
+              if x["type"] == "turn_started" and "msg:" + str(x.get("message")) == last]
+    at = min(starts) if starts else next(i for i, x in enumerate(lines) if x.get("key") == last)
+    kinds = ("turn_started", "entry", "request_opened", "compaction")
+    gone = {x.get("key") or ("turn:" + x["turn"]) for x in lines[at:] if x["type"] in kinds}
+    first = {x.get("key") or ("turn:" + str(x.get("turn"))) for x in lines[:at] if x["type"] in kinds}
     rid = str(uuid.uuid4())
     await _rev_line(path, revision_id=rid, kind="edit",
-                    anchor={"message": message, "native_ref": "x"},
-                    leaf_before="L0", leaf_after="P")
+                    anchor={"message": last[4:], "native_ref": "x"}, leaf_before="L0", leaf_after="P")
     await place.read_all()
-    after_edit = await entries(chat.id)
-    visible_keys = {e["key"] for e in after_edit}
-    hidden_keys = {r.source_key for r in await aside_rows(chat.id) if str(r.move_id) == rid}
-    assert anchor["key"] in hidden_keys
-    assert visible_keys | hidden_keys == {k for k, _e in before}
-    if turn_id is not None:
-        assert not any(e.get("turn") == turn_id for e in after_edit)
+    got = await keys(chat.id)
+    left = [k for k in got if k in gone - first]
+    lost = [k for k in whole if k in first - gone and k not in got]
+    assert (left, lost) == ([], [])
     await _rev_line(path, revision_id=str(uuid.uuid4()), kind="undo",
-                    anchor={"message": message, "native_ref": "x"},
+                    anchor={"message": last[4:], "native_ref": "x"},
                     leaf_before="P", leaf_after="L0", undo_of=rid)
     await place.read_all()
-    assert await keys(chat.id) == [k for k, _e in before]
-    assert [(e["key"], e["event"]) for e in await entries(chat.id)] == before
+    assert await keys(chat.id) == whole
+
+
+async def test_clock_set_back_still_clears_the_stop(tmp_path):
+    from app.services.chat_core import state
+
+    facts = state.fold(state.empty(), [
+        {"n": 1, "type": "stopped", "turn": "t", "confirmed": True, "at": "2026-12-22T12:00:10.000Z"},
+        {"n": 2, "type": "revised", "revision_id": str(uuid.uuid4()), "kind": "remove",
+         "at": "2026-12-22T12:00:09.000Z"},
+    ])
+    assert facts["lastStop"] is None
+
+
+async def test_move_session_mixed_group_anchored_in_another_session(tmp_path):
+    j, chat = await start(tmp_path)
+    await feed(j, chat, *turn(j, "t1", "m1", "one"), *turn(j, "t2", "m2", "two"))
+    j2 = Journal(tmp_path / "b")
+    j2.clock = 100
+    j2.open()
+    async with _db() as s:
+        row2 = ChatSession(chat_id=chat.id, native_session_id=j2.native, writer="core")
+        s.add(row2)
+        await s.flush()
+        sid = row2.id
+        await s.commit()
+    j2.write(*turn(j2, "t3", "m3", "three"))
+    await to_end(source(j2, chat.id))
+    rid = uuid.uuid4()
+    j2.write(revised(j2, rid, "edit", message="m2", before="L0", after="P"))
+    await to_end(source(j2, chat.id))
+    async with _db() as s:
+        target = Chat(title="target", core_since=utcnow())
+        s.add(target)
+        await s.flush()
+        target_id = target.id
+        await chat_record._move_session(s, await s.get(ChatSession, sid), target)
+        await s.commit()
+    j2.write(revised(j2, uuid.uuid4(), "undo", message="m2", before="P", after="L0", undo_of=str(rid)))
+    await to_end(source(j2, target_id))
+    assert "two" not in await texts(target_id)
+
+
+@pytest.mark.postgres
+async def test_revision_and_next_turn_on_a_large_chat(tmp_path):
+    j, chat = await start(tmp_path)
+    await feed(j, chat, *turn(j, "t1", "m1", "one"))
+    async with _db() as s:
+        await s.execute(sqltext("""
+            insert into chat_events(id,chat_id,session_id,seq,rev,source_key,ts,kind,role,payload,payload_bytes,payload_hash,created_at,turn_id)
+            select gen_random_uuid(), :c, :s, 1000 + g, 1000 + g, 'e:x' || g,
+                   '2026-12-22T00:00:00Z'::timestamptz + g * interval '1 ms',
+                   case when g % 10 = 0 then 'turn' else 'message' end, 'assistant',
+                   jsonb_build_object('kind','message','role','assistant','text',repeat(md5(g::text),60),'message','q' || g),
+                   2000, md5(g::text), now(), 'x' || g
+            from generate_series(1, 100000) g
+        """), {"c": chat.id, "s": chat.session})
+        await s.commit()
+        await s.execute(sqltext("analyze chat_events"))
+        await s.commit()
+    await feed(j, chat, *turn(j, "t2", "m2", "two"))
+    j.write(revised(j, uuid.uuid4(), "edit"))
+    started = time.time()
+    await to_end(source(j, chat.id))
+    assert time.time() - started < 10
+    started = time.time()
+    await feed(j, chat, *turn(j, "t3", "m3", "three"))
+    assert time.time() - started < 10
+    assert "turn:t2" not in await keys(chat.id)

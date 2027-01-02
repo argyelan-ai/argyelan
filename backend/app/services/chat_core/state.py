@@ -260,19 +260,15 @@ def _revised(f: dict[str, Any], line: dict[str, Any]) -> None:
     when = parse_ts(line.get("_state_at") or line.get("at"))
     if kind == "undo":
         current = f.get("lastStop")
-        at = parse_ts(current.get("at")) if isinstance(current, dict) else None
-        if when is None or current is None or at is None or at <= when:
-            if current is not None:
-                _remember_stop(f, revision_id, current)
-            target = line.get("undo_of")
-            f["lastStop"] = (f.get("lastStops") or {}).get(str(target)) if target is not None else None
+        if current is not None:
+            _remember_stop(f, revision_id, current)
+        target = line.get("undo_of")
+        f["lastStop"] = (f.get("lastStops") or {}).get(str(target)) if target is not None else None
     else:
         current = f.get("lastStop")
         if current is not None:
-            at = parse_ts(current.get("at")) if isinstance(current, dict) else None
-            if when is None or at is None or at <= when:
-                _remember_stop(f, revision_id, current)
-                f["lastStop"] = None
+            _remember_stop(f, revision_id, current)
+            f["lastStop"] = None
     if when is None:
         f["requests"] = {}
     else:
