@@ -384,7 +384,7 @@ async def _commit_shelved(db: AsyncSession, shelved: _Shelved) -> None:
 
 
 async def send(place: Place, user: Any, message_id: str, text: str, attachments: list[uuid.UUID], *,
-               steer: bool = False) -> Sent:
+               steer: bool = False, by_mc: bool = False) -> Sent:
     """Takes a message and hands it to the chat's agent. :class:`Refused` and
     the refusals of ``send_text``: nothing was done. ``steer``: while a turn of
     a person runs it goes into that one; ``False``: it waits for the end."""
@@ -397,14 +397,14 @@ async def send(place: Place, user: Any, message_id: str, text: str, attachments:
     if len(attachments) > MAX_ATTACHMENTS:
         raise Refused("bad_request")
     if place.place_id is not None:
-        return await _send_to_place(place, user, message_id, text, attachments, steer=steer)
+        return await _send_to_place(place, user, message_id, text, attachments, steer=steer, by_mc=by_mc)
     chat_id, agent = place.chat.id, place.agent
     confirmed = await confirms_ids(agent)
     async with database.async_session_maker() as db:
         files = await _files(db, agent, attachments)
         shown = [{"id": str(f.id), "name": f.original_name, "size": f.size, "mime": f.mime} for f in files]
         created = await _store(db, chat_id, message_id, text=text, attachments=shown, origin=ORIGIN_OPERATOR,
-                               user_id=getattr(user, "id", None), ids_confirmed=confirmed)
+                               user_id=getattr(user, "id", None), ids_confirmed=confirmed, by_mc=by_mc)
         row = await find(db, chat_id, message_id, lock=True)
         if row is None:  # another request with this id has just been refused
             raise Refused("not_stored")
@@ -614,7 +614,7 @@ async def _hand_over(place: Place, message_id: str, text: str, *, before: dict[s
 
 
 async def _send_to_place(place: Place, user: Any, message_id: str, text: str, attachments: list[uuid.UUID], *,
-                         steer: bool = False) -> Sent:
+                         steer: bool = False, by_mc: bool = False) -> Sent:
     chat_id, program = place.chat.id, place.agent
     if not settings.places_per_chat:
         async with database.async_session_maker() as db:
@@ -631,7 +631,7 @@ async def _send_to_place(place: Place, user: Any, message_id: str, text: str, at
         files = await _files(db, program, attachments)
         shown = [{"id": str(f.id), "name": f.original_name, "size": f.size, "mime": f.mime} for f in files]
         created = await _store(db, chat_id, message_id, text=text, attachments=shown, origin=ORIGIN_OPERATOR,
-                               user_id=getattr(user, "id", None), ids_confirmed=False)
+                               user_id=getattr(user, "id", None), ids_confirmed=False, by_mc=by_mc)
         row = await find(db, chat_id, message_id, lock=True)
         if row is None:
             raise Refused("not_stored")

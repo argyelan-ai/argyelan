@@ -68,6 +68,10 @@ CHARS_S, CHARS_BURST = 4000.0, 8000.0
 TEXTS = {
     "done": {"en": "I'm done in the browser.", "de": "Ich bin fertig im Browser."},
     "left": {"en": "The person left the browser.", "de": "Die Person hat den Browser verlassen."},
+    "open": {"en": "{name} is allowed until {until}, go on.",
+             "de": "{name} ist bis {until} erlaubt, mach weiter."},
+    "open_now": {"en": "{name} is allowed now, go on.",
+                 "de": "{name} ist jetzt erlaubt, mach weiter."},
 }
 #: What the keeper says in the words of interface A.
 _TAKE_REASONS = {"door_taken": "door_taken", "cut_unconfirmed": "cut_unconfirmed", "no_browser": "no_browser",
@@ -460,7 +464,7 @@ async def say_as_person(*, place_id: uuid.UUID, chat_id: uuid.UUID, user_id: str
     if place.place_id != place_id:
         return
     try:
-        await chat_messages.send(place, user, message_id, text, [])
+        await chat_messages.send(place, user, message_id, text, [], by_mc=True)
     except Refused as exc:
         if exc.reason == "message_id_conflict":
             return
