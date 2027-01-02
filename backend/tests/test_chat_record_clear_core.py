@@ -77,10 +77,12 @@ async def _queue_with_mc(chat_id: uuid.UUID) -> None:
         await s.commit()
 
 
-@pytest.mark.parametrize("facts", [_running(), _waiting(), _queued_journal()],
+# Functions, not their result: made while pytest collects, "heard just now" is
+# over ``STALE_AFTER`` by the time a long suite gets here.
+@pytest.mark.parametrize("facts", [_running, _waiting, _queued_journal],
                          ids=["running", "waiting", "queued"])
 async def test_core_chat_refuses_to_clear_while_it_works_or_waits(facts, auth_client):
-    chat_id = await _core_chat(facts=facts)
+    chat_id = await _core_chat(facts=facts())
     r = await auth_client.post(f"{_BASE}/chats/{chat_id}/clear")
     assert r.status_code == 409 and r.json()["detail"] == {"reason": "busy"}, r.text
     async with AsyncSession(test_engine, expire_on_commit=False) as s:
