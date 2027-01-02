@@ -1254,7 +1254,7 @@ BEGIN
         EXECUTE 'UPDATE device_visits SET state = ''ended'', ended_why = ''restored'', ended_at = now() WHERE state IN (''asked'', ''open'')';
     END IF;
     IF to_regclass('device_runs') IS NOT NULL THEN
-        EXECUTE 'UPDATE device_runs SET state = ''unknown'' WHERE state = ''running''';
+        EXECUTE 'UPDATE device_runs SET state = ''unknown'', reason = ''restarted'' WHERE state = ''running''';
     END IF;
 END
 \$device_reset\$;"

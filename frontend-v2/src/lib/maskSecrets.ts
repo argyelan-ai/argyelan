@@ -68,25 +68,64 @@ const QUOTED_KEY_SECRET =
 const QUOTED_ASSIGN_SECRET =
   /(\b(?:[A-Za-z][A-Za-z0-9_]*)?(?:api_key|secret_access_key|token|secret|password|passwd)\s*=\s*)(["'])(?:(?!\2).)*\2/gi;
 
+/** A quoted value of PowerShell or cmd; `\"…\"` is the same inside a JSON
+ *  string or a quoted `-Command`. Three groups: `\"`, `"` and `'`. Every repeat
+ *  here and below has an end: from each start of a long line without a match it
+ *  is read again, and without an end that was quadratic. */
+const QUOTED =
+  String.raw`\\"((?:[^"\\\r\n]|\\[^"\r\n]){1,256})\\"` +
+  "|\"((?:[^\"\\r\\n`]|`.|\"\"){1,256})\"" +
+  String.raw`|'((?:[^'\r\n]|''){1,256})'(?!')`;
+const QUOTED_WORD = String.raw`\\?"[^"\r\n]{1,128}"|'[^'\r\n]{1,128}'`;
+/** `/add`, `/user:"pc\alice"` */
+const SWITCH = String.raw`(?:[ \t]+\/(?:${QUOTED_WORD}|[^\s;|&<>()"']){1,128}(?![^\s;|&<>()"']))`;
+
 /** Windows `net user <account> <password>` at a command position; optional
  *  switches before the account, between account and password or after the
  *  password stay readable. `*` asks for a password and is not one. */
-const NET_USER_PASSWORD =
-  /(^|[\r\n;|&>(){}`$#:"'\\[]|(?<!\S)(?:\/[ck]|--|-c(?:ommand)?)(?=[ \t]))([ \t]*(?:net|net\.exe|net1(?:\.exe)?)[ \t]+user\b(?:[ \t]+\/[^\s;|&<>()"']+)*[ \t]+[^\s/;|&<>()"'][^\s;|&<>()"']*(?:[ \t]+\/[^\s;|&<>()"']+)*[ \t]+)(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)'|([^\s;/|&<>()"'][^\s;|&<>]*))/gi;
+const NET_USER_PASSWORD = new RegExp(
+  "(^|[\\r\\n;|&>(){}`$#:\"'\\\\[]" +
+    String.raw`|(?<!\S)(?:\/[ck]|--|-c(?:ommand)?|sudo|powershell(?:\.exe)?|pwsh` +
+    String.raw`|(?:ssh|psexec(?:\.exe)?)(?:[ \t]+-\S{1,128}(?!\S)(?:[ \t]+[^\s-]\S{0,127}(?!\S))?){0,6}[ \t]+\S{1,128})(?=[ \t]))` +
+    String.raw`([ \t]*(?:net|net\.exe|net1(?:\.exe)?)[ \t]+user\b` +
+    `${SWITCH}{0,12}` + String.raw`[ \t]+(?!\/)` +
+    `(?:${QUOTED_WORD}|` + "[^\\s;|&<>()\"'`]){1,128}" + `${SWITCH}{0,12}` + String.raw`[ \t]+)` +
+    `(?:${QUOTED}|` + String.raw`([^\s;/|&<>()"'][^\s;|&<>]*))`,
+  "gi",
+);
 
-/** `ConvertTo-SecureString '<text>'` / `"<text>"` with `-String`,
- *  `-AsPlainText` and `-Force` in any order and any case. Variables stay. */
-const CONVERT_TO_SECURE_STRING =
-  /(\bConvertTo-SecureString\b(?:[ \t]+-(?:String|AsPlainText|Force)\b)*[ \t:]+\(?)(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)')/gi;
+/** `ConvertTo-SecureString '<text>'`, also with double quotes or none, with
+ *  `-String`, `-AsPlainText` and `-Force` in any order and any case. Variables
+ *  and expressions stay. */
+const CONVERT_TO_SECURE_STRING = new RegExp(
+  String.raw`()(\bConvertTo-SecureString\b(?:[ \t]+-(?:String|AsPlainText|Force)\b(?::\$true)?){0,6}[ \t:]+\(?)` +
+    `(?:${QUOTED}|` + "(?<!\\()([^\\s;|&<>()\"'$@\\\\`-][^\\s;|&<>()]*))",
+  "gi",
+);
 
-/** The text piped in: `'<text>' | ConvertTo-SecureString -AsPlainText`. */
-const PIPED_SECURE_STRING =
-  /()(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)')(?=[ \t]*\|[ \t]*ConvertTo-SecureString\b)/gi;
+/** The text piped in: `'<text>' | ConvertTo-SecureString -AsPlainText`. It can
+ *  begin at any quote, so it runs only where the command stands at all. */
+const PIPED_SECURE_STRING = new RegExp(
+  `()()(?:${QUOTED})` + String.raw`(?=[ \t]*\|[ \t]*ConvertTo-SecureString\b)`, "gi");
 
 /** `cmdkey … /pass:<text>` (also `/p:`), quoted or unquoted; the command,
  *  switches and quotes stay. `/password:` and `/compass:` are not `/pass:`. */
-const CMDKEY_PASSWORD =
-  /(\bcmdkey(?:\.exe)?\b(?:[ \t]+\/[^\s;|&<>()"']*)*?[ \t]+\/(?:pass|p):)(?:"((?:[^"\r\n`]|`.|"")+)"|'((?:[^'\r\n]|'')+)'|([^\s;|&<>"'][^\s;|&<>]*))/gi;
+const CMDKEY_PASSWORD = new RegExp(
+  String.raw`()(\bcmdkey(?:\.exe)?\b` + `${SWITCH}{0,12}?` + String.raw`[ \t]+\/(?:pass|p):)` +
+    `(?:${QUOTED}|` + String.raw`([^\s;|&<>"'][^\s;|&<>]*))`,
+  "gi",
+);
+
+/** The command and the quotes stay, the value goes. */
+function hideWindows(
+  m: string, start: string, prefix: string,
+  escaped: string | undefined, double: string | undefined, single: string | undefined, plain: unknown,
+): string {
+  if (escaped !== undefined) return `${start}${prefix}\\"${MASK}\\"`;
+  if (double !== undefined) return `${start}${prefix}"${MASK}"`;
+  if (single !== undefined) return `${start}${prefix}'${MASK}'`;
+  return plain === "*" ? m : `${start}${prefix}${MASK}`;
+}
 
 export function maskSecrets(text: string): string {
   if (!text) return text;
@@ -97,35 +136,11 @@ export function maskSecrets(text: string): string {
     out = out.replace(re, (m: string, prefix: string) => (m.endsWith(MASK) ? m : `${prefix}${MASK}`));
   }
   out = out.replace(BARE_TOKENS, MASK);
-  out = out.replace(
-    NET_USER_PASSWORD,
-    (
-      m: string,
-      start: string,
-      prefix: string,
-      dq: string | undefined,
-      sq: string | undefined,
-      plain: string | undefined,
-    ) => {
-      if (plain === "*") return m;
-      if (dq !== undefined) return `${start}${prefix}"${MASK}"`;
-      if (sq !== undefined) return `${start}${prefix}'${MASK}'`;
-      return `${start}${prefix}${MASK}`;
-    },
-  );
-  for (const re of [CONVERT_TO_SECURE_STRING, PIPED_SECURE_STRING]) {
-    out = out.replace(re, (_m: string, prefix: string, dq: string | undefined) =>
-      dq !== undefined ? `${prefix}"${MASK}"` : `${prefix}'${MASK}'`,
-    );
+  out = out.replace(NET_USER_PASSWORD, hideWindows);
+  if (/convertto-securestring/i.test(out)) {
+    out = out.replace(CONVERT_TO_SECURE_STRING, hideWindows).replace(PIPED_SECURE_STRING, hideWindows);
   }
-  out = out.replace(
-    CMDKEY_PASSWORD,
-    (_m: string, prefix: string, dq: string | undefined, sq: string | undefined) => {
-      if (dq !== undefined) return `${prefix}"${MASK}"`;
-      if (sq !== undefined) return `${prefix}'${MASK}'`;
-      return `${prefix}${MASK}`;
-    },
-  );
+  out = out.replace(CMDKEY_PASSWORD, hideWindows);
   return out;
 }
 

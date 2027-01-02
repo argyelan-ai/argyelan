@@ -756,16 +756,17 @@ def test_restore_marks_running_command_unknown_and_keeps_holds(env):
             state text NOT NULL,
             holds boolean NOT NULL,
             holds_until timestamptz NOT NULL,
+            reason text,
             CHECK (state IN ('running', 'ok', 'failed', 'stopped', 'unknown')),
             CHECK (state <> 'running' OR holds),
             CHECK (state IN ('running', 'unknown') OR NOT holds)
         );
         INSERT INTO device_runs VALUES
-            ('00000000-0000-0000-0000-000000000001', 'running', true, '{holds_until}'),
-            ('00000000-0000-0000-0000-000000000002', 'ok', false, '{holds_until}'),
-            ('00000000-0000-0000-0000-000000000003', 'failed', false, '{holds_until}'),
-            ('00000000-0000-0000-0000-000000000004', 'stopped', false, '{holds_until}'),
-            ('00000000-0000-0000-0000-000000000005', 'unknown', true, '{holds_until}');
+            ('00000000-0000-0000-0000-000000000001', 'running', true, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000002', 'ok', false, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000003', 'failed', false, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000004', 'stopped', false, '{holds_until}', NULL),
+            ('00000000-0000-0000-0000-000000000005', 'unknown', true, '{holds_until}', NULL);
     """)
     _psql(env.pg, "insert into notes values (42, 'later')")
 
@@ -774,9 +775,9 @@ def test_restore_marks_running_command_unknown_and_keeps_holds(env):
     assert r.returncode == 0, r.stdout + r.stderr
     assert _rows(env.pg) == 5
     row = _psql(env.pg,
-                "select state, holds, holds_until = timestamptz '2030-01-01 00:00:00+00' "
+                "select state, reason, holds, holds_until = timestamptz '2030-01-01 00:00:00+00' "
                 "from device_runs where id = '00000000-0000-0000-0000-000000000001'")
-    assert row.stdout.strip() == "unknown|t|t", row.stdout + row.stderr
+    assert row.stdout.strip() == "unknown|restarted|t|t", row.stdout + row.stderr
     others = _psql(env.pg,
                    "select count(*) from device_runs "
                    "where id <> '00000000-0000-0000-0000-000000000001' "

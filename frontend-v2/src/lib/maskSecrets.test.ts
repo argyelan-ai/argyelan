@@ -114,6 +114,15 @@ describe("maskSecrets — linear on a 64 KB line", () => {
       repeatTo("ConvertTo-SecureString $variable\n", n)],
     ["ConvertTo-SecureString unclosed", (n) =>
       "ConvertTo-SecureString '" + "a".repeat(Math.max(0, n - 24))],
+    ["only single quotes", (n) => "'".repeat(n)],
+    ["only double quotes", (n) => '"'.repeat(n)],
+    ["JSON in a CSV cell", (n) => repeatTo('{""id"":""7"",""name"":""x""}', n)],
+    ["quotes beside the command", (n) => "ConvertTo-SecureString $x\n" + "'".repeat(n)],
+    ["backtick quotes beside the command", (n) => "ConvertTo-SecureString $x\n" + '"`'.repeat(n / 2)],
+    ["cmdkey switches", (n) => repeatTo("cmdkey /", n)],
+    ["one cmdkey, many switches", (n) => "cmdkey" + " /a".repeat(n / 3)],
+    ["net user switches", (n) => "net user" + " /a".repeat(n / 3)],
+    ["ssh and nothing", (n) => repeatTo("ssh -a b c ", n)],
     ["cmdkey form", (n) =>
       repeatTo(`cmdkey /add:host /user:alice /pass:${secret}\n`, n)],
     ["cmdkey near miss", (n) => repeatTo("cmdkey /add:host /user:alice\n", n)],
@@ -142,6 +151,7 @@ describe("maskSecrets — linear on a 64 KB line", () => {
       if (longTime <= 8 * shortTime) break;
     }
     expect(longTime).toBeLessThanOrEqual(8 * shortTime);
+    expect(longTime).toBeLessThan(1000);
   });
 });
 

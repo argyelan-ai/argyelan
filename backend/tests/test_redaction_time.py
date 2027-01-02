@@ -219,6 +219,15 @@ def test_windows_command_forms_are_linear_at_64k():
             "ConvertTo-SecureString $variable\n", n)),
         ("ConvertTo-SecureString unclosed", lambda n: "ConvertTo-SecureString '" + "a" * max(0, n - 24)),
         ("quotes that lead nowhere", lambda n: repeat("'a", n)),
+        ("only single quotes", lambda n: "'" * n),
+        ("only double quotes", lambda n: '"' * n),
+        ("JSON in a CSV cell", lambda n: repeat('{""id"":""7"",""name"":""x""}', n)),
+        ("quotes beside the command", lambda n: "ConvertTo-SecureString $x\n" + "'" * n),
+        ("backtick quotes beside the command", lambda n: "ConvertTo-SecureString $x\n" + '"`' * (n // 2)),
+        ("cmdkey switches", lambda n: repeat("cmdkey /", n)),
+        ("one cmdkey, many switches", lambda n: "cmdkey" + " /a" * (n // 3)),
+        ("net user switches", lambda n: "net user" + " /a" * (n // 3)),
+        ("ssh and nothing", lambda n: repeat("ssh -a b c ", n)),
         ("doubled quotes", lambda n: "net user alice '" + "''" * (n // 2)),
         ("backticks", lambda n: 'net user alice "' + "`" * n),
         ("many slash c", lambda n: repeat("/c net user ", n)),
@@ -235,6 +244,7 @@ def test_windows_command_forms_are_linear_at_64k():
             long = min(long, _per_call(_mask_text, long_text))
             if done >= 2 and long <= 8 * short:
                 break
+        assert long < 1.0, f"{label}: {long:.2f} s for one text of {len(long_text)}"
         assert long <= 8 * short, (
             f"{label}: len {len(short_text)} -> {len(long_text)} took "
             f"{short * 1000:.3f} ms -> {long * 1000:.3f} ms "
