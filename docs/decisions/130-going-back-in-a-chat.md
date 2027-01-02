@@ -46,7 +46,9 @@ movement.
   the **first** omp entry of that message. The last own message typed into a
   running turn (steering) is refused `steered` in this step.
 - `leaf_before`, `leaf_after`: omp entry ids. `undo` gives `target_leaf`
-  instead of an anchor.
+  instead of an anchor and the journal line carries `undo_of`: the revision
+  it undoes. `undo_of` is required for `undo`; nothing is guessed from a leaf
+  or an anchor.
 
 ### Extension command `mc-revise <json>` in `docker/omp-bridge/mc-chat-ext.mjs`
 
@@ -98,8 +100,13 @@ marks of the session file. The command list offers `mc-revise`, as
   written. If the place moved but the new message was not handed over, the
   message is `lost`; the person sends it again, never by itself later.
 - Journal line `revised`: `{type, revision_id, kind, anchor: {message,
-  native_ref}, leaf_before, leaf_after, at}`. Late lines of the abandoned
-  path are written as they are; whoever reads them sorts by `parent`.
+  native_ref}, leaf_before, leaf_after, at}`, plus `undo_of` for `undo`. The
+  line stands **before** `turn_started` and the entry of the new message. Late
+  lines of the abandoned path are written as they are; whoever reads them
+  sorts by `parent`. The bridge writes `turn_started` before the message
+  entry (as the recorded `stop` fixture shows), so the server takes every
+  turn row whose `payload.message` is the anchor, and new rows whose
+  `turn_id` belongs to an abandoned turn go aside under the same revision.
 
 ### Server
 
@@ -110,14 +117,32 @@ marks of the session file. The command list offers `mc-revise`, as
   has its way back.
 - `chat_events` keeps its columns. Reading `revised` moves the entries from
   the anchor on out of sight with the existing `chat_core.write.set_aside`,
-  under the revision; `undo` is `put_back`. A late line whose key lies aside
-  is updated there and never becomes visible. The clean-up deadline for
-  entries set aside does not apply to revisions: they go only with their
-  chat. A revision's set-aside group is a `chat_moves` row with the revision's
-  own id and direction `revision`, so the existing foreign key and
-  `set_aside`/`put_back` carry it without a second grouping column or table.
-- State folding of `revised`: open requests, the todo list and the plan of the
-  abandoned path close; `lastStop` is cleared; cost stays.
+  under the revision, together with every turn row whose `payload.message` is
+  the anchor (also at an undo's cut); `undo` is `put_back`. A late line whose
+  key lies aside is updated there and never becomes visible; a new entry whose
+  `turn_id` belongs to a set-aside turn goes aside under the same revision.
+  The clean-up deadline for entries set aside does not apply to revisions:
+  they go only with their chat. A clear deletes what was set aside before the
+  clear point after the same time, including the text and attachments of
+  revisions created up to then. A revision's set-aside group is a
+  `chat_moves` row with the revision's own id and direction `revision`; the
+  group is recognised by that direction, not by a `chat_revisions` row, so
+  it survives a lost revision row and an old code path cannot clean it as a
+  move. A line of another chat never touches a revision. A missing anchor or
+  undo target moves nothing and is recorded `unclear` with a reason; the
+  session is marked incomplete. A revision row is never guessed by leaf or
+  anchor: `undo_of` names its target, and a revision already undone is not
+  undone twice.
+- State folding of `revised`: requests opened before the move close, a Stop
+  from before it leaves the new path, an undo restores the Stop of its named
+  revision, and cost stays. The plan of the abandoned path goes aside as an
+  entry; there are no todo/plan fields in the state facts. A duplicate line
+  does not close what the new path opened meanwhile.
+- `alembic downgrade` from `0256` refuses while any revision row or revision
+  group (`chat_moves.direction = 'revision'`) exists, with a clear message:
+  going back would leave the set-aside entries to the old code, which cleans
+  them after 30 days and cannot undo them. Undo/delete the revisions first or
+  restore the backup from before the update.
 - `POST /api/v1/chat-record/chats/{id}/revisions`
   `{id, kind, anchor, rev, message? {id, text, attachments}}`. Refused
   `moved_on` if an entry with a higher `rev` than the sender's exists. The
@@ -187,3 +212,32 @@ same revision id and anchor rather than adding a second path.
 - Measurement M0 on omp 18.14.2 (2027-01-02): 230 races, full synchronous
   check 0 wrong moves; without pending deliveries 35; without any check 138;
   check-to-move window 1 to 2 ms
+
+
+## Amendment 2027-01-02 (after the first review)
+
+The first review measured a journal in the bridge's real order and found the
+turn row left behind after an edit, late rows of an abandoned turn becoming
+visible, clear never removing revision set-aside rows, and a downgrade that
+lost the old path. The contract is amended as follows:
+
+- The `revised` line stands before `turn_started` and the entry of the new
+  message; `undo` carries `undo_of` (required; never guessed).
+- Every turn row whose `payload.message` is the anchor goes aside too, also
+  at an undo's cut; new rows whose `turn_id` belongs to an abandoned turn go
+  aside under the same revision.
+- A clear deletes what was set aside before the clear point after the same
+  time, and empties `text` and `attachments` of revisions created up to then.
+  Only the 30-day deadline (`forget_set_aside`) leaves revisions alone.
+- A revision group is recognised by `chat_moves.direction = 'revision'`, not
+  by `chat_revisions`, in the ingester, the clean-up and handover; keys under
+  a revision are left out in a move.
+- `undo_of` names the target. An anchor or target not found moves nothing and
+  is recorded `unclear` with a reason; the session is marked incomplete. A
+  line of another chat never touches a revision.
+- A duplicate line is idempotent in the state fold and does not close a new
+  path's open question; undo restores `lastStop`; a moving session carries its
+  revision aside; the comparison counts revision aside as present.
+- Migration `0256` downgrade refuses with a clear message while revisions or
+  revision groups exist, rather than letting the old code clean their
+  set-aside entries; see the migration text.
